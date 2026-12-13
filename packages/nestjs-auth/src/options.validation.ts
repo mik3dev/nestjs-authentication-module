@@ -32,6 +32,7 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   if (o.sessionMaxAge !== undefined) requireExpiresIn(o, 'sessionMaxAge', fail);
   if (o.refreshTokenStore !== undefined) requireRefreshTokenStore(o.refreshTokenStore, fail);
   optionalClockTolerance(o, fail);
+  if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
 
   if ((o.keys === undefined) === (o.keyStore === undefined)) {
     fail('exactly one of keys or keyStore must be provided');
@@ -52,6 +53,7 @@ export function assertAuthClientModuleOptions(
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   optionalClockTolerance(o, fail);
+  if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
   // A string such as "false" is truthy: reject it instead of enabling the weaker rule.
   optionalBoolean(o, 'allowGenericTyp', fail);
   optionalBoolean(o, 'allowInsecureJwksUrl', fail);
@@ -145,6 +147,18 @@ function requireRefreshTokenStore(store: unknown, fail: Fail): void {
     !['save', 'consume', 'revokeFamily', 'revokeSubject'].every(m => typeof s[m] === 'function')
   ) {
     fail('refreshTokenStore must expose save(), consume(), revokeFamily() and revokeSubject()');
+  }
+}
+
+function requireRevocationStore(store: unknown, fail: Fail): void {
+  const s = store as Fields | null;
+  if (
+    typeof s !== 'object' ||
+    s === null ||
+    typeof s.revoke !== 'function' ||
+    typeof s.isRevoked !== 'function'
+  ) {
+    fail('revocationStore must expose revoke() and isRevoked()');
   }
 }
 

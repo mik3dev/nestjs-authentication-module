@@ -19,6 +19,7 @@ import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
 import { MemoryRefreshTokenStore, type RefreshTokenStore } from './sessions/refresh-token-store';
+import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { assertSingleRegistration } from './single-registration';
 import {
   ACCESS_TOKEN_VERIFIER,
@@ -26,6 +27,7 @@ import {
   AUTH_KEY_STORE,
   AUTH_MODULE_OPTIONS,
   AUTH_REFRESH_TOKEN_STORE,
+  AUTH_REVOCATION_STORE,
 } from './tokens';
 
 /** Boot checks for a custom store (messages never contain key material). */
@@ -125,19 +127,31 @@ export class AuthenticationModule {
           useFactory: createRefreshTokenStore,
           inject: [AUTH_MODULE_OPTIONS],
         },
+        {
+          provide: AUTH_REVOCATION_STORE,
+          useFactory: (o: AuthModuleOptions) => o.revocationStore,
+          inject: [AUTH_MODULE_OPTIONS],
+        },
         { provide: AUTH_CLOCK, useValue: () => Date.now() },
         {
           // Strict: only access tokens this module issued (typ at+jwt, iat and jti set).
           provide: ACCESS_TOKEN_VERIFIER,
-          useFactory: (store: KeyStore, o: AuthModuleOptions) =>
+          useFactory: (
+            store: KeyStore,
+            o: AuthModuleOptions,
+            revocation: TokenRevocationStore | undefined,
+            clock: () => number,
+          ) =>
             new TokenVerifier(
               keyStoreResolver(store),
               verifyOptions(o),
               'strict',
               fromBearerHeader,
               new Logger(AuthenticationModule.name),
+              revocation,
+              clock,
             ),
-          inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS],
+          inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS, AUTH_REVOCATION_STORE, AUTH_CLOCK],
         },
         AuthenticationService,
         JwtAuthGuard,

@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import {
   Controller,
   Get,
+  Logger,
   Module,
   UnauthorizedException,
   UseGuards,
@@ -15,6 +16,7 @@ import { AuthenticationModule } from '../authentication.module';
 import { AuthenticationClientModule } from '../authentication-client.module';
 import { AuthenticationService } from '../authentication.service';
 import type { AuthClientModuleOptions } from '../interfaces';
+import type { TokenRevocationStore } from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
 import { clientOptions, ed25519Pair, serverOptions } from '../__fixtures__/keys';
 import { bearer, claims, signRaw } from '../__fixtures__/tokens';
@@ -291,5 +293,65 @@ describe('issuer and client modules in one app', () => {
     await call('/client', foreign).expect(200);
     await call('/client', issued).expect(401);
     await call('/issuer', foreign).expect(401);
+  });
+});
+
+describe('access-token revocation', () => {
+  const revokedOnly = (jtis: string[]): TokenRevocationStore => ({
+    revoke: () => Promise.resolve(),
+    isRevoked: jti => Promise.resolve(jtis.includes(jti)),
+  });
+
+  it('a revoked jti is 401 on issuer and client guards', async () => {
+    const revoked = claims({ jti: 'revoked-1' });
+    const fine = claims({ jti: 'fine-1' });
+    const store = revokedOnly(['revoked-1']);
+    const guards = [
+      await guardFrom(
+        AuthenticationModule.register({ ...serverOptions, revocationStore: store }),
+        JwtAuthGuard,
+      ),
+      await clientGuard({ ...clientOptions, revocationStore: store }),
+    ];
+    for (const guard of guards) {
+      expect(rejected(await run(guard, bearer(await signRaw(revoked))))).toBe(true);
+      expect(await run(guard, bearer(await signRaw(fine)))).not.toBeInstanceOf(Error);
+    }
+  });
+
+  it("revocation store error is 401 and warns 'Revocation check failed' at most once per 30 s", async () => {
+    const store: TokenRevocationStore = {
+      revoke: () => Promise.resolve(),
+      isRevoked: () => Promise.reject(new Error('redis down: secret-detail')),
+    };
+    const guard = await clientGuard({ ...clientOptions, revocationStore: store });
+    const token = await signRaw(claims());
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const logs = () => warn.mock.calls.filter(a => a[0] === 'Revocation check failed');
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    expect(rejected(await run(guard, bearer(token)))).toBe(true);
+    expect(logs()).toHaveLength(1);
+    clock += 29_000;
+    expect(rejected(await run(guard, bearer(token)))).toBe(true);
+    expect(logs()).toHaveLength(1);
+    clock += 2_000;
+    expect(rejected(await run(guard, bearer(token)))).toBe(true);
+    expect(logs()).toHaveLength(2);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-detail');
+    vi.restoreAllMocks();
+  });
+
+  it('generic-mode token without jti skips the revocation check', async () => {
+    const isRevoked = vi.fn(() => Promise.resolve(true));
+    const guard = await clientGuard({
+      ...clientOptions,
+      allowGenericTyp: true,
+      revocationStore: { revoke: () => Promise.resolve(), isRevoked },
+    });
+    const token = await signRaw(claims({ jti: undefined }), { header: { typ: 'JWT' } });
+    expect(await run(guard, bearer(token))).not.toBeInstanceOf(Error);
+    expect(isRevoked).not.toHaveBeenCalled();
   });
 });

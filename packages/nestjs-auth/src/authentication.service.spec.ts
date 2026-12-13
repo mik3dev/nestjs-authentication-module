@@ -16,6 +16,7 @@ import {
   type RefreshTokenRecord,
   type RefreshTokenStore,
 } from './sessions/refresh-token-store';
+import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import { REFRESH_TOKEN_PATTERN } from './sessions/session';
 import { AUTH_CLOCK } from './tokens';
 
@@ -492,5 +493,35 @@ describe('AuthenticationService.revokeSession and revokeAllSessions', () => {
       );
     }
     expect(store.revokeSubject).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthenticationService.revokeAccessToken', () => {
+  const payload = { sub: 'u1', jti: 'jti-1', exp: Math.floor(T0 / SEC) + 900 };
+
+  it('revokeAccessToken without store throws the fixed message', async () => {
+    const service = await setup();
+    await expect(service.revokeAccessToken(payload)).rejects.toThrow(
+      'revocationStore is not configured',
+    );
+  });
+
+  it('revokeAccessToken with bad payload throws', async () => {
+    const service = await setup({ revocationStore: new MemoryTokenRevocationStore() });
+    for (const bad of [{}, { exp: 1 }, { jti: 'x' }, { jti: '', exp: 1 }, { jti: 'x', exp: '1' }]) {
+      await expect(service.revokeAccessToken(bad as never)).rejects.toThrow(
+        'payload must have jti and exp',
+      );
+    }
+  });
+
+  it('revokeAccessToken stores jti until exp*1000', async () => {
+    const revocationStore = new MemoryTokenRevocationStore();
+    const revoke = vi.spyOn(revocationStore, 'revoke');
+    const service = await setup({ revocationStore });
+    await service.revokeAccessToken(payload);
+    expect(revoke).toHaveBeenCalledWith('jti-1', payload.exp * 1000);
+    await expect(revocationStore.isRevoked('jti-1', payload.exp * 1000 - 1)).resolves.toBe(true);
+    await expect(revocationStore.isRevoked('jti-1', payload.exp * 1000)).resolves.toBe(false);
   });
 });

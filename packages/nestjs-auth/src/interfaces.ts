@@ -1,6 +1,7 @@
 import type { InjectionToken, ModuleMetadata, OptionalFactoryDependency } from '@nestjs/common';
 import type { ExpiresIn, KeyInput, KeyStore, SigningAlgorithm } from '@mik3dev/auth-crypto';
 import type { RefreshTokenStore } from './sessions/refresh-token-store';
+import type { TokenRevocationStore } from './sessions/token-revocation-store';
 
 /**
  * Options for the issuer module (signs and validates tokens).
@@ -35,6 +36,11 @@ export interface AuthModuleOptions {
    * in-memory store, which is per process and lost on restart (a warning is logged at boot).
    */
   refreshTokenStore?: RefreshTokenStore;
+  /**
+   * Optional denylist of revoked access tokens, checked by `jti` on every request. Without it,
+   * an access token stays valid until `exp`. Use a shared store in clustered deployments.
+   */
+  revocationStore?: TokenRevocationStore;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
 }
@@ -68,6 +74,11 @@ export interface AuthClientModuleOptions {
   audience: string;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
+  /**
+   * Optional denylist of revoked access tokens, checked by `jti`. Tokens without a `jti`
+   * (generic mode only) skip the check. Must see revocations made by the issuer.
+   */
+  revocationStore?: TokenRevocationStore;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- factory arguments are whatever `inject` resolves; same convention as Nest's own async options */
@@ -104,6 +115,14 @@ export interface JwtPayload {
   aud?: string | string[];
   /** Not before timestamp */
   nbf?: number;
+  /** Authentication methods references (RFC 8176) */
+  amr?: string[];
+  /** Time of the user's authentication (seconds since epoch) */
+  auth_time?: number;
+  /** Space-delimited OAuth scopes */
+  scope?: string;
+  /** Roles of the subject */
+  roles?: string[];
   /** Additional custom claims can be added as needed */
   [key: string]: unknown;
 }

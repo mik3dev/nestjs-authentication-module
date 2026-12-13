@@ -10,5 +10,7 @@ export const ACCESS_TOKEN_VERIFIER = 'ACCESS_TOKEN_VERIFIER';
 export const AUTH_REFRESH_TOKEN_STORE = 'AUTH_REFRESH_TOKEN_STORE';
 /** DI token for the issuer's clock (epoch ms). Internal: tests override it; not exported. */
 export const AUTH_CLOCK = 'AUTH_CLOCK';
+/** DI token for the issuer's `TokenRevocationStore` (`undefined` when not configured). */
+export const AUTH_REVOCATION_STORE = 'AUTH_REVOCATION_STORE';
 /** DI token for the resource server's access-token verifier (`JwtClientAuthGuard`). */
 export const CLIENT_TOKEN_VERIFIER = 'CLIENT_TOKEN_VERIFIER';

@@ -275,3 +275,20 @@ function captureError(fn: () => void): Error {
   }
   throw new Error('expected function to throw');
 }
+
+describe('revocationStore', () => {
+  const ok = { revoke: () => Promise.resolve(), isRevoked: () => Promise.resolve(false) };
+
+  it('revocationStore shape is validated on both modules', () => {
+    expect(() => assertAuthModuleOptions({ ...server, revocationStore: ok })).not.toThrow();
+    expect(() => assertAuthClientModuleOptions({ ...client, revocationStore: ok })).not.toThrow();
+    for (const bad of [{}, null, 'store', { revoke: () => undefined }, { isRevoked: () => false }]) {
+      expect(() => assertAuthModuleOptions({ ...server, revocationStore: bad })).toThrow(
+        'revocationStore',
+      );
+      expect(() => assertAuthClientModuleOptions({ ...client, revocationStore: bad })).toThrow(
+        'revocationStore',
+      );
+    }
+  });
+});

@@ -64,6 +64,7 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
     rule,
     fromBearerHeader,
     logger,
+    o.revocationStore,
   );
 }
 

@@ -19,6 +19,7 @@ import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
 import { GetUser } from './decorators';
+import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
@@ -605,5 +606,57 @@ describe('unreachable jwksUrl', () => {
       warn.mockRestore();
       await app.close();
     }
+  });
+});
+
+describe('access-token revocation end to end', () => {
+  @Controller()
+  class RevokeController {
+    constructor(private readonly auth: AuthenticationService) {}
+
+    @Get('me')
+    @UseGuards(JwtAuthGuard)
+    me(@GetUser() user: JwtPayload) {
+      return { sub: user.sub };
+    }
+
+    @Post('logout-access')
+    @HttpCode(204)
+    @UseGuards(JwtAuthGuard)
+    logout(@GetUser() user: JwtPayload) {
+      return this.auth.revokeAccessToken(user);
+    }
+  }
+
+  @Module({
+    imports: [
+      AuthenticationModule.register({
+        ...serverOptions,
+        revocationStore: new MemoryTokenRevocationStore(),
+      }),
+    ],
+    controllers: [RevokeController],
+  })
+  class RevokeApp {}
+
+  let app: INestApplication;
+  beforeAll(async () => {
+    app = await start(RevokeApp);
+  });
+  afterAll(() => app.close());
+
+  it('revokeAccessToken(request.user) → same token 401 on next request; a fresh issueSession token still 200', async () => {
+    const auth = app.get(AuthenticationService);
+    const token = await accessToken(auth, 'u1');
+    const other = await accessToken(auth, 'u1');
+    const server = app.getHttpServer();
+    await request(server).get('/me').auth(token, { type: 'bearer' }).expect(200);
+    await request(server).post('/logout-access').auth(token, { type: 'bearer' }).expect(204);
+    await request(server).get('/me').auth(token, { type: 'bearer' }).expect(401);
+    await request(server).get('/me').auth(other, { type: 'bearer' }).expect(200);
+    await request(server)
+      .get('/me')
+      .auth(await accessToken(auth, 'u1'), { type: 'bearer' })
+      .expect(200);
   });
 });

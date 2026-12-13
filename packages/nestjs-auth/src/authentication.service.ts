@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { signJwt, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
-import type { AuthModuleOptions } from './interfaces';
+import type { AuthModuleOptions, JwtPayload } from './interfaces';
+import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { toSeconds } from './sessions/duration';
 import type { RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
@@ -20,6 +21,7 @@ import {
   AUTH_KEY_STORE,
   AUTH_MODULE_OPTIONS,
   AUTH_REFRESH_TOKEN_STORE,
+  AUTH_REVOCATION_STORE,
 } from './tokens';
 
 /** Every refresh failure looks the same, so the endpoint is not an oracle. */
@@ -39,6 +41,7 @@ export class AuthenticationService {
     @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
     @Inject(AUTH_REFRESH_TOKEN_STORE) private readonly refreshTokens: RefreshTokenStore,
     @Inject(AUTH_CLOCK) private readonly clock: () => number,
+    @Inject(AUTH_REVOCATION_STORE) private readonly revocation?: TokenRevocationStore,
   ) {}
 
   /** Starts a session (one refresh family) after the app has authenticated `subject`. */
@@ -87,6 +90,18 @@ export class AuthenticationService {
   async revokeAllSessions(subject: string): Promise<void> {
     assertSubject(subject);
     await this.refreshTokens.revokeSubject(subject);
+  }
+
+  /**
+   * Revokes one access token (pass `request.user`) until its `exp`. Needs `revocationStore`.
+   * Refresh tokens are unaffected: end the session with `revokeSession` as well.
+   */
+  async revokeAccessToken(payload: JwtPayload): Promise<void> {
+    if (this.revocation === undefined) throw new Error('revocationStore is not configured');
+    if (typeof payload.jti !== 'string' || payload.jti === '' || typeof payload.exp !== 'number') {
+      throw new Error('payload must have jti and exp');
+    }
+    await this.revocation.revoke(payload.jti, payload.exp * 1000);
   }
 
   /** Signs the access token, then saves the new refresh token before returning it. */
