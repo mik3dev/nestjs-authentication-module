@@ -87,6 +87,23 @@ describe('MemoryRefreshTokenStore', () => {
     expect(await store.consume('late', 1000)).toEqual({ status: 'invalid' });
   });
 
+  it('a successor saved after revokeFamily stays invalid past the earlier records expiry', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    await store.revokeFamily('f1');
+    await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
+    expect(await store.consume('succ', 6000)).toEqual({ status: 'invalid' });
+    expect(await store.consume('succ', 7000)).toEqual({ status: 'invalid' });
+  });
+
+  it('revoking a family with no records still kills a successor saved later', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.revokeFamily('f1');
+    await store.consume('x', 100); // prune pass must not drop the pending tombstone
+    await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
+    expect(await store.consume('succ', 6000)).toEqual({ status: 'invalid' });
+  });
+
   it('forgets a revoked family once its latest token has expired', async () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));

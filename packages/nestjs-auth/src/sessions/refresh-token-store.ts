@@ -62,7 +62,14 @@ interface Entry {
  */
 export class MemoryRefreshTokenStore implements RefreshTokenStore {
   private readonly tokens = new Map<string, Entry>();
-  /** familyId -> revoked until (epoch ms): the latest expiry of any token seen for the family. */
+  /**
+   * familyId -> revoked until (epoch ms). Rule: the tombstone must outlive every token the family
+   * can still produce. It covers the latest expiry (and familyExpiresAt) of the records known at
+   * revoke time, and save() extends it for each successor that arrives later (sliding expiry).
+   * A family revoked with no known records is PENDING (Infinity) until its first save narrows it;
+   * save() has no clock, so that is the only sound horizon. A pending tombstone for a family that
+   * never saves again stays until the process ends.
+   */
   private readonly revokedFamilies = new Map<string, number>();
 
   /** Number of stored token records (test aid; not part of the port). */
@@ -71,10 +78,18 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   }
 
   async save(record: RefreshTokenRecord): Promise<void> {
-    this.tokens.set(record.tokenHash, { record: structuredClone(record), consumed: false });
-    // Keep a racing revocation alive for as long as the newest token of the family can live.
     const until = this.revokedFamilies.get(record.familyId);
-    if (until !== undefined) this.revokedFamilies.set(record.familyId, Math.max(until, record.expiresAt));
+    if (until !== undefined) {
+      // Revoked family (logout racing a refresh): never store a usable successor, and keep the
+      // tombstone alive past everything the successor could have lived.
+      const known = until === Number.POSITIVE_INFINITY ? 0 : until;
+      this.revokedFamilies.set(
+        record.familyId,
+        Math.max(known, record.expiresAt, record.familyExpiresAt ?? 0),
+      );
+      return;
+    }
+    this.tokens.set(record.tokenHash, { record: structuredClone(record), consumed: false });
   }
 
   async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
@@ -101,11 +116,19 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   }
 
   private markRevoked(familyId: string): void {
-    let until = this.revokedFamilies.get(familyId) ?? 0;
+    const existing = this.revokedFamilies.get(familyId);
+    let until = existing ?? Number.NEGATIVE_INFINITY;
+    let found = false;
     for (const { record } of this.tokens.values()) {
-      if (record.familyId === familyId) until = Math.max(until, record.expiresAt);
+      if (record.familyId !== familyId) continue;
+      found = true;
+      until = Math.max(until, record.expiresAt, record.familyExpiresAt ?? 0);
     }
-    this.revokedFamilies.set(familyId, until);
+    // No record known: pending (see revokedFamilies).
+    this.revokedFamilies.set(
+      familyId,
+      found || existing !== undefined ? until : Number.POSITIVE_INFINITY,
+    );
   }
 
   private prune(now: number): void {
