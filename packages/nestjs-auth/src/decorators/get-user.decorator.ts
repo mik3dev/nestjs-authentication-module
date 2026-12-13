@@ -1,30 +1,20 @@
-import { createParamDecorator, ExecutionContext } from '@nestjs/common';
+import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
 
 /**
- * Parameter decorator that extracts the authenticated user from the request.
- * Optionally allows specifying which property of the user object to extract.
- * 
+ * Injects the authenticated user (the validated token payload), or one of its
+ * properties. Returns `undefined` on routes without an auth guard.
+ * Type the parameter yourself: `@GetUser() user: JwtPayload`.
+ *
  * @example
- * ** Get the entire user object with type safety
  * @Get('profile')
- * getProfile(@GetUser() user: UserType) {
- *   return user;
- * }
- * 
+ * getProfile(@GetUser() user: JwtPayload) {}
+ *
  * @example
- * ** Get a specific property from the user
  * @Get('username')
- * getUsername(@GetUser('username') username: string) {
- *   return { username };
- * }
+ * getUsername(@GetUser('username') username: string) {}
  */
-export const GetUser = createParamDecorator(
-  <T = unknown>(data: string | undefined, ctx: ExecutionContext): T => {
-    const request = ctx.switchToHttp().getRequest();
-    const user = request.user;
-
-    // If data is provided, return the specified property
-    // Otherwise return the entire user object
-    return data ? user?.[data] : user;
-  },
-);
+export const GetUser = createParamDecorator((property: string | undefined, ctx: ExecutionContext): unknown => {
+  // ponytail: HTTP only; GraphQL/WS/RPC context support lands in phase 4.
+  const { user } = ctx.switchToHttp().getRequest<{ user?: Record<string, unknown> }>();
+  return property ? user?.[property] : user;
+});

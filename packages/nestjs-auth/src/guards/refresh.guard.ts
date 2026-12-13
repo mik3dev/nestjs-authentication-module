@@ -1,2 +1,6 @@
+import { Injectable } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-export class JwtRefreshGuard extends AuthGuard('jwt-refresh') { }
+
+/** Protects the refresh route with a refresh token from the `refresh_token` body field. */
+@Injectable()
+export class JwtRefreshGuard extends AuthGuard('jwt-refresh') {}

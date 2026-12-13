@@ -11,8 +11,8 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**/*.ts'],
       exclude: ['src/**/*.spec.ts', 'src/**/index.ts', 'src/__fixtures__/**'],
-      // Baseline from 0.1.x; raised to 80 in phase 7.
-      thresholds: { lines: 65, branches: 50, functions: 70, statements: 65 },
+      // Project rule: >= 80 % on every metric.
+      thresholds: { lines: 80, branches: 80, functions: 80, statements: 80 },
     },
   },
 });
