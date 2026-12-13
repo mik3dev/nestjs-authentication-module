@@ -68,6 +68,19 @@ function registerCases({ test, before, after }, { buildApp, nest, auth, request 
       return true;
     });
   });
+  test('revokeAccessToken denies the same token on the next request', async () => {
+    const service = app.get(auth.AuthenticationService);
+    const session = await service.issueSession('u-revoke', { amr: ['pwd'] });
+    const bearer = `Bearer ${session.accessToken}`;
+    const ok = await request(server).get('/me').set('Authorization', bearer).expect(200);
+    await service.revokeAccessToken(ok.body);
+    await request(server).get('/me').set('Authorization', bearer).expect(401);
+    const fresh = await service.issueSession('u-revoke', { amr: ['pwd'] });
+    await request(server)
+      .get('/me')
+      .set('Authorization', `Bearer ${fresh.accessToken}`)
+      .expect(200);
+  });
 }
 
 module.exports = { registerCases };

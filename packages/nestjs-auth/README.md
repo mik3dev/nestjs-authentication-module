@@ -47,7 +47,7 @@ Breaking changes since `0.x`:
 
 - `accessTokenExpiresIn` and `refreshTokenExpiresIn` are required.
 - Options are validated at boot (see [Validation](#validation)).
-- Tokens must carry `sub` and `exp`. Access and refresh tokens are no longer interchangeable. Tokens issued by 0.x carry no `token_use` and are rejected everywhere (re-login needed).
+- Tokens must carry `sub` and `exp`. Tokens issued by 0.x (no `typ`, no `jti`) are rejected by default (re-login needed); see the phase 2 notes below for `allowGenericTyp`.
 - `jwksUrl` must be `https` (or set `allowInsecureJwksUrl` for local development).
 
 Breaking changes since phase 2 (sessions and tokens):
@@ -55,9 +55,9 @@ Breaking changes since phase 2 (sessions and tokens):
 - `token_use` is removed. Access tokens are told apart by the JOSE header `typ: at+jwt`, and `token_use` is a reserved claim callers cannot set.
 - `signAccessToken` and `signRefreshToken` are removed. Use `issueSession` / `refreshSession` (see [Sessions](#sessions)).
 - `JwtRefreshGuard` is removed. Refresh tokens are opaque strings handled by `refreshSession`, not JWTs.
-- `allowMissingTokenUse` is replaced by `allowGenericTyp` (see [Resource server](#resource-server)).
+- `allowMissingTokenUse` is replaced by `allowGenericTyp` (see [Resource server](#resource-server)). The removed option now fails boot with `allowMissingTokenUse was removed; use allowGenericTyp`, and `allowGenericTyp` on the issuer fails boot with `allowGenericTyp is an AuthenticationClientModule option`. Both fail even when the key is present with value `undefined`.
 - Refresh tokens are stored (as SHA-256 hashes): the issuer now needs a `refreshTokenStore` outside single-process setups.
-- Tokens issued by earlier alphas (no `typ`, no `jti`) are rejected by default: re-login needed. A client with `allowGenericTyp: true` still accepts them (`typ` `JWT` or missing), unless they carry `token_use: 'refresh'`.
+- Tokens issued by earlier alphas (no `typ`, no `jti`) are rejected by default: re-login needed. A client with `allowGenericTyp: true` still accepts typ-less tokens (`typ` `JWT` or missing), unless they carry a `token_use` other than `access`.
 
 ## Issuer (auth service)
 
@@ -140,9 +140,11 @@ export class AuthController {
 }
 ```
 
-`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `nbf`, `jti`, `amr`, `auth_time`, `scope`, `roles` itself, and `token_use` is reserved: caller values for those are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
+`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those, for `nbf` and for `token_use` (reserved, never set) are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
 
-- **Refresh tokens** are 32 random bytes in base64url (43 chars), single-use, and sliding: each refresh issues a successor that lives `refreshTokenExpiresIn`, capped by `sessionMaxAge` (absolute cap on the whole session, default none). `sessionMaxAge` caps refresh tokens only: an access token issued just before the deadline can outlive it by up to `accessTokenExpiresIn`.
+Access tokens use RFC 9068's `typ: at+jwt` and `jti`, but not its full claim profile (no `client_id`).
+
+- **Refresh tokens** are 32 random bytes in base64url (43 chars), single-use, and sliding: each refresh issues a successor that lives `refreshTokenExpiresIn`, capped by `sessionMaxAge` (absolute cap on the whole session, default none). The access token lifetime is also capped by the remaining `sessionMaxAge`, so no access token outlives the session deadline. A refresh with less than 1 s left to the deadline is a 401. Rate-limit the refresh endpoint (the library does not).
 - **Session data is frozen at login** (`amr`, `auth_time`, `scope`, `roles`, `claims`). A refresh re-issues the same data. After a role or password change call `revokeAllSessions(subject)` so users log in again.
 - **Strict reuse detection.** Presenting an already-used refresh token revokes the whole session (family) and logs `Refresh token reuse detected` (warn). Two concurrent refreshes with the same token therefore log the user out: the client must serialize refreshes.
 - **Failures.** Every token failure in `refreshSession` (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`) is the same `401 Unauthorized`. Store and key-store errors propagate unchanged (not 401). The signing key is fetched before the token is consumed, so a key-store outage does not burn it; any later failure burns it and the user must log in again.
@@ -174,7 +176,7 @@ Both are ports you can implement (Redis, SQL):
 - `RefreshTokenStore`: `save`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored. `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
 - `TokenRevocationStore`: `revoke(jti, expiresAt)`, `isRevoked(jti, now)`.
 
-`refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. A revoked session leaves a small tombstone in memory until the family's latest token expiry, or 5 minutes after its latest refresh-token use if that is later (it covers a successor still being saved). Only a family revoked directly on the store, with no known use, keeps its tombstone until restart. Use a shared store in production.
+`refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. Both stores prune at most once per 60 s (amortized, driven by the clock passed to `consume` / `isRevoked`). A used refresh token leaves a slim marker (family, subject, expiries, use time; no session data) until the later of its expiry and 5 minutes after use. A revoked session leaves a small tombstone until the family's latest token expiry, or 5 minutes after its latest use if that is later (it covers a successor still being saved). That in-flight grace is a fixed 5 minutes: a successor save stalled longer than that after the consume, on a revoked family, is stored live. Only a family revoked directly on the store, with no known use, keeps its tombstone until a save. Use a shared store in production.
 
 ### Keys, `keyStore` and rotation
 
@@ -230,7 +232,7 @@ AuthenticationClientModule.register({
 orders(@GetUser('sub') userId: string) {}
 ```
 
-By default the resource server accepts only tokens with header `typ: at+jwt` and the claims `sub`, `exp`, `iat` and `jti`. Any other `typ` is rejected. To also accept tokens from a third-party issuer, pass `allowGenericTyp: true`: `typ` may then be `at+jwt`, `JWT` or missing, and `iat` / `jti` are optional (type-checked when present; the revocation check is skipped for tokens without `jti`). Generic mode still rejects any payload with `token_use: 'refresh'` and any other `typ`. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
+By default the resource server accepts only tokens with header `typ: at+jwt` and the claims `sub`, `exp`, `iat` and `jti`. Any other `typ` is rejected. To also accept tokens from a third-party issuer, pass `allowGenericTyp: true`: `typ` may then be `at+jwt`, `JWT` or missing, and `iat` / `jti` are optional (type-checked when present; the revocation check is skipped for tokens without `jti`). Generic mode also requires a present `token_use` to be `access`: `'id'`, `'refresh'` or anything else is rejected, and an absent `token_use` passes. So an ID token without `token_use` but with a matching `aud` is still accepted: configure `audience` so ID tokens cannot match. Any other `typ` is rejected. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
 
 #### Remote JWKS behaviour
 

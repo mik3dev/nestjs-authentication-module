@@ -10,7 +10,12 @@ export interface IssueSessionOptions {
   /** OAuth scope: a space-delimited string, or a list joined with spaces. */
   scope?: string | string[];
   roles?: string[];
-  /** Extra access-token claims. Reserved names (see `RESERVED_CLAIMS`) are dropped. */
+  /**
+   * Extra access-token claims. Must be JSON values (string, finite number, boolean, null,
+   * arrays, plain objects; depth up to 32), otherwise `issueSession` throws `Error('invalid claims')`.
+   * These names are reserved and dropped: `iss`, `aud`, `sub`, `exp`, `iat`, `nbf`, `jti`, `amr`,
+   * `auth_time`, `scope`, `roles`, `token_use`.
+   */
   claims?: Record<string, unknown>;
 }
 
