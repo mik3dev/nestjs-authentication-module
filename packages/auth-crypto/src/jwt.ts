@@ -15,6 +15,11 @@ export interface SignOptions {
   typ?: string;
   /** Sets the `jti` claim. */
   jwtId?: string;
+  /**
+   * `iat` in epoch seconds (a non-negative integer); `exp` becomes `issuedAt + expiresIn`.
+   * Omitted, both follow the wall clock at signing time.
+   */
+  issuedAt?: number;
 }
 
 export interface TypRule {
@@ -39,12 +44,39 @@ export interface VerifyOptions {
   typ?: TypRule;
 }
 
+const UNIT_SECONDS: Readonly<Record<string, number>> = {
+  s: 1,
+  m: 60,
+  h: 3600,
+  d: 86_400,
+  w: 604_800,
+  y: 31_557_600,
+};
+// jose's timespan grammar (jose 6 lib/jwt_claims_set.js), so a string means what it means to jose.
+const TIMESPAN =
+  /^(\+|-)? ?(\d+|\d+\.\d+) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: (ago|from now))?$/i;
+
+/** Seconds for a timespan string, resolved exactly as jose resolves a relative timespan. */
+function timespanSeconds(value: string): number {
+  const matched = TIMESPAN.exec(value);
+  if (!matched || (matched[4] && matched[1])) throw new TypeError('Invalid time period format');
+  const seconds = Math.round(
+    Number.parseFloat(matched[2]) * UNIT_SECONDS[matched[3][0].toLowerCase()],
+  );
+  if (!Number.isFinite(seconds)) throw new TypeError('Invalid time period format');
+  return matched[1] === '-' || matched[4]?.toLowerCase() === 'ago' ? -seconds : seconds;
+}
+
 export async function signJwt(
   key: ManagedKey,
   claims: Record<string, unknown>,
   options: SignOptions,
 ): Promise<string> {
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
+  const { issuedAt } = options;
+  if (issuedAt !== undefined && !(Number.isInteger(issuedAt) && issuedAt >= 0)) {
+    throw new Error('issuedAt must be a non-negative integer');
+  }
   // jose reads a bare number as an absolute epoch time, so seconds-from-now becomes a timespan.
   const expiresIn =
     typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
@@ -52,9 +84,9 @@ export async function signJwt(
   const jwt = new SignJWT({ ...claims })
     .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: options.typ ?? 'JWT' })
     .setIssuer(options.issuer)
-    .setAudience(options.audience)
-    .setIssuedAt()
-    .setExpirationTime(expiresIn);
+    .setAudience(options.audience);
+  if (issuedAt === undefined) jwt.setIssuedAt().setExpirationTime(expiresIn);
+  else jwt.setIssuedAt(issuedAt).setExpirationTime(issuedAt + timespanSeconds(expiresIn));
   if (options.jwtId !== undefined) jwt.setJti(options.jwtId);
   return jwt.sign(key.privateKey);
 }

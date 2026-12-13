@@ -66,6 +66,54 @@ describe('signJwt', () => {
     expect(p.exp - p.iat).toBe(900);
   });
 
+  it.each([
+    [90, 90],
+    ['15m', 900],
+    ['1.5h', 5400],
+  ] as const)(
+    'signJwt: issuedAt sets iat exactly and exp = issuedAt + expiresIn (%s)',
+    async (expiresIn, seconds) => {
+      const key = await keyFor('Ed25519');
+      // Far from the wall clock, so a Date.now()-based iat/exp cannot pass by accident.
+      const issuedAt = 1_000_000_000;
+      const token = await signJwt(
+        key,
+        { sub: 'u1', iat: 5, exp: 6 },
+        { issuer: ISS, audience: AUD, expiresIn, issuedAt },
+      );
+      const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+      expect(p.iat).toBe(issuedAt);
+      expect(p.exp).toBe(issuedAt + seconds);
+    },
+  );
+
+  it.each([Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY])(
+    'signJwt: an invalid issuedAt (%s) throws a plain Error without the value',
+    async issuedAt => {
+      const key = await keyFor('Ed25519');
+      const run = signJwt(
+        key,
+        { sub: 'u1' },
+        { issuer: ISS, audience: AUD, expiresIn: 60, issuedAt },
+      );
+      await expect(run).rejects.toThrow(new Error('issuedAt must be a non-negative integer'));
+    },
+  );
+
+  it.each(['forever', '+1m ago', 'NaN', `${'9'.repeat(400)}y`])(
+    'signJwt: with issuedAt, an expiresIn jose would refuse (%s) is refused too',
+    async expiresIn => {
+      const key = await keyFor('Ed25519');
+      const run = signJwt(
+        key,
+        { sub: 'u1' },
+        { issuer: ISS, audience: AUD, expiresIn, issuedAt: 1_000_000_000 },
+      );
+      await expect(run).rejects.toThrow(TypeError);
+      await expect(sign(key, { sub: 'u1' }, expiresIn)).rejects.toThrow(TypeError);
+    },
+  );
+
   it('signJwt: refuses a key without privateKey', async () => {
     const key = await importKey({ publicKey: ed25519Pem().publicKey });
     await expect(sign(key)).rejects.toThrow(/private key/);
