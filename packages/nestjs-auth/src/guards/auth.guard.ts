@@ -42,13 +42,22 @@ export interface GuardConfig {
 const unauthorized = () => new UnauthorizedException('Unauthorized');
 const forbidden = () => new ForbiddenException('Forbidden');
 
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Reflect.ownKeys(value)) deepFreeze((value as Record<PropertyKey, unknown>)[key]);
+  }
+  return value;
+}
+
 async function resolveUser(
   validateUser: GuardConfig['validateUser'],
   payload: JwtPayload,
   context: ExecutionContext,
 ): Promise<unknown> {
   if (validateUser === undefined) return payload;
-  const result = await validateUser(payload, context);
+  // A frozen copy: validateUser cannot change what authorization reads from the payload.
+  const result = await validateUser(deepFreeze(structuredClone(payload)), context);
   if (result === true) return payload;
   if (result === null || result === undefined || result === false) throw unauthorized();
   if (typeof result === 'object' && !Array.isArray(result)) return result;

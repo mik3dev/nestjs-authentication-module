@@ -92,7 +92,7 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
   }
 }
 
-/** Reads the verified user from the context (own properties only). */
+/** Reads the verified user (http, graphql, ws; own properties only). rpc is unsupported. */
 export function readUser(context: ExecutionContext): unknown {
   switch (context.getType<string>()) {
     case 'http':
@@ -101,8 +101,6 @@ export function readUser(context: ExecutionContext): unknown {
       return ownValue(graphqlRequest(context), 'user');
     case 'ws':
       return ownValue(ownValue(context.switchToWs().getClient<unknown>(), 'data'), 'user');
-    case 'rpc':
-      return ownValue(context.switchToRpc().getContext<unknown>(), 'user');
     default:
       return undefined;
   }

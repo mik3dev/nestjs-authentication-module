@@ -664,7 +664,8 @@ describe('guard pipeline', () => {
   });
 
   describe('validateUser', () => {
-    const withValidate = (validateUser: () => unknown) => issuerGuard({ validateUser });
+    const withValidate = (validateUser: () => unknown) =>
+      issuerGuard({ validateUser: validateUser as never });
 
     it('an object becomes request.user, and @Roles is still evaluated on the verified payload', async () => {
       const guard = await withValidate(() => ({ id: 1 }));
@@ -673,6 +674,30 @@ describe('guard pipeline', () => {
       const mapped = await withValidate(() => ({ roles: ['admin'] }));
       const denied = await run(mapped, bearer(await tokenFor()), adminRoute);
       expect(denied).toBeInstanceOf(ForbiddenException);
+    });
+
+    it('receives a frozen deep copy: mutating roles or amr does not grant access', async () => {
+      let seen: unknown;
+      const guard = await withValidate(((payload: Record<string, unknown>) => {
+        seen = payload;
+        Reflect.set(payload, 'roles', ['admin']);
+        Reflect.set(payload.amr as object, '0', 'mfa');
+        return true;
+      }) as never);
+      const token = await tokenFor({ roles: ['user'], amr: ['pwd'] });
+      const outcome = await run(guard, bearer(token), adminRoute);
+      expect(outcome).toBeInstanceOf(ForbiddenException);
+      expect(Object.isFrozen(seen)).toBe(true);
+      expect(Object.isFrozen((seen as { amr: unknown }).amr)).toBe(true);
+    });
+
+    it('a mutation that would throw in strict mode surfaces as the TypeError, never access', async () => {
+      const guard = await withValidate(((payload: Record<string, unknown>) => {
+        payload.roles = ['admin'];
+        return true;
+      }) as never);
+      const outcome = await run(guard, bearer(await tokenFor({ roles: ['user'] })), adminRoute);
+      expect(outcome).toBeInstanceOf(TypeError);
     });
 
     it('true keeps the payload as user', async () => {
@@ -846,7 +871,7 @@ describe('options stay private to the modules', () => {
   @Module({})
   class FeatureModule {}
 
-  const leaking = (token: string): Promise<unknown> => {
+  const leaking = (token: symbol): Promise<unknown> => {
     @Module({
       providers: [{ provide: 'LEAK', useFactory: (o: unknown) => o, inject: [token] }],
     })

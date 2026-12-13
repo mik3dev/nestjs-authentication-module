@@ -57,10 +57,20 @@ export interface AuthModuleOptions {
   extractors?: TokenExtractor[];
   /**
    * Maps the verified payload to `request.user`: an object becomes the user, `true` keeps the
-   * payload, a falsy value is 401. Authorization decorators still read the verified payload.
+   * payload, a falsy value is 401. It receives a frozen deep copy; authorization decorators
+   * still read the verified payload.
    */
-  validateUser?: (payload: JwtPayload, context: ExecutionContext) => unknown;
+  validateUser?: ValidateUser;
 }
+
+/** Result of `validateUser`: an object (the user), `true` (keep the payload), or a falsy value (401). */
+export type ValidateUserResult = object | boolean | null | undefined;
+
+/** Maps the verified payload (a frozen copy) to the user; see `validateUser`. */
+export type ValidateUser = (
+  payload: JwtPayload,
+  context: ExecutionContext,
+) => ValidateUserResult | Promise<ValidateUserResult>;
 
 /**
  * Options for the resource-server module (validates tokens only).
@@ -98,9 +108,10 @@ export interface AuthClientModuleOptions {
   extractors?: TokenExtractor[];
   /**
    * Maps the verified payload to `request.user`: an object becomes the user, `true` keeps the
-   * payload, a falsy value is 401. Authorization decorators still read the verified payload.
+   * payload, a falsy value is 401. It receives a frozen deep copy; authorization decorators
+   * still read the verified payload.
    */
-  validateUser?: (payload: JwtPayload, context: ExecutionContext) => unknown;
+  validateUser?: ValidateUser;
   /**
    * Optional denylist of revoked access tokens, checked by `jti`. Tokens without a `jti`
    * (generic mode only) skip the check. Must see revocations made by the issuer.

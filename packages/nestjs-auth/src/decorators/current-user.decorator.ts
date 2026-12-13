@@ -3,7 +3,7 @@ import { readUser } from '../guards/context';
 
 /**
  * Injects the authenticated user (the validated token payload), or one of its
- * own properties, over HTTP, GraphQL, socket.io and RPC contexts. Returns
+ * own properties, over HTTP, GraphQL and socket.io contexts (rpc is unsupported). Returns
  * `undefined` where no guard has run. Type the parameter yourself.
  *
  * @example

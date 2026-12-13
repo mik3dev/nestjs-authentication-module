@@ -102,11 +102,11 @@ describe('resolveTarget', () => {
 });
 
 describe('readUser', () => {
-  it('reads http, graphql, ws and rpc', () => {
+  it('reads http, graphql and ws; rpc (unsupported by the guards) is undefined', () => {
     expect(readUser(ctx({ type: 'http', request: { user: 1 } }))).toBe(1);
     expect(readUser(ctx({ type: 'graphql', args: [0, 0, { req: { user: 2 } }] }))).toBe(2);
     expect(readUser(ctx({ type: 'ws', client: { data: { user: 3 } } }))).toBe(3);
-    expect(readUser(ctx({ type: 'rpc', rpc: { user: 4 } }))).toBe(4);
+    expect(readUser(ctx({ type: 'rpc', rpc: { user: 4 } }))).toBeUndefined();
   });
 
   it('ignores an inherited user', () => {

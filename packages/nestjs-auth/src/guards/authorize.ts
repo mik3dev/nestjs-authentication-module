@@ -63,18 +63,24 @@ function stringArray(value: unknown): string[] | undefined {
     : undefined;
 }
 
+/** A claim read as an own property only (never from the prototype chain). */
+function own(payload: JwtPayload, claim: string): unknown {
+  return Object.hasOwn(payload, claim) ? (payload as Record<string, unknown>)[claim] : undefined;
+}
+
 export function isAuthorized(payload: JwtPayload, req: Requirements): boolean {
   if (req.roles) {
-    const have = stringArray(payload.roles);
+    const have = stringArray(own(payload, 'roles'));
     if (!have || !req.roles.some((r) => have.includes(r))) return false;
   }
   if (req.scopes) {
-    if (typeof payload.scope !== 'string') return false;
-    const have = payload.scope.split(' ').filter((s) => s.length > 0);
+    const scope = own(payload, 'scope');
+    if (typeof scope !== 'string') return false;
+    const have = scope.split(' ').filter((s) => s.length > 0);
     if (!req.scopes.every((s) => have.includes(s))) return false;
   }
   if (req.amr) {
-    const have = stringArray(payload.amr);
+    const have = stringArray(own(payload, 'amr'));
     if (!have || !req.amr.some((m) => have.includes(m))) return false;
   }
   return true;

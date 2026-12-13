@@ -40,6 +40,13 @@ describe('isAuthorized', () => {
     expect(isAuthorized(p({ amr: ['pwd'] }), { amr: ['mfa'] })).toBe(false);
     expect(isAuthorized(p({ amr: 'mfa' }), { amr: ['mfa'] })).toBe(false);
   });
+  it('reads roles, scope and amr as own properties only', () => {
+    const inherited = (v: Record<string, unknown>) => Object.create(v) as JwtPayload;
+    expect(isAuthorized(inherited({ roles: ['admin'] }), { roles: ['admin'] })).toBe(false);
+    expect(isAuthorized(inherited({ scope: 'read:x' }), { scopes: ['read:x'] })).toBe(false);
+    expect(isAuthorized(inherited({ amr: ['mfa'] }), { amr: ['mfa'] })).toBe(false);
+  });
+
   it('ANDs across kinds; empty requirements pass', () => {
     expect(isAuthorized(p({ roles: ['admin'], amr: ['pwd'] }), { roles: ['admin'], amr: ['mfa'] })).toBe(false);
     expect(isAuthorized(p({ roles: ['admin'], amr: ['mfa'] }), { roles: ['admin'], amr: ['mfa'] })).toBe(true);
