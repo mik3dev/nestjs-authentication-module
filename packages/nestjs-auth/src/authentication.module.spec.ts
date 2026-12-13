@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { Injectable, Logger, Module } from '@nestjs/common';
-import { KeyError, MemoryKeyStore } from '@mik3dev/auth-crypto';
+import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtRefreshGuard } from './guards';
@@ -79,6 +79,47 @@ describe('AuthenticationModule', () => {
       );
       await expect(boot).rejects.toBeInstanceOf(KeyError);
       await expect(boot).rejects.not.toThrow('not-a-key');
+    });
+
+    describe('custom keyStore boot checks', () => {
+      const bootWith = async (build: (good: ManagedKey) => KeyStore) => {
+        const mem = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+        const good = await mem.getActiveSigningKey();
+        return compile(
+          AuthenticationModule.register({
+            ...serverOptions,
+            keys: undefined,
+            keyStore: build(good),
+          }),
+        );
+      };
+
+      it('rejects duplicate verification kids', async () => {
+        const boot = bootWith(good => ({
+          getActiveSigningKey: async () => good,
+          getVerificationKeys: async () => [good, good],
+        }));
+        await expect(boot).rejects.toBeInstanceOf(KeyError);
+      });
+
+      it('rejects an active key whose kid is not in the verification keys', async () => {
+        const boot = bootWith(good => ({
+          getActiveSigningKey: async () => good,
+          getVerificationKeys: async () => [],
+        }));
+        await expect(boot).rejects.toBeInstanceOf(KeyError);
+      });
+
+      it('rejects an active key without a privateKey', async () => {
+        const boot = bootWith(good => {
+          const pubOnly = { ...good, privateKey: undefined } as ManagedKey;
+          return {
+            getActiveSigningKey: async () => pubOnly,
+            getVerificationKeys: async () => [pubOnly],
+          };
+        });
+        await expect(boot).rejects.toBeInstanceOf(KeyError);
+      });
     });
 
     it('boot fails for keys without an active signing key', async () => {

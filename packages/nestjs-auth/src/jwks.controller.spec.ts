@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { InternalServerErrorException, Logger } from '@nestjs/common';
-import { KeyError, MemoryKeyStore, type KeyStore } from '@mik3dev/auth-crypto';
+import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
 import { JwksController } from './jwks.controller';
 
 const PUBLIC_MEMBERS = new Set(['kty', 'crv', 'x', 'y', 'n', 'e', 'kid', 'alg', 'use']);
@@ -20,6 +20,23 @@ describe('JwksController', () => {
       expect(jwk).not.toHaveProperty('d');
       expect(jwk).toMatchObject({ kty: 'OKP', crv: 'Ed25519', alg: 'Ed25519', use: 'sig' });
     }
+  });
+
+  it('jwks never publishes private or extra members from a custom store', async () => {
+    const mem = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+    const real = await mem.getActiveSigningKey();
+    const hostile = {
+      ...real,
+      publicJwk: { ...real.publicJwk, kid: 'spoofed', d: 'D', p: 'P', k: 'K', extra: 'X' },
+    } as unknown as ManagedKey;
+    const store: KeyStore = {
+      getActiveSigningKey: async () => hostile,
+      getVerificationKeys: async () => [hostile],
+    };
+    const { keys } = await new JwksController(store).getJwks();
+    expect(keys).toHaveLength(1);
+    expect(Object.keys(keys[0]).every(m => PUBLIC_MEMBERS.has(m))).toBe(true);
+    expect(keys[0].kid).toBe(real.kid);
   });
 
   it('jwks reflects rotate() without restart', async () => {

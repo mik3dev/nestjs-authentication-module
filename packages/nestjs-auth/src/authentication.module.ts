@@ -1,5 +1,6 @@
 import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
 import {
+  KeyError,
   keyStoreResolver,
   SIGNING_ALGORITHMS,
   StaticKeyStore,
@@ -22,9 +23,27 @@ import {
   REFRESH_TOKEN_VERIFIER,
 } from './tokens';
 
+/** Boot checks for a custom store (messages never contain key material). */
+async function assertKeyStore(store: KeyStore): Promise<void> {
+  const verification = await store.getVerificationKeys();
+  const kids = new Set<string>();
+  for (const key of verification) {
+    if (kids.has(key.kid)) throw new KeyError('keyStore has duplicate verification kids');
+    kids.add(key.kid);
+  }
+  const active = await store.getActiveSigningKey();
+  if (!kids.has(active.kid)) {
+    throw new KeyError('keyStore active key is not among its verification keys');
+  }
+  if (active.privateKey === undefined) {
+    throw new KeyError('keyStore active key requires a privateKey to sign');
+  }
+}
+
 /** Imports the configured keys (rejecting bad ones at boot) and surfaces their warnings. */
 async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
   const store = options.keyStore ?? (await StaticKeyStore.create(options.keys as KeyInput[]));
+  if (options.keyStore !== undefined) await assertKeyStore(store);
   logKeyWarnings(new Logger(AuthenticationModule.name), await store.getVerificationKeys());
   return store;
 }
