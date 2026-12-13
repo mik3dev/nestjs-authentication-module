@@ -1,0 +1,141 @@
+import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
+import { calculateJwkThumbprint } from 'jose';
+import {
+  ALGORITHM_SPECS,
+  inferAlgorithm,
+  isSigningAlgorithm,
+  KEY_STATUSES,
+  MIN_RSA_MODULUS_LENGTH,
+  RECOMMENDED_RSA_MODULUS_LENGTH,
+  type KeyStatus,
+  type SigningAlgorithm,
+} from './algorithms';
+import { KeyError } from './errors';
+
+export interface KeyInput {
+  /** PEM (PKCS#8) or JWK JSON string. */
+  privateKey?: string;
+  /** PEM (SPKI) or JWK JSON string. */
+  publicKey?: string;
+  /** Inferred from the key when omitted. */
+  alg?: SigningAlgorithm;
+  /** Default 'active'. */
+  status?: KeyStatus;
+}
+
+export interface PublicJwk {
+  kty: string;
+  kid: string;
+  alg: SigningAlgorithm;
+  use: 'sig';
+  crv?: string;
+  x?: string;
+  y?: string;
+  n?: string;
+  e?: string;
+}
+
+export interface ManagedKey {
+  readonly kid: string;
+  readonly alg: SigningAlgorithm;
+  readonly status: KeyStatus;
+  readonly publicKey: KeyObject;
+  readonly privateKey?: KeyObject;
+  readonly publicJwk: PublicJwk;
+  readonly warnings: readonly string[];
+}
+
+type Field = 'privateKey' | 'publicKey';
+const PUBLIC_MEMBERS = ['kty', 'crv', 'x', 'y', 'n', 'e'] as const;
+
+function parseKey(field: Field, value: unknown): KeyObject {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new KeyError(`${field} must be a non-empty PEM or JWK JSON string`);
+  }
+  if (value.includes('\\n') && !value.includes('\n')) {
+    throw new KeyError(
+      `${field} contains literal "\\n" sequences; replace them with real newlines`,
+    );
+  }
+  const create = field === 'privateKey' ? createPrivateKey : createPublicKey;
+  try {
+    if (value.trimStart().startsWith('{')) {
+      return create({ key: JSON.parse(value) as never, format: 'jwk' });
+    }
+    return create(value);
+  } catch {
+    // Never forward the underlying error: it can echo parts of the input.
+    throw new KeyError(`${field} is not a valid PEM or JWK key`);
+  }
+}
+
+function spki(key: KeyObject): Buffer {
+  return key.export({ type: 'spki', format: 'der' });
+}
+
+function resolveAlg(
+  input: KeyInput,
+  publicKey: KeyObject,
+  curve: string | undefined,
+): SigningAlgorithm {
+  if (input.alg !== undefined && !isSigningAlgorithm(input.alg)) {
+    throw new KeyError('alg is not an allowed signing algorithm');
+  }
+  const alg = input.alg ?? inferAlgorithm(publicKey.asymmetricKeyType, curve);
+  if (alg === undefined) throw new KeyError('key type or curve is not supported');
+  const spec = ALGORITHM_SPECS[alg];
+  if (
+    publicKey.asymmetricKeyType !== spec.keyType ||
+    (spec.curve !== undefined && curve !== spec.curve)
+  ) {
+    throw new KeyError(`key does not match alg ${alg}`);
+  }
+  return alg;
+}
+
+function checkRsaSize(publicKey: KeyObject): string[] {
+  const bits = publicKey.asymmetricKeyDetails?.modulusLength ?? 0;
+  if (bits < MIN_RSA_MODULUS_LENGTH) {
+    throw new KeyError(`RSA modulus is ${bits} bits; at least ${MIN_RSA_MODULUS_LENGTH} required`);
+  }
+  return bits < RECOMMENDED_RSA_MODULUS_LENGTH
+    ? [`RSA modulus is ${bits} bits; ${RECOMMENDED_RSA_MODULUS_LENGTH} or more is recommended`]
+    : [];
+}
+
+export async function importKey(input: KeyInput): Promise<ManagedKey> {
+  const status = input.status ?? 'active';
+  if (!KEY_STATUSES.includes(status))
+    throw new KeyError('status must be one of next, active, retiring');
+  if (input.privateKey === undefined && input.publicKey === undefined) {
+    throw new KeyError('either privateKey or publicKey is required');
+  }
+
+  const privateKey =
+    input.privateKey === undefined ? undefined : parseKey('privateKey', input.privateKey);
+  const publicKey =
+    input.publicKey === undefined
+      ? createPublicKey(privateKey as KeyObject)
+      : parseKey('publicKey', input.publicKey);
+  if (
+    privateKey &&
+    input.publicKey !== undefined &&
+    !spki(createPublicKey(privateKey)).equals(spki(publicKey))
+  ) {
+    throw new KeyError('privateKey does not match publicKey');
+  }
+
+  const exported = publicKey.export({ format: 'jwk' });
+  const alg = resolveAlg(input, publicKey, publicKey.asymmetricKeyDetails?.namedCurve);
+  const warnings = ALGORITHM_SPECS[alg].keyType === 'rsa' ? checkRsaSize(publicKey) : [];
+
+  const members: Record<string, string> = {};
+  for (const m of PUBLIC_MEMBERS) {
+    const v = exported[m];
+    if (typeof v === 'string') members[m] = v;
+  }
+  const kid = await calculateJwkThumbprint(members as never, 'sha256');
+  const publicJwk = { ...members, kid, alg, use: 'sig' } as unknown as PublicJwk;
+
+  return { kid, alg, status, publicKey, privateKey, publicJwk, warnings };
+}
