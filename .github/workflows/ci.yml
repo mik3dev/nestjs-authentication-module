@@ -38,6 +38,7 @@ jobs:
       - run: pnpm test
       # build re-syncs the injected copies used by tests/compat-* (syncInjectedDepsAfterScripts)
       - run: pnpm build
+      - run: pnpm --filter @mik3dev/auth-crypto check:package
       - run: pnpm --filter @mik3dev/nestjs-auth check:package
       - run: pnpm test:compat
 
@@ -78,5 +79,5 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Blocking on high/critical. Known moderate: jose@4 via jwks-rsa (JWE path, unused here).
+      # Blocking on high/critical.
       - run: pnpm audit --prod --audit-level high

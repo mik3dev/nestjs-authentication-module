@@ -24,11 +24,27 @@ function registerCases({ test, before, after }, { buildApp, nest, auth, request 
     assert.equal(res.body.sub, 'u1');
   });
 
-  test('jwks endpoint exposes one RS256 key', async () => {
+  test('jwks endpoint exposes one Ed25519 key with a thumbprint kid', async () => {
     const res = await request(server).get('/.well-known/jwks.json').expect(200);
     assert.equal(res.body.keys.length, 1);
-    assert.equal(res.body.keys[0].alg, 'RS256');
-    assert.ok(res.body.keys[0].n.length > 100);
+    const [jwk] = res.body.keys;
+    assert.equal(jwk.kty, 'OKP');
+    assert.equal(jwk.crv, 'Ed25519');
+    assert.equal(jwk.alg, 'Ed25519');
+    assert.equal(jwk.kid.length, 43);
+    assert.equal(jwk.d, undefined);
+  });
+
+  test('issuer and client guards coexist in one app', async () => {
+    const service = app.get(auth.AuthenticationService);
+    const access = await service.signAccessToken({ sub: 'u1' });
+    const refresh = await service.signRefreshToken({ sub: 'u1' });
+    for (const path of ['/me', '/orders']) {
+      await request(server).get(path).expect(401);
+      const ok = await request(server).get(path).set('Authorization', `Bearer ${access}`).expect(200);
+      assert.equal(ok.body.sub, 'u1');
+      await request(server).get(path).set('Authorization', `Bearer ${refresh}`).expect(401);
+    }
   });
 }
 
