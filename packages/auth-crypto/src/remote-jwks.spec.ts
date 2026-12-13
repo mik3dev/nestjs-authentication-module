@@ -168,6 +168,25 @@ describe('RemoteJwks', () => {
     await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
   });
 
+  it('reports a cold-start failure to onRefreshError, at most once per cooldown', async () => {
+    const onRefreshError = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('down'));
+    let now = 0;
+    const remote = new RemoteJwks('https://user:pass@issuer.example/jwks', {
+      fetch,
+      onRefreshError,
+      now: () => now,
+    });
+    await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+    await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onRefreshError).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([onRefreshError.mock.calls[0][0].message])).not.toMatch(/pass|issuer/);
+    now += 30_000;
+    await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+    expect(onRefreshError).toHaveBeenCalledTimes(2);
+  });
+
   describe('maxStaleMs', () => {
     const HOUR = 3_600_000;
 

@@ -22,8 +22,9 @@ export interface RemoteJwksOptions {
   /** Reject a response body larger than this. Default 64 KiB. */
   maxBytes?: number;
   /**
-   * Called when a refresh fails but cached keys keep being served (at most once per cooldown).
-   * The error never carries response content or the URL.
+   * Called when a fetch fails, whether or not cached keys keep being served, so an unreachable
+   * or wrong URL is visible at cold start too (at most once per cooldown). The error never
+   * carries response content or the URL.
    */
   onRefreshError?: (error: unknown) => void;
   /** Clock, injectable for tests. */
@@ -157,8 +158,13 @@ export class RemoteJwks {
       })
       .catch((error: unknown) => {
         // Keep serving a stale key set if we have one; fail only when there is none.
+        // The operator hears about it either way (once per attempt, hence once per cooldown).
+        try {
+          this.onRefreshError(error);
+        } catch {
+          // A faulty callback must not change key resolution.
+        }
         if (this.keys.size === 0) throw new Error('JWKS unavailable', { cause: error });
-        this.onRefreshError(error);
       })
       .finally(() => {
         this.inFlight = undefined;
