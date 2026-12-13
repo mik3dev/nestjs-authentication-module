@@ -5,8 +5,11 @@ import type { AuthModuleOptions, JwtPayload } from './interfaces';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { AUTH_KEY_STORE, AUTH_MODULE_OPTIONS } from './tokens';
 
-/** Claims set by the service from its options; caller values are discarded. */
-const RESERVED_CLAIMS = ['iss', 'aud', 'exp', 'iat', 'nbf', 'jti'] as const;
+/**
+ * Claims set by the service (or never issued); caller values are discarded. `token_use` is
+ * reserved so a caller cannot mark our tokens the way generic-mode clients deny them.
+ */
+const RESERVED_CLAIMS = ['iss', 'aud', 'exp', 'iat', 'nbf', 'jti', 'token_use'] as const;
 
 /**
  * Header `typ` of refresh JWTs: never an access-token typ, so access guards reject them.

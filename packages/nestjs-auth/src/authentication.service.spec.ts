@@ -70,7 +70,7 @@ describe('AuthenticationService', () => {
     expect((claims.exp as number) - (claims.iat as number)).toBe(7 * 24 * 3600);
   });
 
-  it('strips iss/aud/exp/iat/nbf/jti from the caller payload', async () => {
+  it('strips iss/aud/exp/iat/nbf/jti/token_use from the caller payload', async () => {
     const claims = await verify(
       await service.signAccessToken({
         sub: 'u1',
@@ -80,6 +80,7 @@ describe('AuthenticationService', () => {
         iss: 'evil',
         aud: 'other',
         jti: 'caller-jti',
+        token_use: 'refresh',
       }),
     );
     expect(claims).toMatchObject({ iss: 'test-issuer', aud: 'test-audience' });
@@ -87,6 +88,7 @@ describe('AuthenticationService', () => {
     expect(claims.iat).not.toBe(1);
     expect(claims.nbf).toBeUndefined();
     expect(claims.jti).toMatch(UUID);
+    expect(claims).not.toHaveProperty('token_use');
   });
 
   it.each([

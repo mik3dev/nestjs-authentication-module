@@ -250,6 +250,16 @@ describe('typ and claim rules', () => {
     }
   });
 
+  it('JwtClientAuthGuard with allowGenericTyp rejects token_use refresh', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    for (const typ of ['JWT', undefined]) {
+      const token = await typed(typ, { token_use: 'refresh' });
+      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+    }
+    const access = await typed('JWT', { token_use: 'access' });
+    expect(await run(guard, bearer(access))).not.toBeInstanceOf(Error);
+  });
+
   it('JwtClientAuthGuard with allowGenericTyp still requires sub and exp', async () => {
     const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
     for (const override of [{ sub: undefined }, { exp: undefined }]) {
