@@ -4,7 +4,8 @@ import { Injectable, Logger, Module } from '@nestjs/common';
 import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
-import { JwtAuthGuard, JwtRefreshGuard } from './guards';
+import { JwtAuthGuard } from './guards';
+import { MemoryRefreshTokenStore } from './sessions/refresh-token-store';
 import { JwksController } from './jwks.controller';
 import { rsaPair, serverOptions, testPair } from './__fixtures__/keys';
 import { bearer } from './__fixtures__/tokens';
@@ -24,16 +25,80 @@ afterEach(() => {
 
 describe('AuthenticationModule', () => {
   describe('register', () => {
-    it('provides the service and both guards', async () => {
+    it('provides the service and the access guard', async () => {
       const module = await compile(AuthenticationModule.register(serverOptions));
       expect(module.get(AuthenticationService)).toBeInstanceOf(AuthenticationService);
       expect(module.get(JwtAuthGuard)).toBeInstanceOf(JwtAuthGuard);
-      expect(module.get(JwtRefreshGuard)).toBeInstanceOf(JwtRefreshGuard);
+    });
+
+    it('warns once at boot when no refreshTokenStore is configured, with the exact message', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const module = await compile(AuthenticationModule.register(serverOptions));
+      const service = module.get(AuthenticationService);
+      const session = await service.issueSession('u1', { amr: ['pwd'] });
+      await service.refreshSession(session.refreshToken);
+      expect(warn.mock.calls).toEqual([
+        [
+          'Using in-memory refresh token store: sessions are not shared across instances and are lost on restart',
+        ],
+      ]);
+    });
+
+    it('no warn with a custom store', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const refreshTokenStore = new MemoryRefreshTokenStore();
+      const save = vi.spyOn(refreshTokenStore, 'save');
+      const module = await compile(
+        AuthenticationModule.register({ ...serverOptions, refreshTokenStore }),
+      );
+      await module.get(AuthenticationService).issueSession('u1', { amr: ['pwd'] });
+      expect(warn).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshTokenStore and sessionMaxAge are validated', () => {
+      const store = new MemoryRefreshTokenStore();
+      for (const refreshTokenStore of [
+        null,
+        'store',
+        {},
+        { save: store.save, consume: store.consume, revokeFamily: store.revokeFamily },
+        {
+          save: store.save,
+          consume: store.consume,
+          revokeFamily: store.revokeFamily,
+          revokeSubject: 'no',
+        },
+      ]) {
+        expect(() =>
+          AuthenticationModule.register({
+            ...serverOptions,
+            refreshTokenStore: refreshTokenStore as never,
+          }),
+        ).toThrow('refreshTokenStore');
+      }
+      for (const sessionMaxAge of [0, -1, 1.5, '', '15  m', '10', null]) {
+        expect(() =>
+          AuthenticationModule.register({
+            ...serverOptions,
+            sessionMaxAge: sessionMaxAge as never,
+          }),
+        ).toThrow('sessionMaxAge');
+      }
+      expect(() =>
+        AuthenticationModule.register({
+          ...serverOptions,
+          sessionMaxAge: '30d',
+          refreshTokenStore: store,
+        }),
+      ).not.toThrow();
     });
 
     it('signs tokens its own guard accepts and its JWKS publishes', async () => {
       const module = await compile(AuthenticationModule.register(serverOptions));
-      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const { accessToken: token } = await module
+        .get(AuthenticationService)
+        .issueSession('u1', { amr: ['pwd'] });
       const req: { headers: object; user?: unknown } = bearer(token);
       await expect(module.get(JwtAuthGuard).canActivate(context(req))).resolves.toBe(true);
       expect(req.user).toMatchObject({ sub: 'u1', iss: 'test-issuer', aud: 'test-audience' });
@@ -48,10 +113,11 @@ describe('AuthenticationModule', () => {
         AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore }),
       );
       const service = module.get(AuthenticationService);
-      const old = await service.signAccessToken({ sub: 'u1' });
+      const issue = async () => (await service.issueSession('u1', { amr: ['pwd'] })).accessToken;
+      const old = await issue();
 
       const promoted = await keyStore.rotate();
-      const fresh = await service.signAccessToken({ sub: 'u1' });
+      const fresh = await issue();
       expect(headerOf(fresh).kid).toBe(promoted.kid);
       // Tokens of the retiring key stay valid during the grace period.
       for (const token of [old, fresh]) {
@@ -72,7 +138,9 @@ describe('AuthenticationModule', () => {
       const module = await compile(
         AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore }),
       );
-      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const { accessToken: token } = await module
+        .get(AuthenticationService)
+        .issueSession('u1', { amr: ['pwd'] });
       const guard = module.get(JwtAuthGuard);
       const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const resolutionLogs = () =>
@@ -188,7 +256,9 @@ describe('AuthenticationModule', () => {
       const rsa = rsaPair(2048);
       await compile(AuthenticationModule.register({ ...serverOptions, keys: [rsa] }));
 
-      const logged = warn.mock.calls.map(args => String(args[0]));
+      const logged = warn.mock.calls
+        .map(args => String(args[0]))
+        .filter(message => !message.startsWith('Using in-memory refresh token store'));
       expect(logged).toEqual([expect.stringMatching(/RSA modulus is 2048 bits; 3072/)]);
       expect(logged.join()).not.toContain('PRIVATE KEY');
     });
@@ -222,8 +292,10 @@ describe('AuthenticationModule', () => {
         }),
       );
 
-      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
-      expect(payloadOf(token).iss).toBe('from-config');
+      const { accessToken } = await module
+        .get(AuthenticationService)
+        .issueSession('u1', { amr: ['pwd'] });
+      expect(payloadOf(accessToken).iss).toBe('from-config');
     });
 
     it('fails boot when the factory returns invalid options', async () => {

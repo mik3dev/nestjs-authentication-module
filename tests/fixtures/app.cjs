@@ -43,6 +43,8 @@ async function buildApp({ common, core, auth }) {
         audience: 'compat',
         accessTokenExpiresIn: '5m',
         refreshTokenExpiresIn: '1d',
+        // Explicit store: exercises the export and keeps boot free of the in-memory warn.
+        refreshTokenStore: new auth.MemoryRefreshTokenStore(),
       }),
       auth.AuthenticationClientModule.register({
         keys: [{ publicKey }],

@@ -1,5 +1,6 @@
 import type { InjectionToken, ModuleMetadata, OptionalFactoryDependency } from '@nestjs/common';
 import type { ExpiresIn, KeyInput, KeyStore, SigningAlgorithm } from '@mik3dev/auth-crypto';
+import type { RefreshTokenStore } from './sessions/refresh-token-store';
 
 /**
  * Options for the issuer module (signs and validates tokens).
@@ -19,8 +20,21 @@ export interface AuthModuleOptions {
   audience: string;
   /** Access token lifetime: whole seconds, or a timespan such as "15m". */
   accessTokenExpiresIn: ExpiresIn;
-  /** Refresh token lifetime: whole seconds, or a timespan such as "7d". */
+  /**
+   * Refresh token lifetime: whole seconds, or a timespan such as "7d". Sliding: each rotation
+   * issues a successor that lives this long, capped by `sessionMaxAge`.
+   */
   refreshTokenExpiresIn: ExpiresIn;
+  /**
+   * Absolute cap on a session (refresh family) from `issueSession`, across rotations: whole
+   * seconds or a timespan such as "30d". Default: no cap.
+   */
+  sessionMaxAge?: ExpiresIn;
+  /**
+   * Where refresh tokens (their SHA-256 hashes) and session data are kept. Default: an
+   * in-memory store, which is per process and lost on restart (a warning is logged at boot).
+   */
+  refreshTokenStore?: RefreshTokenStore;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
 }

@@ -12,19 +12,20 @@ import {
 import type { AuthModuleAsyncOptions, AuthModuleOptions } from './interfaces';
 import { assertAuthModuleOptions } from './options.validation';
 import { AuthenticationService } from './authentication.service';
-import { JwtAuthGuard, JwtRefreshGuard } from './guards';
+import { JwtAuthGuard } from './guards';
 import { JwksController } from './jwks.controller';
-import { fromBearerHeader, fromBodyField } from './verification/extractors';
+import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
-import { REFRESH_TOKEN_TYP } from './authentication.service';
+import { MemoryRefreshTokenStore, type RefreshTokenStore } from './sessions/refresh-token-store';
 import { assertSingleRegistration } from './single-registration';
 import {
   ACCESS_TOKEN_VERIFIER,
+  AUTH_CLOCK,
   AUTH_KEY_STORE,
   AUTH_MODULE_OPTIONS,
-  REFRESH_TOKEN_VERIFIER,
+  AUTH_REFRESH_TOKEN_STORE,
 } from './tokens';
 
 /** Boot checks for a custom store (messages never contain key material). */
@@ -52,7 +53,16 @@ async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
   return store;
 }
 
-function verifyOptions(o: AuthModuleOptions, typ: string): VerifyOptions {
+/** The configured refresh token store, or a process-local one with a boot warning. */
+function createRefreshTokenStore(options: AuthModuleOptions): RefreshTokenStore {
+  if (options.refreshTokenStore !== undefined) return options.refreshTokenStore;
+  new Logger(AuthenticationModule.name).warn(
+    'Using in-memory refresh token store: sessions are not shared across instances and are lost on restart',
+  );
+  return new MemoryRefreshTokenStore();
+}
+
+function verifyOptions(o: AuthModuleOptions): VerifyOptions {
   // Every allow-listed alg: keyStoreResolver binds the header alg to the resolved key's own
   // alg, so a key is never usable with another alg, and a rotation to a new alg just works.
   return {
@@ -60,7 +70,7 @@ function verifyOptions(o: AuthModuleOptions, typ: string): VerifyOptions {
     audience: o.audience,
     algorithms: SIGNING_ALGORITHMS,
     clockToleranceSec: o.clockToleranceSec,
-    typ: { values: [typ] },
+    typ: { values: [ACCESS_TOKEN_TYP] },
   };
 }
 
@@ -101,19 +111,6 @@ export class AuthenticationModule {
     optionsProvider: Provider,
     imports: NonNullable<AuthModuleAsyncOptions['imports']>,
   ): DynamicModule {
-    // Both verifiers are strict: they only accept tokens this module issued, told apart by typ.
-    const verifier = (typ: string, extract: typeof fromBearerHeader) => ({
-      useFactory: (store: KeyStore, o: AuthModuleOptions) =>
-        new TokenVerifier(
-          keyStoreResolver(store),
-          verifyOptions(o, typ),
-          'strict',
-          extract,
-          new Logger(AuthenticationModule.name),
-        ),
-      inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS],
-    });
-
     return {
       module: AuthenticationModule,
       // Global, like the Passport strategies it replaces: guards work in any feature module.
@@ -123,23 +120,30 @@ export class AuthenticationModule {
       providers: [
         optionsProvider,
         { provide: AUTH_KEY_STORE, useFactory: createKeyStore, inject: [AUTH_MODULE_OPTIONS] },
-        { provide: ACCESS_TOKEN_VERIFIER, ...verifier(ACCESS_TOKEN_TYP, fromBearerHeader) },
         {
-          provide: REFRESH_TOKEN_VERIFIER,
-          ...verifier(REFRESH_TOKEN_TYP, fromBodyField('refresh_token')),
+          provide: AUTH_REFRESH_TOKEN_STORE,
+          useFactory: createRefreshTokenStore,
+          inject: [AUTH_MODULE_OPTIONS],
+        },
+        { provide: AUTH_CLOCK, useValue: () => Date.now() },
+        {
+          // Strict: only access tokens this module issued (typ at+jwt, iat and jti set).
+          provide: ACCESS_TOKEN_VERIFIER,
+          useFactory: (store: KeyStore, o: AuthModuleOptions) =>
+            new TokenVerifier(
+              keyStoreResolver(store),
+              verifyOptions(o),
+              'strict',
+              fromBearerHeader,
+              new Logger(AuthenticationModule.name),
+            ),
+          inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS],
         },
         AuthenticationService,
         JwtAuthGuard,
-        JwtRefreshGuard,
       ],
-      // The verifier tokens are exported so the guards resolve in every module's controllers.
-      exports: [
-        AuthenticationService,
-        JwtAuthGuard,
-        JwtRefreshGuard,
-        ACCESS_TOKEN_VERIFIER,
-        REFRESH_TOKEN_VERIFIER,
-      ],
+      // The verifier token is exported so the guard resolves in every module's controllers.
+      exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER],
     };
   }
 }

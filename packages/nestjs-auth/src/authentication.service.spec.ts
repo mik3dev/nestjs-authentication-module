@@ -1,114 +1,496 @@
-import { beforeEach, describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { Logger, UnauthorizedException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
 import {
   keyStoreResolver,
   MemoryKeyStore,
   SIGNING_ALGORITHMS,
   verifyJwt,
+  type KeyStore,
 } from '@mik3dev/auth-crypto';
+import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
 import type { AuthModuleOptions } from './interfaces';
+import {
+  MemoryRefreshTokenStore,
+  type RefreshTokenRecord,
+  type RefreshTokenStore,
+} from './sessions/refresh-token-store';
+import { REFRESH_TOKEN_PATTERN } from './sessions/session';
+import { AUTH_CLOCK } from './tokens';
 
-const options: AuthModuleOptions = {
-  issuer: 'test-issuer',
-  audience: 'test-audience',
-  accessTokenExpiresIn: '15m',
-  refreshTokenExpiresIn: '7d',
-};
+const SEC = 1000;
+const DAY = 86_400 * SEC;
+const T0 = Date.UTC(2026, 0, 1);
 
 const header = (token: string) =>
   JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()) as Record<string, unknown>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-let store: MemoryKeyStore;
-let service: AuthenticationService;
+/** Delegates to a real MemoryRefreshTokenStore and records every call. */
+function spyStore(inner: RefreshTokenStore = new MemoryRefreshTokenStore()) {
+  return {
+    save: vi.fn((record: RefreshTokenRecord) => inner.save(record)),
+    consume: vi.fn((hash: string, now: number) => inner.consume(hash, now)),
+    revokeFamily: vi.fn((familyId: string) => inner.revokeFamily(familyId)),
+    revokeSubject: vi.fn((subject: string) => inner.revokeSubject(subject)),
+  };
+}
+type SpyStore = ReturnType<typeof spyStore>;
+const storeCalls = (s: SpyStore) =>
+  s.save.mock.calls.length +
+  s.consume.mock.calls.length +
+  s.revokeFamily.mock.calls.length +
+  s.revokeSubject.mock.calls.length;
+
+let clock: number;
+let keyStore: MemoryKeyStore;
+
+async function setup(
+  overrides: Partial<AuthModuleOptions> = {},
+  ks: KeyStore = keyStore,
+): Promise<AuthenticationService> {
+  const options: AuthModuleOptions = {
+    keyStore: ks,
+    issuer: 'test-issuer',
+    audience: 'test-audience',
+    accessTokenExpiresIn: '15m',
+    refreshTokenExpiresIn: '7d',
+    refreshTokenStore: new MemoryRefreshTokenStore(),
+    ...overrides,
+  };
+  const ref = await Test.createTestingModule({
+    imports: [AuthenticationModule.register(options)],
+  })
+    .overrideProvider(AUTH_CLOCK)
+    .useValue(() => clock)
+    .compile();
+  return ref.get(AuthenticationService);
+}
+
 const verify = (token: string) =>
-  verifyJwt(token, keyStoreResolver(store), {
+  verifyJwt(token, keyStoreResolver(keyStore), {
     issuer: 'test-issuer',
     audience: 'test-audience',
     algorithms: SIGNING_ALGORITHMS,
   });
 
 beforeEach(async () => {
-  store = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
-  service = new AuthenticationService(store, { ...options, keyStore: store });
+  clock = T0;
+  keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-describe('AuthenticationService', () => {
-  it('signs with the active key: header kid equals store active kid, alg Ed25519', async () => {
-    const token = await service.signAccessToken({ sub: 'u1' });
-    const active = await store.getActiveSigningKey();
-    expect(header(token)).toMatchObject({ alg: 'Ed25519', kid: active.kid });
-  });
+describe('AuthenticationService.issueSession', () => {
+  it('issueSession returns Bearer session; access token has typ at+jwt, sub, amr, auth_time, jti; refresh token matches REFRESH_TOKEN_PATTERN', async () => {
+    const service = await setup();
+    const session = await service.issueSession('u1', { amr: ['pwd'] });
 
-  it('signs an access token with typ at+jwt, iss, aud, exp and a uuid jti', async () => {
-    const token = await service.signAccessToken({ sub: 'u1', role: 'admin' });
-    expect(header(token).typ).toBe('at+jwt');
-    const claims = await verify(token);
+    expect(session).toMatchObject({
+      tokenType: 'Bearer',
+      expiresIn: 900,
+      refreshExpiresIn: 7 * 86_400,
+    });
+    expect(session.refreshToken).toMatch(REFRESH_TOKEN_PATTERN);
+    expect(header(session.accessToken)).toMatchObject({
+      typ: 'at+jwt',
+      alg: 'Ed25519',
+      kid: (await keyStore.getActiveSigningKey()).kid,
+    });
+    const claims = await verify(session.accessToken);
     expect(claims).toMatchObject({
       sub: 'u1',
-      role: 'admin',
+      amr: ['pwd'],
+      auth_time: Math.floor(T0 / 1000),
       iss: 'test-issuer',
       aud: 'test-audience',
     });
-    expect(claims).not.toHaveProperty('token_use');
     expect(claims.jti).toMatch(UUID);
-    expect((claims.exp as number) - (claims.iat as number)).toBe(15 * 60);
-  });
-
-  it('gives every access token its own jti', async () => {
-    const a = await verify(await service.signAccessToken({ sub: 'u1' }));
-    const b = await verify(await service.signAccessToken({ sub: 'u1' }));
-    expect(a.jti).not.toBe(b.jti);
-  });
-
-  it('signs a refresh token with typ refresh+jwt and its own lifetime', async () => {
-    const token = await service.signRefreshToken({ sub: 'u1' });
-    expect(header(token).typ).toBe('refresh+jwt');
-    const claims = await verify(token);
+    expect((claims.exp as number) - (claims.iat as number)).toBe(900);
+    expect(claims).not.toHaveProperty('scope');
+    expect(claims).not.toHaveProperty('roles');
     expect(claims).not.toHaveProperty('token_use');
-    expect((claims.exp as number) - (claims.iat as number)).toBe(7 * 24 * 3600);
   });
 
-  it('strips iss/aud/exp/iat/nbf/jti/token_use from the caller payload', async () => {
-    const claims = await verify(
-      await service.signAccessToken({
-        sub: 'u1',
+  it('puts scope, roles, auth_time and the caller claims in the access token', async () => {
+    const service = await setup();
+    const session = await service.issueSession('u1', {
+      amr: ['pwd', 'otp'],
+      authTimeSec: 1234,
+      scope: ['read', 'write'],
+      roles: ['admin'],
+      claims: { tenant: 't1' },
+    });
+    expect(await verify(session.accessToken)).toMatchObject({
+      sub: 'u1',
+      amr: ['pwd', 'otp'],
+      auth_time: 1234,
+      scope: 'read write',
+      roles: ['admin'],
+      tenant: 't1',
+    });
+  });
+
+  it('strips iss/aud/sub/exp/iat/nbf/jti/amr/auth_time/scope/roles/token_use from the caller claims', async () => {
+    const service = await setup();
+    const session = await service.issueSession('u1', {
+      amr: ['pwd'],
+      claims: {
+        sub: 'evil',
         exp: 9999999999,
         iat: 1,
         nbf: 1,
         iss: 'evil',
         aud: 'other',
         jti: 'caller-jti',
+        amr: ['none'],
+        auth_time: 1,
+        scope: 'admin',
+        roles: ['root'],
         token_use: 'refresh',
-      }),
-    );
-    expect(claims).toMatchObject({ iss: 'test-issuer', aud: 'test-audience' });
+      },
+    });
+    const claims = await verify(session.accessToken);
+    expect(claims).toMatchObject({
+      sub: 'u1',
+      iss: 'test-issuer',
+      aud: 'test-audience',
+      amr: ['pwd'],
+      auth_time: Math.floor(T0 / 1000),
+    });
     expect(claims.exp).not.toBe(9999999999);
     expect(claims.iat).not.toBe(1);
     expect(claims.nbf).toBeUndefined();
     expect(claims.jti).toMatch(UUID);
+    expect(claims).not.toHaveProperty('scope');
+    expect(claims).not.toHaveProperty('roles');
     expect(claims).not.toHaveProperty('token_use');
   });
 
-  it.each([
-    ['missing', {}],
-    ['empty', { sub: '' }],
-    ['not a string', { sub: 42 }],
-  ])('rejects a payload without sub (%s)', async (_, payload) => {
-    await expect(service.signAccessToken(payload as never)).rejects.toThrow(
-      'payload.sub must be a non-empty string',
+  it('stores only the hash of the refresh token, never the token', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    const session = await service.issueSession('u1', { amr: ['pwd'] });
+    expect(store.save).toHaveBeenCalledTimes(1);
+    const [record] = store.save.mock.calls[0];
+    expect(record.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(record.familyId).toMatch(UUID);
+    expect(record.expiresAt).toBe(T0 + 7 * DAY);
+    expect(record.familyExpiresAt).toBeUndefined();
+    expect(JSON.stringify(record)).not.toContain(session.refreshToken);
+  });
+
+  it('gives every login its own family and jti', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    const a = await service.issueSession('u1', { amr: ['pwd'] });
+    const b = await service.issueSession('u1', { amr: ['pwd'] });
+    expect(store.save.mock.calls[0][0].familyId).not.toBe(store.save.mock.calls[1][0].familyId);
+    expect((await verify(a.accessToken)).jti).not.toBe((await verify(b.accessToken)).jti);
+  });
+
+  it('rejects invalid input with a plain Error, before touching the store', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    await expect(service.issueSession('', { amr: ['pwd'] })).rejects.toThrow(
+      new Error('invalid session subject'),
     );
-    await expect(service.signRefreshToken(payload as never)).rejects.toThrow(
-      'payload.sub must be a non-empty string',
-    );
+    await expect(service.issueSession('u1', { amr: [] })).rejects.toThrow(new Error('invalid amr'));
+    expect(storeCalls(store)).toBe(0);
   });
 
   it('after rotate(), new tokens carry the new kid', async () => {
-    const before = header(await service.signAccessToken({ sub: 'u1' })).kid;
-    const promoted = await store.rotate();
-    const after = header(await service.signAccessToken({ sub: 'u1' })).kid;
+    const service = await setup();
+    const before = header((await service.issueSession('u1', { amr: ['pwd'] })).accessToken).kid;
+    const promoted = await keyStore.rotate();
+    const after = header((await service.issueSession('u1', { amr: ['pwd'] })).accessToken).kid;
     expect(after).toBe(promoted.kid);
     expect(after).not.toBe(before);
+  });
+});
+
+describe('AuthenticationService.refreshSession', () => {
+  it('refreshSession rotates: new tokens differ, old refresh token now fails', async () => {
+    const service = await setup();
+    const first = await service.issueSession('u1', {
+      amr: ['pwd'],
+      scope: 'read',
+      roles: ['admin'],
+      claims: { tenant: 't1' },
+    });
+    clock += 60 * SEC;
+    const second = await service.refreshSession(first.refreshToken);
+
+    expect(second.refreshToken).toMatch(REFRESH_TOKEN_PATTERN);
+    expect(second.refreshToken).not.toBe(first.refreshToken);
+    expect(second.accessToken).not.toBe(first.accessToken);
+    expect(second).toMatchObject({
+      tokenType: 'Bearer',
+      expiresIn: 900,
+      refreshExpiresIn: 7 * 86_400,
+    });
+    // Session data is frozen at login: auth_time stays the original login time.
+    expect(await verify(second.accessToken)).toMatchObject({
+      sub: 'u1',
+      amr: ['pwd'],
+      auth_time: Math.floor(T0 / 1000),
+      scope: 'read',
+      roles: ['admin'],
+      tenant: 't1',
+    });
+
+    await expect(service.refreshSession(first.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('reusing a rotated refresh token revokes the family: the successor fails too, warn logged once with the fixed message', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+    const second = await service.refreshSession(first.refreshToken);
+
+    const error = await service.refreshSession(first.refreshToken).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UnauthorizedException);
+    expect((error as Error).message).toBe('Unauthorized');
+    expect(store.revokeFamily).toHaveBeenCalledWith(store.save.mock.calls[0][0].familyId);
+
+    await expect(service.refreshSession(second.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(warn.mock.calls).toEqual([['Refresh token reuse detected']]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(first.refreshToken);
+  });
+
+  it('refresh token expires after refreshTokenExpiresIn (fake clock)', async () => {
+    const service = await setup();
+    const a = await service.issueSession('u1', { amr: ['pwd'] });
+    const b = await service.issueSession('u1', { amr: ['pwd'] });
+
+    clock = T0 + 7 * DAY - 1;
+    await expect(service.refreshSession(a.refreshToken)).resolves.toBeDefined();
+    clock = T0 + 7 * DAY;
+    await expect(service.refreshSession(b.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('sessionMaxAge caps the family across rotations (fake clock)', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store, sessionMaxAge: '10d' });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'] });
+    expect(s0.refreshExpiresIn).toBe(7 * 86_400);
+    expect(store.save.mock.calls[0][0].familyExpiresAt).toBe(T0 + 10 * DAY);
+
+    clock = T0 + 6 * DAY;
+    const s1 = await service.refreshSession(s0.refreshToken);
+    expect(s1.refreshExpiresIn).toBe(4 * 86_400); // capped by the family, not 7d
+    expect(store.save.mock.calls[1][0]).toMatchObject({
+      expiresAt: T0 + 10 * DAY,
+      familyExpiresAt: T0 + 10 * DAY,
+    });
+
+    clock = T0 + 9 * DAY;
+    const s2 = await service.refreshSession(s1.refreshToken);
+    expect(s2.refreshExpiresIn).toBe(86_400);
+
+    clock = T0 + 10 * DAY;
+    await expect(service.refreshSession(s2.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('enforces the family deadline even when a store ignores expiresAt', async () => {
+    const record: RefreshTokenRecord = {
+      tokenHash: 'h',
+      familyId: 'f',
+      expiresAt: T0 + 7 * DAY,
+      familyExpiresAt: T0 + 3600 * SEC,
+      session: { subject: 'u1', amr: ['pwd'], authTimeSec: 0, claims: {} },
+    };
+    const lenient: RefreshTokenStore = {
+      save: async () => undefined,
+      consume: async () => ({ status: 'ok', record }),
+      revokeFamily: async () => undefined,
+      revokeSubject: async () => undefined,
+    };
+    const service = await setup({ sessionMaxAge: '1h', refreshTokenStore: lenient });
+    const token = 'a'.repeat(43);
+    clock = T0 + 3600 * SEC;
+    await expect(service.refreshSession(token)).rejects.toBeInstanceOf(UnauthorizedException);
+    clock = T0 + 3600 * SEC - 1;
+    await expect(service.refreshSession(token)).resolves.toBeDefined();
+  });
+
+  it('refreshSession rejects garbage without touching the store', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    const { accessToken } = await service.issueSession('u1', { amr: ['pwd'] });
+    store.save.mockClear();
+
+    for (const garbage of [
+      123,
+      undefined,
+      'x'.repeat(10_000_000),
+      accessToken,
+      'a'.repeat(42) + '=',
+      null,
+      { token: 'x' },
+    ]) {
+      const error = await service.refreshSession(garbage).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(UnauthorizedException);
+      expect((error as Error).message).toBe('Unauthorized');
+    }
+    expect(storeCalls(store)).toBe(0);
+  });
+
+  it('a well-formed unknown token is 401', async () => {
+    const service = await setup();
+    await expect(service.refreshSession('a'.repeat(43))).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('store and key-store errors propagate unchanged from refreshSession', async () => {
+    let keysDown = false;
+    const keyFailure = new Error('kms down');
+    const flaky: KeyStore = {
+      getActiveSigningKey: () =>
+        keysDown ? Promise.reject(keyFailure) : keyStore.getActiveSigningKey(),
+      getVerificationKeys: () => keyStore.getVerificationKeys(),
+    };
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store }, flaky);
+    const { refreshToken } = await service.issueSession('u1', { amr: ['pwd'] });
+
+    keysDown = true;
+    await expect(service.refreshSession(refreshToken)).rejects.toBe(keyFailure);
+    expect(store.consume).not.toHaveBeenCalled();
+    keysDown = false;
+
+    const consumeFailure = new Error('db down');
+    store.consume.mockRejectedValueOnce(consumeFailure);
+    const consumeError = await service.refreshSession(refreshToken).catch((e: unknown) => e);
+    expect(consumeError).toBe(consumeFailure);
+    expect(consumeError).not.toBeInstanceOf(UnauthorizedException);
+
+    const saveFailure = new Error('db write failed');
+    store.save.mockRejectedValueOnce(saveFailure);
+    const saveError = await service.refreshSession(refreshToken).catch((e: unknown) => e);
+    expect(saveError).toBe(saveFailure);
+    expect(saveError).not.toBeInstanceOf(UnauthorizedException);
+    // Fail closed: the presented token stays consumed.
+    await expect(service.refreshSession(refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+
+    // A reuse whose revokeFamily fails surfaces the store error, not a 401.
+    const fresh = await service.issueSession('u1', { amr: ['pwd'] });
+    await service.refreshSession(fresh.refreshToken);
+    const revokeFailure = new Error('revoke failed');
+    store.revokeFamily.mockRejectedValueOnce(revokeFailure);
+    await expect(service.refreshSession(fresh.refreshToken)).rejects.toBe(revokeFailure);
+  });
+
+  it('logout racing refresh: revokeSession between consume and save leaves the successor unusable', async () => {
+    const inner = new MemoryRefreshTokenStore();
+    const late: { service?: AuthenticationService } = {};
+    let raceWith: string | undefined;
+    const racing: RefreshTokenStore = {
+      save: async record => {
+        if (raceWith !== undefined && late.service !== undefined) {
+          const token = raceWith;
+          raceWith = undefined;
+          await late.service.revokeSession(token); // logout lands after consume, before save
+        }
+        await inner.save(record);
+      },
+      consume: (hash, now) => inner.consume(hash, now),
+      revokeFamily: familyId => inner.revokeFamily(familyId),
+      revokeSubject: subject => inner.revokeSubject(subject),
+    };
+    const service = await setup({ refreshTokenStore: racing });
+    late.service = service;
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+
+    raceWith = first.refreshToken;
+    const successor = await service.refreshSession(first.refreshToken);
+    expect(raceWith).toBeUndefined(); // the logout ran inside save
+    await expect(service.refreshSession(successor.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+});
+
+describe('AuthenticationService.revokeSession and revokeAllSessions', () => {
+  it('revokeSession revokes the whole family (logout)', async () => {
+    const service = await setup();
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+    const second = await service.refreshSession(first.refreshToken);
+    const other = await service.issueSession('u1', { amr: ['pwd'] });
+
+    await service.revokeSession(second.refreshToken);
+    await expect(service.refreshSession(second.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    await expect(service.refreshSession(other.refreshToken)).resolves.toBeDefined();
+  });
+
+  it('revokeSession with an already rotated token revokes the family too', async () => {
+    const service = await setup();
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+    const second = await service.refreshSession(first.refreshToken);
+    await service.revokeSession(first.refreshToken);
+    await expect(service.refreshSession(second.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('revokeSession on garbage or unknown tokens resolves without error', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    for (const garbage of [undefined, 123, '', 'x'.repeat(10_000_000), 'a'.repeat(42) + '=']) {
+      await expect(service.revokeSession(garbage)).resolves.toBeUndefined();
+    }
+    expect(storeCalls(store)).toBe(0);
+
+    await expect(service.revokeSession('a'.repeat(43))).resolves.toBeUndefined();
+    expect(store.consume).toHaveBeenCalledTimes(1);
+    expect(store.revokeFamily).not.toHaveBeenCalled();
+  });
+
+  it("revokeAllSessions revokes all of the subject's families only", async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    const u1a = await service.issueSession('u1', { amr: ['pwd'] });
+    const u1b = await service.issueSession('u1', { amr: ['pwd'] });
+    const u2 = await service.issueSession('u2', { amr: ['pwd'] });
+
+    await service.revokeAllSessions('u1');
+    expect(store.revokeSubject).toHaveBeenCalledWith('u1');
+    for (const s of [u1a, u1b]) {
+      await expect(service.refreshSession(s.refreshToken)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    }
+    await expect(service.refreshSession(u2.refreshToken)).resolves.toBeDefined();
+    // A later login works normally.
+    const again = await service.issueSession('u1', { amr: ['pwd'] });
+    await expect(service.refreshSession(again.refreshToken)).resolves.toBeDefined();
+  });
+
+  it('revokeAllSessions validates the subject', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    for (const subject of ['', 42, undefined]) {
+      await expect(service.revokeAllSessions(subject as never)).rejects.toThrow(
+        new Error('invalid session subject'),
+      );
+    }
+    expect(store.revokeSubject).not.toHaveBeenCalled();
   });
 });

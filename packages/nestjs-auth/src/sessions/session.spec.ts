@@ -1,0 +1,140 @@
+import { describe, it, expect } from 'vitest';
+import {
+  hashRefreshToken,
+  newRefreshToken,
+  REFRESH_TOKEN_PATTERN,
+  RESERVED_CLAIMS,
+  toSessionData,
+} from './session';
+
+const NOW = 1_700_000_000_123;
+
+describe('toSessionData', () => {
+  it('builds session data, defaulting authTimeSec to now in seconds', () => {
+    expect(toSessionData('u1', { amr: ['pwd'] }, NOW)).toEqual({
+      subject: 'u1',
+      amr: ['pwd'],
+      authTimeSec: Math.floor(NOW / 1000),
+      claims: {},
+    });
+  });
+
+  it.each([[''], [42], [undefined], [null]])('rejects subject %j', subject => {
+    expect(() => toSessionData(subject as never, { amr: ['pwd'] }, NOW)).toThrow(
+      new Error('invalid session subject'),
+    );
+  });
+
+  it.each([[undefined], [[]], [['']], [['pwd', 1]], ['pwd']])('rejects amr %j', amr => {
+    expect(() => toSessionData('u1', { amr } as never, NOW)).toThrow(new Error('invalid amr'));
+  });
+
+  it('rejects missing options as invalid amr', () => {
+    expect(() => toSessionData('u1', undefined as never, NOW)).toThrow(new Error('invalid amr'));
+  });
+
+  it.each([[-1], [1.5], ['1'], [Number.MAX_SAFE_INTEGER + 1], [Number.NaN]])(
+    'rejects authTimeSec %j',
+    authTimeSec => {
+      expect(() => toSessionData('u1', { amr: ['pwd'], authTimeSec } as never, NOW)).toThrow(
+        new Error('invalid authTimeSec'),
+      );
+    },
+  );
+
+  it('keeps a valid authTimeSec, 0 included', () => {
+    expect(toSessionData('u1', { amr: ['pwd'], authTimeSec: 0 }, NOW).authTimeSec).toBe(0);
+    expect(toSessionData('u1', { amr: ['pwd'], authTimeSec: 1234 }, NOW).authTimeSec).toBe(1234);
+  });
+
+  it.each([[''], [[]], [['']], [['a b']], [['read', 2]], [42]])('rejects scope %j', scope => {
+    expect(() => toSessionData('u1', { amr: ['pwd'], scope } as never, NOW)).toThrow(
+      new Error('invalid scope'),
+    );
+  });
+
+  it('scope array is joined with spaces', () => {
+    expect(toSessionData('u1', { amr: ['pwd'], scope: ['read', 'write'] }, NOW).scope).toBe(
+      'read write',
+    );
+    expect(toSessionData('u1', { amr: ['pwd'], scope: 'read write' }, NOW).scope).toBe(
+      'read write',
+    );
+  });
+
+  it.each([['admin'], [['']], [['admin', 1]], [{}]])('rejects roles %j', roles => {
+    expect(() => toSessionData('u1', { amr: ['pwd'], roles } as never, NOW)).toThrow(
+      new Error('invalid roles'),
+    );
+  });
+
+  it.each([[[]], ['x'], [null], [new Date()], [new Map()]])('rejects claims %j', claims => {
+    expect(() => toSessionData('u1', { amr: ['pwd'], claims } as never, NOW)).toThrow(
+      new Error('invalid claims'),
+    );
+  });
+
+  it('copies arrays, so later caller mutation does not leak into the session', () => {
+    const amr = ['pwd'];
+    const roles = ['admin'];
+    const data = toSessionData('u1', { amr, roles }, NOW);
+    amr.push('otp');
+    roles.push('root');
+    expect(data.amr).toEqual(['pwd']);
+    expect(data.roles).toEqual(['admin']);
+  });
+
+  it('reserved and __proto__ claims are stripped and Object.prototype is untouched', () => {
+    const claims = JSON.parse(
+      '{"__proto__": {"polluted": true}, "tenant": "t1", "constructor": "c"}',
+    ) as Record<string, unknown>;
+    for (const name of RESERVED_CLAIMS) claims[name] = 'evil';
+
+    const data = toSessionData('u1', { amr: ['pwd'], claims }, NOW);
+    expect(data.claims).toEqual({ tenant: 't1', constructor: 'c' });
+    expect(Object.hasOwn(data.claims, '__proto__')).toBe(false);
+    expect(Object.getPrototypeOf(data.claims)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    for (const name of RESERVED_CLAIMS) expect(data.claims).not.toHaveProperty(name);
+  });
+
+  it('accepts a null-prototype claims object', () => {
+    const claims = Object.assign(Object.create(null) as object, { tenant: 't1' });
+    expect(toSessionData('u1', { amr: ['pwd'], claims }, NOW).claims).toEqual({ tenant: 't1' });
+  });
+
+  it('reserves token_use and the session claims', () => {
+    expect([...RESERVED_CLAIMS].sort()).toEqual(
+      [
+        'iss',
+        'aud',
+        'sub',
+        'exp',
+        'iat',
+        'nbf',
+        'jti',
+        'amr',
+        'auth_time',
+        'scope',
+        'roles',
+        'token_use',
+      ].sort(),
+    );
+  });
+});
+
+describe('refresh tokens', () => {
+  it('newRefreshToken is 32 random bytes in base64url', () => {
+    const a = newRefreshToken();
+    expect(a).toMatch(REFRESH_TOKEN_PATTERN);
+    expect(Buffer.from(a, 'base64url')).toHaveLength(32);
+    expect(newRefreshToken()).not.toBe(a);
+  });
+
+  it('hashRefreshToken is 64 hex chars and deterministic', () => {
+    const token = newRefreshToken();
+    expect(hashRefreshToken(token)).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashRefreshToken(token)).toBe(hashRefreshToken(token));
+    expect(hashRefreshToken(newRefreshToken())).not.toBe(hashRefreshToken(token));
+  });
+});

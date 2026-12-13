@@ -5,6 +5,18 @@ export * from './authentication.module';
 export * from './authentication-client.module';
 export * from './authentication.service';
 export * from './jwks.controller';
+export type { IssueSessionOptions, Session } from './sessions/session';
+export {
+  MemoryRefreshTokenStore,
+  type ConsumeResult,
+  type RefreshTokenRecord,
+  type RefreshTokenStore,
+  type SessionData,
+} from './sessions/refresh-token-store';
+export {
+  MemoryTokenRevocationStore,
+  type TokenRevocationStore,
+} from './sessions/token-revocation-store';
 export {
   importKey,
   KeyError,

@@ -29,6 +29,8 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   requireNonEmptyString(o, 'audience', fail);
   requireExpiresIn(o, 'accessTokenExpiresIn', fail);
   requireExpiresIn(o, 'refreshTokenExpiresIn', fail);
+  if (o.sessionMaxAge !== undefined) requireExpiresIn(o, 'sessionMaxAge', fail);
+  if (o.refreshTokenStore !== undefined) requireRefreshTokenStore(o.refreshTokenStore, fail);
   optionalClockTolerance(o, fail);
 
   if ((o.keys === undefined) === (o.keyStore === undefined)) {
@@ -132,6 +134,17 @@ function requireKeyStore(store: unknown, fail: Fail): void {
     typeof s.getVerificationKeys !== 'function'
   ) {
     fail('keyStore must expose getActiveSigningKey() and getVerificationKeys()');
+  }
+}
+
+function requireRefreshTokenStore(store: unknown, fail: Fail): void {
+  const s = store as Fields | null;
+  if (
+    typeof s !== 'object' ||
+    s === null ||
+    !['save', 'consume', 'revokeFamily', 'revokeSubject'].every(m => typeof s[m] === 'function')
+  ) {
+    fail('refreshTokenStore must expose save(), consume(), revokeFamily() and revokeSubject()');
   }
 }
 

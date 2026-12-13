@@ -16,7 +16,8 @@ function registerCases({ test, before, after }, { buildApp, nest, auth, request 
   });
 
   test('signed access token is accepted and user is injected', async () => {
-    const token = await app.get(auth.AuthenticationService).signAccessToken({ sub: 'u1' });
+    const session = await app.get(auth.AuthenticationService).issueSession('u1', { amr: ['pwd'] });
+    const token = session.accessToken;
     const res = await request(server)
       .get('/me')
       .set('Authorization', `Bearer ${token}`)
@@ -37,14 +38,35 @@ function registerCases({ test, before, after }, { buildApp, nest, auth, request 
 
   test('issuer and client guards coexist in one app', async () => {
     const service = app.get(auth.AuthenticationService);
-    const access = await service.signAccessToken({ sub: 'u1' });
-    const refresh = await service.signRefreshToken({ sub: 'u1' });
+    const session = await service.issueSession('u1', { amr: ['pwd'] });
+    const access = session.accessToken;
+    const refresh = session.refreshToken;
     for (const path of ['/me', '/orders']) {
       await request(server).get(path).expect(401);
-      const ok = await request(server).get(path).set('Authorization', `Bearer ${access}`).expect(200);
+      const ok = await request(server)
+        .get(path)
+        .set('Authorization', `Bearer ${access}`)
+        .expect(200);
       assert.equal(ok.body.sub, 'u1');
       await request(server).get(path).set('Authorization', `Bearer ${refresh}`).expect(401);
     }
+  });
+
+  test('refreshSession rotates and the old refresh token is rejected', async () => {
+    const service = app.get(auth.AuthenticationService);
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+    const second = await service.refreshSession(first.refreshToken);
+    assert.equal(second.tokenType, 'Bearer');
+    assert.notEqual(second.refreshToken, first.refreshToken);
+    const ok = await request(server)
+      .get('/me')
+      .set('Authorization', `Bearer ${second.accessToken}`)
+      .expect(200);
+    assert.equal(ok.body.sub, 'u1');
+    await assert.rejects(service.refreshSession(first.refreshToken), error => {
+      assert.equal(error.getStatus(), 401);
+      return true;
+    });
   });
 }
 

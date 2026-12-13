@@ -6,7 +6,9 @@ export const AUTH_CLIENT_OPTIONS = 'AUTH_CLIENT_OPTIONS';
 export const AUTH_KEY_STORE = 'AUTH_KEY_STORE';
 /** DI token for the issuer's access-token verifier (`JwtAuthGuard`). */
 export const ACCESS_TOKEN_VERIFIER = 'ACCESS_TOKEN_VERIFIER';
-/** DI token for the issuer's refresh-token verifier (`JwtRefreshGuard`). */
-export const REFRESH_TOKEN_VERIFIER = 'REFRESH_TOKEN_VERIFIER';
+/** DI token for the issuer's `RefreshTokenStore`. */
+export const AUTH_REFRESH_TOKEN_STORE = 'AUTH_REFRESH_TOKEN_STORE';
+/** DI token for the issuer's clock (epoch ms). Internal: tests override it; not exported. */
+export const AUTH_CLOCK = 'AUTH_CLOCK';
 /** DI token for the resource server's access-token verifier (`JwtClientAuthGuard`). */
 export const CLIENT_TOKEN_VERIFIER = 'CLIENT_TOKEN_VERIFIER';

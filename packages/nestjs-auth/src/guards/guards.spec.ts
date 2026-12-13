@@ -15,7 +15,7 @@ import { AuthenticationModule } from '../authentication.module';
 import { AuthenticationClientModule } from '../authentication-client.module';
 import { AuthenticationService } from '../authentication.service';
 import type { AuthClientModuleOptions } from '../interfaces';
-import { JwtAuthGuard, JwtClientAuthGuard, JwtRefreshGuard } from '.';
+import { JwtAuthGuard, JwtClientAuthGuard } from '.';
 import { clientOptions, ed25519Pair, serverOptions } from '../__fixtures__/keys';
 import { bearer, claims, signRaw } from '../__fixtures__/tokens';
 
@@ -35,7 +35,7 @@ async function run(guard: CanActivate, req: Request): Promise<Request | Error> {
 }
 
 const rejected = (outcome: Request | Error) => outcome instanceof UnauthorizedException;
-/** A refresh JWT as the issuer signs it (interim, until refresh JWTs are removed). */
+/** A JWT typed as a refresh token, as some issuers sign them: never an access token. */
 const asRefresh = { header: { typ: 'refresh+jwt' } };
 const nowSec = () => Math.floor(Date.now() / 1000);
 
@@ -139,50 +139,6 @@ describe.each(accessGuards)('%s', (_, create) => {
       expect(error.cause).toBeUndefined();
       expect(JSON.stringify(error.getResponse())).not.toMatch(/iss|exp|claim|jose|JWT/i);
     }
-  });
-});
-
-describe('JwtRefreshGuard', () => {
-  let guard: JwtRefreshGuard;
-  beforeAll(async () => {
-    guard = await guardFrom(AuthenticationModule.register(serverOptions), JwtRefreshGuard);
-  });
-  const check = (body: unknown, headers: object = {}) => run(guard, { headers, body });
-
-  it('reads the token from the refresh_token body field', async () => {
-    const outcome = await check({ refresh_token: await signRaw(claims(), asRefresh) });
-    expect((outcome as Request).user).toMatchObject({ sub: 'u1' });
-  });
-
-  it('refresh guard reads only body.refresh_token', async () => {
-    const token = await signRaw(claims(), asRefresh);
-    expect(rejected(await check({}, bearer(token).headers))).toBe(true);
-    expect(rejected(await check({ token }))).toBe(true);
-    expect(rejected(await check(undefined))).toBe(true);
-    expect(rejected(await check({ refresh_token: [token] }))).toBe(true);
-    expect(rejected(await check({ refresh_token: '' }))).toBe(true);
-  });
-
-  it('rejects a token without exp', async () => {
-    const token = await signRaw(claims({ exp: undefined }), asRefresh);
-    expect(rejected(await check({ refresh_token: token }))).toBe(true);
-  });
-
-  it.each([
-    ['an access token (typ at+jwt)', 'at+jwt'],
-    ['a token with typ JWT', 'JWT'],
-    ['a token without typ', undefined],
-  ])('rejects %s', async (_, typ) => {
-    const token = await signRaw(claims(), { header: { typ } });
-    expect(rejected(await check({ refresh_token: token }))).toBe(true);
-  });
-
-  it.each([
-    ['without jti', { jti: undefined }],
-    ['without iat', { iat: undefined }],
-  ])('rejects a refresh token %s', async (_, override) => {
-    const token = await signRaw(claims(override), asRefresh);
-    expect(rejected(await check({ refresh_token: token }))).toBe(true);
   });
 });
 
@@ -326,7 +282,9 @@ describe('issuer and client modules in one app', () => {
     request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' });
 
   it("JwtAuthGuard validates with issuer keys, JwtClientAuthGuard with client keys, neither accepts the other's foreign token", async () => {
-    const issued = await app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+    const { accessToken: issued } = await app
+      .get(AuthenticationService)
+      .issueSession('u1', { amr: ['pwd'] });
     const foreign = await signRaw(claims(), { privateKey: clientPair.privateKey });
 
     await call('/issuer', issued).expect(200);

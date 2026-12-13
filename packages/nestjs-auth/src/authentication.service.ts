@@ -1,66 +1,135 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
-import { signJwt, type ExpiresIn, type KeyStore, type SignOptions } from '@mik3dev/auth-crypto';
-import type { AuthModuleOptions, JwtPayload } from './interfaces';
+import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { signJwt, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
+import type { AuthModuleOptions } from './interfaces';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
-import { AUTH_KEY_STORE, AUTH_MODULE_OPTIONS } from './tokens';
+import { toSeconds } from './sessions/duration';
+import type { RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
+import {
+  accessTokenClaims,
+  assertSubject,
+  hashRefreshToken,
+  isRefreshTokenShape,
+  newRefreshToken,
+  toSessionData,
+  type IssueSessionOptions,
+  type Session,
+} from './sessions/session';
+import {
+  AUTH_CLOCK,
+  AUTH_KEY_STORE,
+  AUTH_MODULE_OPTIONS,
+  AUTH_REFRESH_TOKEN_STORE,
+} from './tokens';
+
+/** Every refresh failure looks the same, so the endpoint is not an oracle. */
+const unauthorized = () => new UnauthorizedException('Unauthorized');
 
 /**
- * Claims set by the service (or never issued); caller values are discarded. `token_use` is
- * reserved so a caller cannot mark our tokens the way generic-mode clients deny them.
+ * Issues sessions: a short-lived access token (signed by the key store's active key) plus an
+ * opaque, single-use refresh token that rotates on every refresh. Store and key-store errors
+ * propagate unchanged; only token failures are 401.
  */
-const RESERVED_CLAIMS = ['iss', 'aud', 'exp', 'iat', 'nbf', 'jti', 'token_use'] as const;
-
-/**
- * Header `typ` of refresh JWTs: never an access-token typ, so access guards reject them.
- * Interim, until refresh JWTs are replaced by opaque refresh tokens.
- */
-export const REFRESH_TOKEN_TYP = 'refresh+jwt';
-
-/** Issues access and refresh tokens, signed by the key store's active key. */
 @Injectable()
 export class AuthenticationService {
+  private readonly logger = new Logger(AuthenticationService.name);
+
   constructor(
-    @Inject(AUTH_KEY_STORE) private readonly store: KeyStore,
+    @Inject(AUTH_KEY_STORE) private readonly keyStore: KeyStore,
     @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
+    @Inject(AUTH_REFRESH_TOKEN_STORE) private readonly refreshTokens: RefreshTokenStore,
+    @Inject(AUTH_CLOCK) private readonly clock: () => number,
   ) {}
 
-  /** Signs a short-lived access token (header `typ: at+jwt`, a fresh uuid `jti`). */
-  signAccessToken(payload: JwtPayload): Promise<string> {
-    return this.sign(payload, this.options.accessTokenExpiresIn, {
-      typ: ACCESS_TOKEN_TYP,
-      jwtId: randomUUID(),
-    });
+  /** Starts a session (one refresh family) after the app has authenticated `subject`. */
+  async issueSession(subject: string, options: IssueSessionOptions): Promise<Session> {
+    const now = this.clock();
+    const session = toSessionData(subject, options, now);
+    const key = await this.keyStore.getActiveSigningKey();
+    const maxAge = this.options.sessionMaxAge;
+    const familyExpiresAt = maxAge === undefined ? undefined : now + toSeconds(maxAge) * 1000;
+    return this.issue(key, session, randomUUID(), familyExpiresAt, now);
   }
 
-  /** Signs a refresh token (header `typ: refresh+jwt`), accepted only by `JwtRefreshGuard`. */
-  signRefreshToken(payload: JwtPayload): Promise<string> {
-    return this.sign(payload, this.options.refreshTokenExpiresIn, {
-      typ: REFRESH_TOKEN_TYP,
-      jwtId: randomUUID(),
-    });
-  }
-
-  private async sign(
-    payload: JwtPayload,
-    expiresIn: ExpiresIn,
-    token: Pick<SignOptions, 'typ' | 'jwtId'>,
-  ): Promise<string> {
-    // Verifiers reject tokens without a usable sub, so never issue one.
-    if (typeof payload?.sub !== 'string' || payload.sub === '') {
-      throw new Error('payload.sub must be a non-empty string');
+  /**
+   * Consumes `refreshToken` and returns a new session in the same family. A replayed token
+   * revokes the whole family. Every token failure is `UnauthorizedException('Unauthorized')`.
+   */
+  async refreshSession(refreshToken: unknown): Promise<Session> {
+    if (!isRefreshTokenShape(refreshToken)) throw unauthorized();
+    // Fetch the key first: a key-store outage must not burn the presented token.
+    const key = await this.keyStore.getActiveSigningKey();
+    const now = this.clock();
+    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), now);
+    if (result.status === 'reused') {
+      await this.refreshTokens.revokeFamily(result.familyId);
+      this.logger.warn('Refresh token reuse detected');
+      throw unauthorized();
     }
-    const claims: Record<string, unknown> = Object.fromEntries(
-      Object.entries(payload).filter(
-        ([name]) => !(RESERVED_CLAIMS as readonly string[]).includes(name),
-      ),
-    );
-    const key = await this.store.getActiveSigningKey();
-    return signJwt(key, claims, {
+    if (result.status !== 'ok') throw unauthorized();
+    const { record } = result;
+    // Stores only keep the family deadline; it is enforced here.
+    if (record.familyExpiresAt !== undefined && now >= record.familyExpiresAt) {
+      throw unauthorized();
+    }
+    return this.issue(key, record.session, record.familyId, record.familyExpiresAt, now);
+  }
+
+  /** Logout: revokes the token's family. Malformed, unknown or expired tokens are a silent no-op. */
+  async revokeSession(refreshToken: unknown): Promise<void> {
+    if (!isRefreshTokenShape(refreshToken)) return;
+    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), this.clock());
+    if (result.status === 'ok') await this.refreshTokens.revokeFamily(result.record.familyId);
+    else if (result.status === 'reused') await this.refreshTokens.revokeFamily(result.familyId);
+  }
+
+  /** Revokes every current session of `subject` (e.g. after a password change). */
+  async revokeAllSessions(subject: string): Promise<void> {
+    assertSubject(subject);
+    await this.refreshTokens.revokeSubject(subject);
+  }
+
+  /** Signs the access token, then saves the new refresh token before returning it. */
+  private async issue(
+    key: ManagedKey,
+    session: SessionData,
+    familyId: string,
+    familyExpiresAt: number | undefined,
+    now: number,
+  ): Promise<Session> {
+    const refreshTtlMs = toSeconds(this.options.refreshTokenExpiresIn) * 1000;
+    const expiresAt = Math.min(now + refreshTtlMs, familyExpiresAt ?? Number.POSITIVE_INFINITY);
+    const expiresIn = toSeconds(this.options.accessTokenExpiresIn);
+    const accessToken = await this.signAccessToken(key, session, expiresIn);
+    const refreshToken = newRefreshToken();
+    await this.refreshTokens.save({
+      tokenHash: hashRefreshToken(refreshToken),
+      familyId,
+      expiresAt,
+      ...(familyExpiresAt === undefined ? {} : { familyExpiresAt }),
+      session,
+    });
+    return {
+      accessToken,
+      refreshToken,
+      tokenType: 'Bearer',
+      expiresIn,
+      refreshExpiresIn: Math.floor((expiresAt - now) / 1000),
+    };
+  }
+
+  /** Header `typ: at+jwt`, a fresh uuid `jti`; `exp` and `Session.expiresIn` share one source. */
+  private signAccessToken(
+    key: ManagedKey,
+    session: SessionData,
+    expiresIn: number,
+  ): Promise<string> {
+    return signJwt(key, accessTokenClaims(session), {
       issuer: this.options.issuer,
       audience: this.options.audience,
       expiresIn,
-      ...token,
+      typ: ACCESS_TOKEN_TYP,
+      jwtId: randomUUID(),
     });
   }
 }
