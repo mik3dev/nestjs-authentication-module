@@ -28,7 +28,9 @@ export interface AuthModuleOptions {
   refreshTokenExpiresIn: ExpiresIn;
   /**
    * Absolute cap on a session (refresh family) from `issueSession`, across rotations: whole
-   * seconds or a timespan such as "30d". Default: no cap.
+   * seconds or a timespan such as "30d". Default: no cap. It also caps the access token
+   * lifetime (`exp` never passes the session deadline), and a refresh with less than 1 s left
+   * to the deadline is 401.
    */
   sessionMaxAge?: ExpiresIn;
   /**

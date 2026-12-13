@@ -34,6 +34,7 @@ export interface Session {
 /**
  * Claims set by the service; caller values are dropped. `token_use` is reserved so a caller
  * cannot mark our tokens the way generic-mode clients deny them.
+ * Keep in sync with the `IssueSessionOptions.claims` TSDoc.
  */
 export const RESERVED_CLAIMS: readonly string[] = Object.freeze([
   'iss',
