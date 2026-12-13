@@ -39,6 +39,8 @@ Breaking changes since `1.0.0-alpha.0`:
 - Passport strategies are removed (`JwtStrategy`, `RefreshStrategy`, `JwtClientStrategy`). Use the guards (`JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard`). `@nestjs/jwt`, `@nestjs/passport`, `passport`, `passport-jwt` and `jwks-rsa` are no longer dependencies. Remove them unless your app uses them.
 - A remote JWKS requires a `kid` in the token header.
 - The issuer and client modules can now be imported in the same app.
+- An issuer key passed as a JWK that already carries a `kid` now uses that `kid`, not the thumbprint. Remove the `kid` member (or set `kid` explicitly) to keep thumbprint kids.
+- Both modules are global, and each can be registered only once per application: a second registration fails boot.
 
 Breaking changes since `0.x`:
 
@@ -68,7 +70,7 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 export class AppModule {}
 ```
 
-Both modules are **global**: register them once in the root module, and `JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard` and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
+Both modules are **global**: register each once per application (a second registration of the same module fails boot), normally in the root module, and `JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard` and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
 
 With configuration from DI (the factory runs once):
 
@@ -215,12 +217,13 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - `issuer` or `audience` is missing or empty (otherwise the `iss`/`aud` checks would be silently skipped)
 - both or neither of `keys` / `keyStore` (issuer) or `keys` / `jwksUrl` (client) are set
 - a key is not a valid PEM or JWK, does not match its `alg`, uses an algorithm outside the allow-list (`Ed25519`, `ES256`, `ES384`, `PS256`, `RS256`), or is an RSA key shorter than 2048 bits (2048 to 3071 bits is accepted with a boot warning)
-- the issuer has no single `active` key with a `privateKey`, or two keys share a `kid`
+- the issuer has no single `active` key with a `privateKey`, or two keys share a `kid`, or one key is configured under two kids
+- `AuthenticationModule` or `AuthenticationClientModule` is registered more than once in the application
 - `privateKey` and `publicKey` of one entry do not match
 - a resource server's `keys` include a `privateKey` (it only verifies)
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
 - an `expiresIn` is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
-- `jwksUrl` is not `https` (unless `allowInsecureJwksUrl: true`)
+- `jwksUrl` is not `https` (`allowInsecureJwksUrl: true` allows `http` only, never `file:` or `data:`)
 - `allowMissingTokenUse` or `allowInsecureJwksUrl` is set to anything but `true` / `false` (the string `"false"` fails boot instead of enabling the weaker rule)
 
 Error messages name the offending option and never include key material.
@@ -271,7 +274,7 @@ Error messages name the offending option and never include key material.
 - The `typ` header check (`at+jwt`) and per-token audience are planned for phase 3.
 - The modules are always global; there is no `isGlobal: false` option.
 - `@GetUser()` supports HTTP contexts only.
-- Importing more than one `AuthenticationClientModule` registration into the same module is unsupported: they share one verifier token (named registrations planned for phase 4).
+- Register each module once per application. Validating tokens from several issuers with several `AuthenticationClientModule` registrations is not supported yet (named registrations planned for phase 4).
 
 ## License
 
