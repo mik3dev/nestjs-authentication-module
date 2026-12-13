@@ -94,6 +94,21 @@ describe('MemoryKeyStore', () => {
     expect(before).toContain(rotated.kid);
   });
 
+  it('MemoryKeyStore.rotate: overlapping rotations are serialized and keep the zero-downtime invariant', async () => {
+    const store = await MemoryKeyStore.generate({ gracePeriodMs: GRACE });
+    const [oldActive, oldNext] = await store.getVerificationKeys();
+    const [r1, r2] = await Promise.all([store.rotate(), store.rotate()]);
+    // first promotes the published next; second promotes the next the first one published
+    expect(r1.kid).toBe(oldNext.kid);
+    expect(r2.kid).not.toBe(r1.kid);
+    expect(r2.kid).not.toBe(oldActive.kid);
+    const keys = await store.getVerificationKeys();
+    expect(keys.map(k => k.status)).toEqual(['active', 'next', 'retiring', 'retiring']);
+    expect(keys[0].kid).toBe(r2.kid);
+    expect(keys.slice(2).map(k => k.kid)).toEqual([r1.kid, oldActive.kid]);
+    expect(new Set(keys.map(k => k.kid)).size).toBe(4);
+  });
+
   it('MemoryKeyStore: retiring key leaves getVerificationKeys() once now >= retiredAt + gracePeriodMs', async () => {
     let now = 10_000;
     const store = await MemoryKeyStore.generate({ gracePeriodMs: GRACE, now: () => now });

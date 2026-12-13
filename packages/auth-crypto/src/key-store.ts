@@ -121,6 +121,8 @@ async function generatePrivatePem(alg: SigningAlgorithm): Promise<string> {
 // ponytail: in-memory keys are lost on restart and not shared across instances; use
 // StaticKeyStore or a KMS adapter in production.
 export class MemoryKeyStore implements KeyStore {
+  private rotationChain: Promise<void> = Promise.resolve();
+
   private constructor(
     private readonly alg: SigningAlgorithm,
     private readonly gracePeriodMs: number,
@@ -163,7 +165,18 @@ export class MemoryKeyStore implements KeyStore {
     return [this.active, this.next, ...this.retiring.map(r => r.key)];
   }
 
-  async rotate(): Promise<ManagedKey> {
+  /** Rotations run one at a time: a key must be published as `next` before it can be promoted. */
+  rotate(): Promise<ManagedKey> {
+    const run = this.rotationChain.then(() => this.doRotate());
+    // Keep the chain alive after a failed rotation.
+    this.rotationChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async doRotate(): Promise<ManagedKey> {
     // Generate first: if it fails, the store is left untouched.
     const newNext = await MemoryKeyStore.newKey(this.alg, 'next');
     const retiredAt = this.now();
