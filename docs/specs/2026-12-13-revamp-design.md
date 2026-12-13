@@ -165,7 +165,7 @@ Each phase = own branch + PR, human-reviewed. No pushes to `main`.
 
 1. **Foundations** — pnpm monorepo, Node 24, TS 6, ESLint 10, tsdown dual build, CI matrix, MIT, rename. Port existing behaviour unchanged.
 2. **Crypto core** — `auth-crypto`: `jose`, algorithm allow-list, `KeyStore` + file/env adapter, rotation, JWKS. Remove fallback fake JWK.
-3. **Tokens** — `typ` separation, opaque refresh with rotation + reuse detection, revocation, `issueSession` + `amr`, boot validation, single async factory.
+3. **Tokens** (done) — `typ` separation, opaque refresh with rotation + reuse detection, revocation, `issueSession` + `amr`. (Boot validation and the single async factory landed earlier.)
 4. **Nest DX** — global guard, `@Public`, `@Roles`, `@Scopes`, `@RequireAmr`, cookie extractor, multi-context `@CurrentUser`.
 5. **Passwords** — `auth-password` package.
 6. **Envelope encryption** — AES-GCM + hybrid ML-KEM KEK wrap; ML-DSA-65 opt-in signing.

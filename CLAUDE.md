@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5 and 2 (jose, KeyStore, Ed25519 default, kid rotation, native guards) are done.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2 and 3 (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation) are done.
 
 ## Commands
 
@@ -31,19 +31,23 @@ Coverage thresholds are 80% on every metric (`vitest.config.ts` in each package)
 Two packages:
 - `auth-crypto` is framework-agnostic and the only place that touches `jose` (its only runtime dependency). It has `importKey`, `StaticKeyStore` / `MemoryKeyStore`, `signJwt` / `verifyJwt`, the key resolvers, `toPublicJwks` and `RemoteJwks`.
 - `nestjs-auth/src` has two dynamic modules, both built the same way:
-  - `AuthenticationModule` is the **issuer**. It signs tokens (`AuthenticationService.signAccessToken` / `signRefreshToken`) and serves `GET /.well-known/jwks.json`.
+  - `AuthenticationModule` is the **issuer**. It issues sessions (`AuthenticationService.issueSession` / `refreshSession` / `revokeSession` / `revokeAllSessions` / `revokeAccessToken`) and serves `GET /.well-known/jwks.json`.
   - `AuthenticationClientModule` is the **resource server**. It only validates tokens, using local `keys` or a remote `jwksUrl`.
 
 How the modules are built:
 - Both modules are `global: true` (like the Passport strategies they replaced), so guards work in feature modules that do not import them. There is no toggle.
 - `register` / `registerAsync` resolve the options into **one** provider (DI tokens are in `tokens.ts`). For `registerAsync`, that means the user's factory runs once. A `build()` then wires everything else from that provider.
-- There is no Passport, `@nestjs/jwt` or jwks-rsa. Native guards (`JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard`) use a `TokenVerifier` (`verification/`) that is its own provider token per guard (access, refresh, client), so both modules can live in one app.
+- There is no Passport, `@nestjs/jwt` or jwks-rsa. Native guards (`JwtAuthGuard`, `JwtClientAuthGuard`) use a `TokenVerifier` (`verification/`) that is its own provider token per guard (issuer access, client access), so both modules can live in one app.
 - Options are validated at boot by `options.validation.ts` (shape) and by auth-crypto (keys), which fail closed and never print key material.
 - auth-crypto is resolved from source in dev through tsconfig `paths` + the Vitest alias. tsdown keeps it `external`, and `check:package` verifies every dist import is a declared dep.
 
 Token rules (security-critical, keep consistent across files):
-- `verification/claims.ts` requires `sub` + `exp` and a `token_use` rule. `JwtAuthGuard` requires `access`, `JwtRefreshGuard` (body field `refresh_token`) requires `refresh`, and `JwtClientAuthGuard` requires `access`. With `allowMissingTokenUse`, the client guard instead accepts anything that is not `refresh`.
-- `AuthenticationService` strips the caller's `iss/aud/exp/iat/nbf/token_use` and sets them itself.
+- `verification/claims.ts` + the `typ` rule (`TypRule` in auth-crypto): strict (default) requires header `typ: at+jwt` and `sub` (non-empty), `exp`, `iat` and `jti`. `allowGenericTyp` (client only) accepts `typ` `JWT` or missing with `iat` / `jti` optional (type-checked if present). Any other `typ` is always rejected, and generic mode also rejects payloads with `token_use: 'refresh'`. There is no refresh guard and no refresh JWT.
+- `AuthenticationService` drops the caller's `iss/aud/sub/exp/iat/nbf/jti/amr/auth_time/scope/roles/token_use` (`RESERVED_CLAIMS`; `token_use` is reserved, never set) and sets them itself. Session data is frozen at login (`revokeAllSessions` after role or password changes).
+- Refresh tokens (`sessions/`): opaque, 32 random bytes base64url (43 chars), stored only as SHA-256 hex via `RefreshTokenStore` (`save`/`consume`/`revokeFamily`/`revokeSubject`; `consume` MUST be atomic per hash). Each refresh consumes the token and saves a successor in the same family (sliding `refreshTokenExpiresIn`, capped by `sessionMaxAge`). A reused token revokes the family and logs warn `Refresh token reuse detected`. `refreshSession` fetches the signing key before consuming; token failures are one 401, store/key-store errors propagate (not 401), and a failure after consume burns the token.
+- `MemoryRefreshTokenStore` / `MemoryTokenRevocationStore` are single-process; the issuer warns at boot when `refreshTokenStore` is defaulted. A revoked family's tombstone can persist until restart.
+- Revocation: access tokens live until `exp` unless `revocationStore` is set and `revokeAccessToken(payload)` is called (needs `jti` + finite `exp`; denied until `exp` + 300 s, `MAX_CLOCK_TOLERANCE_SEC`). `TokenVerifier` checks the store by `jti` after claims, fails closed (401) and logs a throttled warn `Revocation check failed`. Refresh tokens are unaffected by `revokeAccessToken`.
+- `AUTH_CLOCK` (`tokens.ts`, not exported) is the issuer's epoch-ms clock; tests override it to drive expiry and rotation.
 - Algorithm allow-list: `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`. Never `none`, `HS*`, `EdDSA`. A key is only used with the alg it was imported for. RSA < 2048 is refused, 2048-3071 warns.
 - `kid` is the RFC 7638 thumbprint of the public JWK unless `KeyInput.kid` or the JWK input's own `kid` is set (option wins; differing private/public JWK kids fail). It is always in the header. Duplicate kids, and one key under two kids (`duplicate key`), fail boot. Key states: `next` (published, not signing) -> `active` -> `retiring` (verify only, its privateKey is dropped); removal is revocation.
 - `RemoteJwks` is https-only unless `allowInsecureUrl` (http only; the client's `allowInsecureJwksUrl` maps to it). It replaces any per-kid cache: it requires a `kid`, caches the whole set, fetches at most once per 30 s (cooldown), refreshes stale-while-revalidate after 10 min, and fails closed after 1 h without a successful refresh (`maxStaleMs`). Fetches time out (5 s), are capped (64 KiB) and refuse redirects. Keys without `alg` or `kid`, with `use` other than `sig`, with `key_ops` lacking `verify`, or with private members, are skipped. `onRefreshError` fires on cold-start failures too.
