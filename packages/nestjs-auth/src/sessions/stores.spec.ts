@@ -384,4 +384,20 @@ describe('MemoryTokenRevocationStore', () => {
       expect(await store.isRevoked('j1', 99_999)).toBe(true);
     },
   );
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'revoke with a non-finite expiresAt (%s) throws a plain Error and stores nothing',
+    async bad => {
+      const store = new MemoryTokenRevocationStore();
+      await expect(store.revoke('j1', bad)).rejects.toThrow(
+        new Error('expiresAt must be a finite number'),
+      );
+      expect(await store.isRevoked('j1', 1000)).toBe(false);
+      // An existing entry is left as it was.
+      await store.revoke('j2', 5000);
+      await expect(store.revoke('j2', bad)).rejects.toThrow(Error);
+      expect(await store.isRevoked('j2', 4999)).toBe(true);
+      expect(await store.isRevoked('j2', 5000)).toBe(false);
+    },
+  );
 });

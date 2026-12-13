@@ -2,7 +2,10 @@
  * Denylist of revoked access-token ids (`jti`). All times are epoch milliseconds.
  */
 export interface TokenRevocationStore {
-  /** Marks `jti` revoked until `expiresAt` (epoch ms); the entry may be forgotten from then on. */
+  /**
+   * Marks `jti` revoked until `expiresAt` (epoch ms, finite); the entry may be forgotten from
+   * then on.
+   */
   revoke(jti: string, expiresAt: number): Promise<void>;
   /** True while `jti` is revoked and `now < expiresAt` (epoch ms). */
   isRevoked(jti: string, now: number): Promise<boolean>;
@@ -23,6 +26,8 @@ export class MemoryTokenRevocationStore implements TokenRevocationStore {
   private pruneRuns = 0;
 
   async revoke(jti: string, expiresAt: number): Promise<void> {
+    // NaN would never compare as unexpired, so the jti would silently stay usable.
+    if (!Number.isFinite(expiresAt)) throw new Error('expiresAt must be a finite number');
     this.entries.set(jti, Math.max(expiresAt, this.entries.get(jti) ?? 0));
   }
 
