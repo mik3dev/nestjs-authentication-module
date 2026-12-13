@@ -72,6 +72,23 @@ export function keyStoreResolver(store: KeyStore): KeyResolver {
   return async header => pick(await store.getVerificationKeys(), header);
 }
 
+const CAUSE_FIELDS = ['name', 'code', 'claim', 'reason'] as const;
+
+/**
+ * jose errors retain the full claims set (`payload`), so the raw error must never travel.
+ * Copy only short string diagnostics; no payload, no nested cause.
+ */
+function sanitizeCause(error: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof error !== 'object' || error === null) return out;
+  const source = error as Record<string, unknown>;
+  for (const field of CAUSE_FIELDS) {
+    const value = source[field];
+    if (typeof value === 'string') out[field] = value;
+  }
+  return out;
+}
+
 export async function verifyJwt(
   token: string,
   resolver: KeyResolver,
@@ -94,6 +111,6 @@ export async function verifyJwt(
     );
     return payload as Record<string, unknown>;
   } catch (cause) {
-    throw new TokenError({ cause });
+    throw new TokenError({ cause: sanitizeCause(cause) });
   }
 }

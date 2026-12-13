@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { decodeProtectedHeader, SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
@@ -109,14 +110,37 @@ describe('verifyJwt', () => {
     await expect(verifyJwt(wrongIss, resolver, tolerant)).rejects.toBeInstanceOf(TokenError);
   });
 
-  it('verifyJwt: TokenError has a generic message, name, and the jose error as cause', async () => {
+  it('verifyJwt: TokenError has a generic message, name, and the sanitized cause', async () => {
     const key = await keyFor('Ed25519');
     const err = await verifyJwt('garbage', localKeyResolver([key]), opts(key)).catch(e => e);
     expect(err).toBeInstanceOf(TokenError);
     expect(err.name).toBe('TokenError');
     expect(err.message).toBe('Invalid token');
-    expect(err.cause).toBeInstanceOf(Error);
+    expect(err.cause).toEqual(expect.objectContaining({ name: expect.any(String) }));
   });
+});
+
+describe('verifyJwt error hygiene', () => {
+  it.each(['expired', 'wrong-aud', 'wrong-iss', 'nbf'])(
+    'verifyJwt: %s failure leaks no claims through TokenError.cause',
+    async scenario => {
+      const key = await keyFor('Ed25519');
+      const now = Math.floor(Date.now() / 1000);
+      const token = await rawToken(key, { sub: 'secret-subject-xyz', email: 'secret-mail-xyz' }, jwt => {
+        const j = jwt.setIssuer(scenario === 'wrong-iss' ? 'other' : ISS)
+          .setAudience(scenario === 'wrong-aud' ? 'other' : AUD)
+          .setExpirationTime(scenario === 'expired' ? now - 30 : now + 60);
+        return scenario === 'nbf' ? j.setNotBefore(now + 30) : j;
+      });
+      const err = await verifyJwt(token, localKeyResolver([key]), opts(key)).catch(e => e);
+      expect(err).toBeInstanceOf(TokenError);
+      expect(err.cause).not.toHaveProperty('payload');
+      expect(err.cause).not.toHaveProperty('cause');
+      const dump = inspect(err, { depth: 10 });
+      expect(dump).not.toContain('secret-subject-xyz');
+      expect(dump).not.toContain('secret-mail-xyz');
+    },
+  );
 });
 
 describe('verifyJwt algorithm confusion', () => {
