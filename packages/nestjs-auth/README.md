@@ -289,9 +289,10 @@ export class AppController {
 }
 ```
 
-The pipeline, in order: `@Public()` check, context (HTTP, GraphQL or socket.io), token extraction and verification, CSRF (cookie tokens only), `validateUser`, authorization decorators, then the user is stored (`request.user`, or `client.data.user` on socket.io).
+The pipeline, in order: `@UseClientAuth()` / `@UseIssuerAuth()` marker (global guard only), `@Public()` check, context (HTTP, GraphQL or socket.io), token extraction and verification, CSRF (cookie tokens only), `validateUser`, authorization decorators, then the user is stored (`request.user`, or `client.data.user` on socket.io).
 
-- `@Public()` cannot be combined with `@Roles()`, `@Scopes()` or `@RequireAmr()`: on one method, on one class, or on a class and any of its methods, in either decorator order. Combining them throws `@Public() cannot be combined with @Roles, @Scopes or @RequireAmr` when the class loads. `@Public()` on a class makes every method public.
+- `@Public()` cannot be combined with `@Roles()`, `@Scopes()` or `@RequireAmr()`: on one method, on one class, or on a class and any of its methods, in either decorator order. Combining them throws `@Public() cannot be combined with @Roles, @Scopes or @RequireAmr` when the class loads, also when one of them comes from a base class (for example `@Public()` on a base class and `@Roles()` on a subclass method). `@Public()` on a class makes every method public. At runtime the guard ignores `@Public()` (even inherited) on any route that has `@Roles()`, `@Scopes()`, `@RequireAmr()` or a `@UseClientAuth()` / `@UseIssuerAuth()` marker: such a route is always authenticated and authorized.
+- A decorator that **wraps** the handler (replaces the method with a new function) placed above `@Roles()`, `@Scopes()`, `@RequireAmr()` or `@Public()` drops their metadata, because Nest reads it from the final function. Put such decorators below the auth decorators, or copy the metadata onto the wrapper.
 - GraphQL subscriptions are always denied (401), even where the global guard is on, unless the resolver is `@Public()`.
 - `globalGuard: false` (an option of either module) turns the global guard into a no-op. Then protect routes yourself with `@UseGuards(JwtAuthGuard)` (issuer tokens) or `@UseGuards(JwtClientAuthGuard)` (resource-server tokens).
 - **Per-route guards ignore `@Public()`.** They always run the full pipeline.
@@ -302,13 +303,13 @@ The pipeline, in order: `@Public()` check, context (HTTP, GraphQL or socket.io),
 Both modules install a global guard, and both on in one app fails at `app.init()` (or `listen()`) with `AuthenticationModule and AuthenticationClientModule both install the global guard; set globalGuard: false on one of them`. Keep it on for the module whose tokens most routes use and set `globalGuard: false` on the other:
 
 ```typescript
-import { Controller, Get, Module, UseGuards } from '@nestjs/common';
+import { Controller, Get, Module } from '@nestjs/common';
 import {
   AuthenticationClientModule,
   AuthenticationModule,
   CurrentUser,
-  JwtClientAuthGuard,
-  Public,
+  Roles,
+  UseClientAuth,
 } from '@mik3dev/nestjs-auth';
 
 @Module({
@@ -322,15 +323,15 @@ export class AppModule {}
 @Controller('orders')
 export class OrdersController {
   // Tokens checked by the resource server (for example a remote JWKS).
-  // @Public() skips the issuer's global guard, which would reject them first.
-  @Public()
-  @UseGuards(JwtClientAuthGuard)
+  // The marker skips the issuer's global guard and runs JwtClientAuthGuard.
+  @UseClientAuth()
+  @Roles('admin')
   @Get()
   list(@CurrentUser('sub') owner: string) {}
 }
 ```
 
-Routes meant for client (remote or JWKS) tokens need **both** `@Public()` and `@UseGuards(JwtClientAuthGuard)` when the issuer's global guard is on. Such a route cannot carry `@Roles()`, `@Scopes()` or `@RequireAmr()` (combining them with `@Public()` throws at load): check the claims in the handler (`request.user`) for now. The same applies the other way round if you leave the client's guard on.
+`@UseClientAuth()` authenticates a route (or controller) with the resource-server module: it adds `@UseGuards(JwtClientAuthGuard)` and makes the **issuer's** global guard skip the route. `@UseIssuerAuth()` is the reverse (`JwtAuthGuard`, and the client's global guard skips). A global guard skips only a marker that names the other module; on a route marked for its own module it runs as usual (so do not add `@UseIssuerAuth()` under the issuer's global guard: the pipeline would run twice). Markers combine with `@Roles()`, `@Scopes()` and `@RequireAmr()`, throw with `@Public()` at class load, and a method marker overrides the class marker.
 
 ### Authorization decorators
 
@@ -387,7 +388,7 @@ AuthenticationModule.register({
 });
 ```
 
-Runs after the token and CSRF checks and before the authorization decorators. Return an object to make it `request.user`, `true` to keep the payload, or a falsy value for `401`. A non-object truthy value, or a throw, is not a 401: an `HttpException` keeps its status and anything else is a 500. Authorization decorators still check the **verified payload**, so `validateUser` cannot widen access by returning different roles. They read the token's claims, not the object `validateUser` returns: after a role or password change in your database, call `revokeAllSessions` so old tokens stop carrying the old claims.
+Runs after the token and CSRF checks and before the authorization decorators. It receives a frozen deep copy of the payload (mutating it throws in strict mode and never changes what the decorators check). Return an object to make it `request.user`, `true` to keep the payload, or a falsy value for `401`. A non-object truthy value, or a throw, is not a 401: an `HttpException` keeps its status and anything else is a 500. Authorization decorators still check the **verified payload**, so `validateUser` cannot widen access by returning different roles. They read the token's claims, not the object `validateUser` returns: after a role or password change in your database, call `revokeAllSessions` so old tokens stop carrying the old claims.
 
 ### Contexts
 
@@ -395,8 +396,8 @@ Runs after the token and CSRF checks and before the authorization decorators. Re
 |---|---|---|---|
 | HTTP (Express, Fastify) | `request` | `request.user` | |
 | GraphQL | `req` of the GraphQL context | `req.user` | Configure `context: ({ req }) => ({ req })`. Without `req` the guard answers 401. GraphQL subscriptions are denied (401), not supported. |
-| socket.io | `client.handshake` | `client.data.user` | The global guard covers `@SubscribeMessage` handlers: each message is verified from the handshake (CSRF always checked for cookie tokens). With the global guard off, add `@UseGuards(JwtAuthGuard)` (or `JwtClientAuthGuard`) to the gateway; with it on, do not (the pipeline would run twice). A denial throws and refuses the message. **Guards do not run on `handleConnection`**: a client can connect unauthenticated, so apps that must refuse such connections do it themselves (for example disconnect in `handleConnection`). Authenticate there yourself; a helper is a follow-up. A message that fails (or is `@Public()`) never sees a `client.data.user` left by an earlier message. |
-| RPC / microservices, raw `ws` | not supported | | The guard denies with 401 unless the route is `@Public()`. `@CurrentUser()` in RPC only reads what your own guard stored in the RPC context. |
+| socket.io | `client.handshake` | `client.data.user` | The global guard covers `@SubscribeMessage` handlers: each message is verified from the handshake (CSRF always checked for cookie tokens). With the global guard off, add `@UseGuards(JwtAuthGuard)` (or `JwtClientAuthGuard`) to the gateway; with it on, do not (the pipeline would run twice). A denial throws and refuses the message: when the app has `@nestjs/websockets` (it does whenever it has gateways) the guard throws `WsException('Unauthorized')` or `WsException('Forbidden')`, which Nest's `BaseWsExceptionFilter` sends to the client as an `exception` event (an HTTP exception there would be reported as `Internal server error`). The library loads `@nestjs/websockets` from your app at the first denial and falls back to the HTTP exceptions if it is not installed. **Guards do not run on `handleConnection`**: a client can connect unauthenticated, so apps that must refuse such connections do it themselves (for example disconnect in `handleConnection`). Authenticate there yourself; a helper is a follow-up. A verified message stores its user on `client.data.user`, replacing whatever was there (including a user your `handleConnection` set: the first verified message overwrites it). A failed message removes a user this library stored earlier on that socket (never one your app set). The user is never removed before verifying, so concurrent messages on one socket keep theirs. A `@Public()` message leaves `client.data.user` as it is: there `@CurrentUser()` may be the user of the last verified message, **not proof that this message carried a valid token**. |
+| RPC / microservices, raw `ws` | not supported | | The guard denies with 401 unless the route is `@Public()`. `@CurrentUser()` is always `undefined` in RPC. |
 
 `@CurrentUser()` returns the stored user, or `undefined` on a route without a guard; `@CurrentUser('sub')` returns one property (own properties only).
 
@@ -439,6 +440,7 @@ Error messages name the offending option and never include key material.
 | `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
 | `JwtClientAuthGuard` | Per-route guard for resource-server tokens. Ignores `@Public()` |
 | `@Public()` | Opts a route or controller out of the global guard |
+| `@UseClientAuth()`, `@UseIssuerAuth()` | Authenticate a route with the named module's guard; the other module's global guard skips it (see [Issuer and resource server in one app](#issuer-and-resource-server-in-one-app)) |
 | `@Roles(...)`, `@Scopes(...)`, `@RequireAmr(...)` | Authorization (see [Authorization decorators](#authorization-decorators)) |
 | `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
 | `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
@@ -460,7 +462,7 @@ Error messages name the offending option and never include key material.
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
 | `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |
 | `extractors` | `TokenExtractor[]?` | Replaces the default token sources in every context |
-| `validateUser` | `(payload, context) => unknown` | Maps the payload to `request.user`; falsy is 401 |
+| `validateUser` | `(payload, context) => object \| boolean \| null \| undefined` (or a Promise of it) | Maps the payload (a frozen copy) to `request.user`; falsy is 401 |
 
 ### `AuthClientModuleOptions`
 
@@ -477,7 +479,7 @@ Error messages name the offending option and never include key material.
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
 | `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |
 | `extractors` | `TokenExtractor[]?` | Replaces the default token sources in every context |
-| `validateUser` | `(payload, context) => unknown` | Maps the payload to `request.user`; falsy is 401 |
+| `validateUser` | `(payload, context) => object \| boolean \| null \| undefined` (or a Promise of it) | Maps the payload (a frozen copy) to `request.user`; falsy is 401 |
 
 ## Known limitations (planned)
 
