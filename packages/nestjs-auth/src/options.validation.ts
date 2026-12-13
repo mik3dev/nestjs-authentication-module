@@ -1,5 +1,6 @@
 import { SIGNING_ALGORITHMS } from '@mik3dev/auth-crypto';
 import type { AuthClientModuleOptions, AuthModuleOptions } from './interfaces';
+import { TIMESPAN } from './sessions/duration';
 
 /** Upper bound for `clockToleranceSec`: more skew than this hides a broken clock. */
 export const MAX_CLOCK_TOLERANCE_SEC = 300;
@@ -78,14 +79,6 @@ function requireNonEmptyString(o: Fields, field: string, fail: Fail): void {
     fail(`${field} must be a non-empty string`);
   }
 }
-
-/**
- * The exact timespan grammar jose parses (single optional space, no surrounding whitespace),
- * without signs or "ago"/"from now": lifetimes are always in the future. Digit-only strings
- * are rejected on purpose (they meant milliseconds in jsonwebtoken).
- */
-const TIMESPAN =
-  /^(\d+|\d+\.\d+) ?(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)$/i;
 
 function requireExpiresIn(o: Fields, field: string, fail: Fail): void {
   const value = o[field];

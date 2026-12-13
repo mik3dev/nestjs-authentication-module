@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import { MemoryRefreshTokenStore, type RefreshTokenRecord } from './refresh-token-store';
+import { MemoryTokenRevocationStore } from './token-revocation-store';
+
+function record(overrides: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord {
+  return {
+    tokenHash: 'h1',
+    familyId: 'f1',
+    expiresAt: 10_000,
+    session: { subject: 'u1', amr: ['pwd'], authTimeSec: 1, claims: { tenant: 't' } },
+    ...overrides,
+  };
+}
+
+describe('MemoryRefreshTokenStore', () => {
+  it('consume returns ok once, then reused with the familyId', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    const first = await store.consume('h1', 1000);
+    expect(first).toEqual({ status: 'ok', record: record() });
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+  });
+
+  it('concurrent consume of one hash: exactly one ok, the rest reused', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    const results = await Promise.all(Array.from({ length: 5 }, () => store.consume('h1', 1000)));
+    expect(results.filter(r => r.status === 'ok')).toHaveLength(1);
+    expect(results.filter(r => r.status === 'reused')).toHaveLength(4);
+  });
+
+  it('consume of an unknown hash is invalid', async () => {
+    const store = new MemoryRefreshTokenStore();
+    expect(await store.consume('nope', 1000)).toEqual({ status: 'invalid' });
+  });
+
+  it('consume at or after expiresAt is invalid', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a' }));
+    await store.save(record({ tokenHash: 'b' }));
+    expect(await store.consume('a', 10_000)).toEqual({ status: 'invalid' });
+    expect(await store.consume('b', 10_001)).toEqual({ status: 'invalid' });
+  });
+
+  it('stores and returns copies so a caller mutation cannot change the store', async () => {
+    const store = new MemoryRefreshTokenStore();
+    const saved = record();
+    await store.save(saved);
+    saved.session.claims.tenant = 'mutated-after-save';
+    const result = await store.consume('h1', 1000);
+    expect(result).toEqual({ status: 'ok', record: record() });
+    if (result.status === 'ok') result.record.session.claims.tenant = 'mutated-after-consume';
+    // a second consume reports reuse; the stored claims were never the caller's object
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+  });
+
+  it('keeps familyExpiresAt as stored', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ familyExpiresAt: 99_999 }));
+    const result = await store.consume('h1', 1000);
+    expect(result).toMatchObject({ status: 'ok', record: { familyExpiresAt: 99_999 } });
+  });
+
+  it('revokeFamily makes every token of the family invalid, including consumed ones', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a' }));
+    await store.save(record({ tokenHash: 'b' }));
+    await store.consume('a', 1000);
+    await store.revokeFamily('f1');
+    expect(await store.consume('a', 1001)).toEqual({ status: 'invalid' });
+    expect(await store.consume('b', 1001)).toEqual({ status: 'invalid' });
+  });
+
+  it('revokeFamily leaves other families alone', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', familyId: 'f1' }));
+    await store.save(record({ tokenHash: 'b', familyId: 'f2' }));
+    await store.revokeFamily('f1');
+    expect((await store.consume('b', 1000)).status).toBe('ok');
+  });
+
+  it('save into a revoked family yields a token that consumes as invalid', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a' }));
+    await store.revokeFamily('f1');
+    await store.save(record({ tokenHash: 'late' }));
+    expect(await store.consume('late', 1000)).toEqual({ status: 'invalid' });
+  });
+
+  it('forgets a revoked family once its latest token has expired', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    await store.revokeFamily('f1');
+    // after expiry the tombstone is pruned lazily; a new save with a later expiry is live again
+    await store.consume('zzz', 6000);
+    await store.save(record({ tokenHash: 'fresh', expiresAt: 20_000 }));
+    expect((await store.consume('fresh', 6001)).status).toBe('ok');
+  });
+
+  it('revokeSubject revokes that subject families only; a later save for the subject works', async () => {
+    const store = new MemoryRefreshTokenStore();
+    const other = { subject: 'u2', amr: ['pwd'], authTimeSec: 1, claims: {} };
+    await store.save(record({ tokenHash: 'a', familyId: 'f1' }));
+    await store.save(record({ tokenHash: 'b', familyId: 'f2', session: other }));
+    await store.revokeSubject('u1');
+    expect(await store.consume('a', 1000)).toEqual({ status: 'invalid' });
+    expect((await store.consume('b', 1000)).status).toBe('ok');
+    await store.save(record({ tokenHash: 'c', familyId: 'f3' }));
+    expect((await store.consume('c', 1000)).status).toBe('ok');
+  });
+
+  it('expired records are dropped', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    await store.save(record({ tokenHash: 'b', expiresAt: 5000 }));
+    expect(store.size).toBe(2);
+    await store.consume('a', 6000);
+    expect(store.size).toBe(0);
+  });
+});
+
+describe('MemoryTokenRevocationStore', () => {
+  it('isRevoked is false until revoke, true after', async () => {
+    const store = new MemoryTokenRevocationStore();
+    expect(await store.isRevoked('j1', 1000)).toBe(false);
+    await store.revoke('j1', 5000);
+    expect(await store.isRevoked('j1', 1000)).toBe(true);
+    expect(await store.isRevoked('j2', 1000)).toBe(false);
+  });
+
+  it('an entry is forgotten at expiresAt', async () => {
+    const store = new MemoryTokenRevocationStore();
+    await store.revoke('j1', 5000);
+    expect(await store.isRevoked('j1', 4999)).toBe(true);
+    expect(await store.isRevoked('j1', 5000)).toBe(false);
+  });
+
+  it('prunes expired entries when revoking', async () => {
+    const store = new MemoryTokenRevocationStore();
+    await store.revoke('old', 100);
+    await store.revoke('new', 9000);
+    // prune is lazy; only observable behaviourally
+    expect(await store.isRevoked('old', 200)).toBe(false);
+    expect(await store.isRevoked('new', 200)).toBe(true);
+  });
+});
