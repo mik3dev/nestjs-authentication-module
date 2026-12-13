@@ -10,7 +10,7 @@ import { authenticate } from './authenticate';
  * @example
  * @UseGuards(JwtClientAuthGuard)
  * @Get('profile')
- * getProfile(@GetUser() user: JwtPayload) {}
+ * getProfile(@CurrentUser() user: JwtPayload) {}
  */
 @Injectable()
 export class JwtClientAuthGuard implements CanActivate {

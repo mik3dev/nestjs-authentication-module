@@ -18,7 +18,7 @@ import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
-import { GetUser } from './decorators';
+import { CurrentUser } from './decorators';
 import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
@@ -30,18 +30,18 @@ class IssuerController {
 
   @Get('me')
   @UseGuards(JwtAuthGuard)
-  me(@GetUser() user: JwtPayload) {
+  me(@CurrentUser() user: JwtPayload) {
     return user;
   }
 
   @Get('me/sub')
   @UseGuards(JwtAuthGuard)
-  sub(@GetUser('sub') sub: string) {
+  sub(@CurrentUser('sub') sub: string) {
     return { sub };
   }
 
   @Get('anonymous')
-  anonymous(@GetUser() user: unknown) {
+  anonymous(@CurrentUser() user: unknown) {
     return { hasUser: user !== undefined };
   }
 
@@ -73,7 +73,7 @@ const accessToken = async (
 class ResourceController {
   @Get('orders')
   @UseGuards(JwtClientAuthGuard)
-  orders(@GetUser('sub') sub: string) {
+  orders(@CurrentUser('sub') sub: string) {
     return { owner: sub };
   }
 }
@@ -115,7 +115,7 @@ describe('issuer application', () => {
     expect(res.body).not.toHaveProperty('token_use');
   });
 
-  it('GetUser(property) returns one claim', async () => {
+  it('CurrentUser(property) returns one claim', async () => {
     const token = await accessToken(auth, 'u1');
     const res = await request(app.getHttpServer())
       .get('/me/sub')
@@ -124,7 +124,7 @@ describe('issuer application', () => {
     expect(res.body).toEqual({ sub: 'u1' });
   });
 
-  it('GetUser returns undefined on unguarded routes', async () => {
+  it('CurrentUser returns undefined on unguarded routes', async () => {
     const res = await request(app.getHttpServer()).get('/anonymous').expect(200);
     expect(res.body).toEqual({ hasUser: false });
   });
@@ -512,7 +512,7 @@ describe('guarded controller in a feature module that does not import the auth m
   class FeatureIssuerController {
     @Get()
     @UseGuards(JwtAuthGuard)
-    me(@GetUser('sub') sub: string) {
+    me(@CurrentUser('sub') sub: string) {
       return { sub };
     }
   }
@@ -523,7 +523,7 @@ describe('guarded controller in a feature module that does not import the auth m
   class FeatureClientController {
     @Get()
     @UseGuards(JwtClientAuthGuard)
-    me(@GetUser('sub') sub: string) {
+    me(@CurrentUser('sub') sub: string) {
       return { sub };
     }
   }
@@ -616,14 +616,14 @@ describe('access-token revocation end to end', () => {
 
     @Get('me')
     @UseGuards(JwtAuthGuard)
-    me(@GetUser() user: JwtPayload) {
+    me(@CurrentUser() user: JwtPayload) {
       return { sub: user.sub };
     }
 
     @Post('logout-access')
     @HttpCode(204)
     @UseGuards(JwtAuthGuard)
-    logout(@GetUser() user: JwtPayload) {
+    logout(@CurrentUser() user: JwtPayload) {
       return this.auth.revokeAccessToken(user);
     }
   }

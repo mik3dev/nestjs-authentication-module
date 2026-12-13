@@ -1,0 +1,87 @@
+import type { ExecutionContext } from '@nestjs/common';
+
+/** Where a guard reads the credentials from and stores the verified user. */
+export interface AuthTarget {
+  kind: 'http' | 'graphql' | 'ws';
+  /** HTTP request, GraphQL `req`, or the socket.io handshake. */
+  request: unknown;
+  setUser(user: unknown): void;
+  /** socket.io handshakes always get the CSRF origin check. */
+  csrfAlwaysCheck: boolean;
+}
+
+type Bag = Record<string, unknown>;
+
+function isObject(value: unknown): value is Bag {
+  return typeof value === 'object' && value !== null;
+}
+
+function ownValue(source: unknown, key: string): unknown {
+  return isObject(source) && Object.hasOwn(source, key) ? source[key] : undefined;
+}
+
+function graphqlRequest(context: ExecutionContext): Bag | undefined {
+  const gqlContext: unknown = context.getArgByIndex(2);
+  const req = ownValue(gqlContext, 'req');
+  return isObject(req) ? req : undefined;
+}
+
+/** Resolves the request and user slot for http, graphql and ws; other types are unsupported. */
+export function resolveTarget(context: ExecutionContext): AuthTarget | undefined {
+  switch (context.getType<string>()) {
+    case 'http': {
+      const request = context.switchToHttp().getRequest<Bag>();
+      return {
+        kind: 'http',
+        request,
+        csrfAlwaysCheck: false,
+        setUser: (user) => {
+          request.user = user;
+        },
+      };
+    }
+    case 'graphql': {
+      const request = graphqlRequest(context);
+      if (!request) return undefined;
+      return {
+        kind: 'graphql',
+        request,
+        csrfAlwaysCheck: false,
+        setUser: (user) => {
+          request.user = user;
+        },
+      };
+    }
+    case 'ws': {
+      const client: unknown = context.switchToWs().getClient();
+      if (!isObject(client)) return undefined;
+      return {
+        kind: 'ws',
+        request: ownValue(client, 'handshake'),
+        csrfAlwaysCheck: true,
+        setUser: (user) => {
+          if (!isObject(client.data)) client.data = {};
+          (client.data as Bag).user = user;
+        },
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** Reads the verified user from the context (own properties only). */
+export function readUser(context: ExecutionContext): unknown {
+  switch (context.getType<string>()) {
+    case 'http':
+      return ownValue(context.switchToHttp().getRequest<unknown>(), 'user');
+    case 'graphql':
+      return ownValue(graphqlRequest(context), 'user');
+    case 'ws':
+      return ownValue(ownValue(context.switchToWs().getClient<unknown>(), 'data'), 'user');
+    case 'rpc':
+      return ownValue(context.switchToRpc().getContext<unknown>(), 'user');
+    default:
+      return undefined;
+  }
+}
