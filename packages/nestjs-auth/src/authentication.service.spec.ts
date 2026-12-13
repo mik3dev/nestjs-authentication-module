@@ -378,6 +378,7 @@ describe('AuthenticationService.refreshSession', () => {
       'x'.repeat(10_000_000),
       accessToken,
       'a'.repeat(42) + '=',
+      'a'.repeat(21) + '.' + 'a'.repeat(21), // 43 chars, but not base64url
       null,
       { token: 'x' },
     ]) {
