@@ -11,7 +11,8 @@ JWT authentication for NestJS services: an **issuer** module that signs and vali
 - `/.well-known/jwks.json` endpoint (cacheable)
 - Remote JWKS validation with a flood-resistant key cache, timeouts and a size cap
 - Options validated at boot: misconfiguration fails fast instead of silently weakening checks
-- Native guards (no Passport) and a `@GetUser()` decorator
+- Native guards (no Passport), a default-on global guard, `@Public()`, `@Roles()` / `@Scopes()` / `@RequireAmr()` and a `@CurrentUser()` decorator for HTTP, GraphQL and socket.io
+- Bearer, cookie (with a CSRF origin check) and socket.io handshake token sources
 
 ## Installation
 
@@ -31,6 +32,13 @@ Change the import path, then check the breaking changes:
 - import { AuthenticationModule } from 'nestjs-authentication-module';
 + import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 ```
+
+Breaking changes since phase 3 (phase 4, Nest DX):
+
+- **Routes are closed by default.** Each module installs a global guard, so every route needs a valid token unless it carries `@Public()`. Add `@Public()` to login, refresh, health and any other open route, or set `globalGuard: false` to keep the old per-route behaviour (see [Protecting routes](#protecting-routes)).
+- `@GetUser()` is removed. Use `@CurrentUser()` (same arguments; it also works in GraphQL and socket.io).
+- With the global guard on, drop `@UseGuards(JwtAuthGuard)` from the same module's routes: the pipeline would run twice.
+- Registering both modules with the global guard on in one app fails at init; set `globalGuard: false` on one (see [Protecting routes](#protecting-routes)).
 
 Breaking changes since `1.0.0-alpha.0`:
 
@@ -80,7 +88,7 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 export class AppModule {}
 ```
 
-Both modules are **global**: register each once per application (a second registration of the same module fails boot), normally in the root module, and `JwtAuthGuard`, `JwtClientAuthGuard` and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
+Both modules are **global**: register each once per application (a second registration of the same module fails boot), normally in the root module, and the guards and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
 
 With configuration from DI (the factory runs once):
 
@@ -105,13 +113,14 @@ AuthenticationModule.registerAsync({
 After your app authenticates a user, `issueSession` returns an access token (`typ: at+jwt`, fresh `jti`) and an opaque refresh token. `refreshSession` consumes a refresh token and returns a new pair; `revokeSession` is logout.
 
 ```typescript
-import { Body, Controller, Get, HttpCode, Post, UseGuards } from '@nestjs/common';
-import { AuthenticationService, GetUser, JwtAuthGuard, type JwtPayload } from '@mik3dev/nestjs-auth';
+import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { AuthenticationService, CurrentUser, Public, type JwtPayload } from '@mik3dev/nestjs-auth';
 
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthenticationService) {}
 
+  @Public() // login, refresh and logout take no access token
   @Post('login')
   async login(/* @Body() credentials */) {
     const user = { id: '42' }; // after verifying the user's credentials
@@ -120,21 +129,22 @@ export class AuthController {
   }
 
   // Body: { "refresh_token": "<token>" }
+  @Public()
   @Post('refresh')
   @HttpCode(200)
   refresh(@Body('refresh_token') refreshToken: string) {
     return this.auth.refreshSession(refreshToken); // 401 on any token failure
   }
 
+  @Public()
   @Post('logout')
   @HttpCode(204)
   async logout(@Body('refresh_token') refreshToken: string) {
     await this.auth.revokeSession(refreshToken); // unknown or malformed token: silent no-op
   }
 
-  @Get('me')
-  @UseGuards(JwtAuthGuard)
-  me(@GetUser() user: JwtPayload) {
+  @Get('me') // protected by the global guard
+  me(@CurrentUser() user: JwtPayload) {
     return user;
   }
 }
@@ -162,7 +172,7 @@ AuthenticationModule.register({
   revocationStore: new MemoryTokenRevocationStore(),
 });
 
-// in a logout handler behind JwtAuthGuard
+// in a logout handler behind the guard
 await this.auth.revokeAccessToken(user); // user = request.user (needs jti and a finite exp)
 await this.auth.revokeSession(refreshToken);
 ```
@@ -227,9 +237,8 @@ AuthenticationClientModule.register({
 `registerAsync` takes the same `imports` / `inject` / `useFactory` shape as above.
 
 ```typescript
-@Get('orders')
-@UseGuards(JwtClientAuthGuard)
-orders(@GetUser('sub') userId: string) {}
+@Get('orders') // protected by the global guard
+orders(@CurrentUser('sub') userId: string) {}
 ```
 
 By default the resource server accepts only tokens with header `typ: at+jwt` and the claims `sub`, `exp`, `iat` and `jti`. Any other `typ` is rejected. To also accept tokens from a third-party issuer, pass `allowGenericTyp: true`: `typ` may then be `at+jwt`, `JWT` or missing, and `iat` / `jti` are optional (type-checked when present; the revocation check is skipped for tokens without `jti`). Generic mode also requires a present `token_use` to be `access`: `'id'`, `'refresh'` or anything else is rejected, and an absent `token_use` passes. So an ID token without `token_use` but with a matching `aud` is still accepted: configure `audience` so ID tokens cannot match. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
@@ -256,6 +265,127 @@ By default the resource server accepts only tokens with header `typ: at+jwt` and
 
 Restrict the accepted algorithms with `algorithms: ['ES256']` when you know what the issuer uses.
 
+## Protecting routes
+
+Each module installs a **global guard that is on by default**: every route needs a valid access token unless it is marked `@Public()`. A failed check is `401 Unauthorized` (no token, bad token, `validateUser` said no) or `403 Forbidden` (authenticated but not allowed: roles, scopes, `amr` or CSRF). Responses never say which requirement failed.
+
+```typescript
+import { Controller, Get, Post } from '@nestjs/common';
+import { CurrentUser, Public, Roles } from '@mik3dev/nestjs-auth';
+
+@Controller()
+export class AppController {
+  @Public() // no token needed (also works on a whole controller)
+  @Get('health')
+  health() { return { ok: true }; }
+
+  @Get('me') // closed by default
+  me(@CurrentUser() user: JwtPayload) { return user; }
+
+  @Roles('admin')
+  @Post('users')
+  create() {}
+}
+```
+
+The pipeline, in order: `@Public()` check, context (HTTP, GraphQL or socket.io), token extraction and verification, CSRF (cookie tokens only), `validateUser`, authorization decorators, then the user is stored (`request.user`, or `client.data.user` on socket.io).
+
+- `@Public()` on a class makes every method public, and it wins over any `@Roles()` / `@Scopes()` / `@RequireAmr()` on a method of that class.
+- `globalGuard: false` (an option of either module) turns the global guard into a no-op. Then protect routes yourself with `@UseGuards(JwtAuthGuard)` (issuer tokens) or `@UseGuards(JwtClientAuthGuard)` (resource-server tokens).
+- **Per-route guards ignore `@Public()`.** They always run the full pipeline.
+- Do not stack `@UseGuards(JwtAuthGuard)` on a route that the same module's global guard already protects: the pipeline would run twice (two verifications, two revocation checks, two `validateUser` calls).
+
+### Issuer and resource server in one app
+
+Both modules install a global guard, and both on in one app fails at `app.init()` (or `listen()`) with `AuthenticationModule and AuthenticationClientModule both install the global guard; set globalGuard: false on one of them`. Keep it on for the module whose tokens most routes use and set `globalGuard: false` on the other:
+
+```typescript
+@Module({
+  imports: [
+    AuthenticationModule.register({ /* ... */ }),                          // global guard on
+    AuthenticationClientModule.register({ /* ... */, globalGuard: false }), // per-route guard only
+  ],
+})
+export class AppModule {}
+
+@Controller('orders')
+export class OrdersController {
+  // Tokens checked by the resource server (for example a remote JWKS).
+  // @Public() skips the issuer's global guard, which would reject them first.
+  @Public()
+  @UseGuards(JwtClientAuthGuard)
+  @Get()
+  list(@CurrentUser('sub') owner: string) {}
+}
+```
+
+Routes meant for client (remote or JWKS) tokens need **both** `@Public()` and `@UseGuards(JwtClientAuthGuard)` when the issuer's global guard is on. The same applies the other way round if you leave the client's guard on.
+
+### Authorization decorators
+
+| Decorator | Claim | Rule |
+|---|---|---|
+| `@Roles('a', 'b')` | `roles` (string array) | any of the listed roles |
+| `@Scopes('x', 'y')` | `scope` (space-separated string) | all of the listed scopes |
+| `@RequireAmr('mfa')` | `amr` (string array) | any of the listed methods |
+
+Different decorators on one route combine with AND. A method-level decorator **overrides** a class-level one of the same kind; it does not merge with it. A missing or malformed claim fails. Failure is `403 Forbidden`. The decorators read the verified token payload, not the object returned by `validateUser`. A decorator without values throws when the class loads.
+
+**These decorators only mark metadata. On a route that no guard runs on (global guard off and no `@UseGuards(...)`), `@Roles()`, `@Scopes()` and `@RequireAmr()` protect nothing.**
+
+### Token sources and cookies
+
+By default HTTP and GraphQL read `Authorization: Bearer <jwt>` (`fromBearerHeader`) and socket.io reads the handshake (`fromSocketIoHandshake`: `handshake.auth.token`, else the handshake's Bearer header). Pass `extractors` (either module) to change that; the first extractor that finds a token wins.
+
+```typescript
+import { AuthenticationModule, fromBearerHeader, fromCookie } from '@mik3dev/nestjs-auth';
+
+AuthenticationModule.register({
+  /* ... */
+  extractors: [
+    fromBearerHeader,
+    fromCookie('at', { allowedOrigins: ['https://app.example.com'] }),
+  ],
+});
+```
+
+**Explicit `extractors` replace the defaults in every context.** If you also use socket.io, add `fromSocketIoHandshake` to the list yourself.
+
+`fromCookie(name, options?)` reads the `Cookie` header itself (no `cookie-parser`; `request.cookies` is ignored, so Express and Fastify behave the same). No cookie, a duplicate cookie of that name, or a value outside the token charset is no token. For a token from a cookie the guard runs a CSRF origin check:
+
+- `GET`, `HEAD` and `OPTIONS` pass. Every other method needs `Sec-Fetch-Site: same-origin`, or an `Origin` header exactly equal to an entry of `allowedOrigins`. Everything else is `403` (`Origin: null`, `same-site` / `cross-site`, both headers missing). Non-browser clients should use Bearer.
+- `allowedOrigins` entries must be exact canonical origins: `https://app.example.com`, no path, trailing slash, wildcard or default port (`new URL(o).origin === o`; http and https only; IDN in punycode). Anything else throws when `fromCookie` is called.
+- `csrf: false` turns the check off. Only do that if the cookie is `SameSite=Strict` or you have another CSRF defence.
+- A cookie extractor with CSRF on and no `allowedOrigins` boots, with a warning (`Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused`) logged at `app.init()` / `listen()`.
+- A **Bearer token is never CSRF-checked.** A **socket.io handshake is always checked**, whatever the method, because browsers do not apply the same-origin policy to WebSockets.
+
+Set the cookie yourself (`HttpOnly`, `Secure`, `SameSite`); the library only reads it.
+
+### `validateUser`
+
+```typescript
+AuthenticationModule.register({
+  /* ... */
+  validateUser: async (payload, context) => {
+    const user = await users.findById(payload.sub);
+    return user?.active ? { ...payload, name: user.name } : false;
+  },
+});
+```
+
+Runs after the token and CSRF checks and before the authorization decorators. Return an object to make it `request.user`, `true` to keep the payload, or a falsy value for `401`. A non-object truthy value, or a throw, is not a 401: an `HttpException` keeps its status and anything else is a 500. Authorization decorators still check the **verified payload**, so `validateUser` cannot widen access by returning different roles.
+
+### Contexts
+
+| Context | Token read from | User stored in | Notes |
+|---|---|---|---|
+| HTTP (Express, Fastify) | `request` | `request.user` | |
+| GraphQL | `req` of the GraphQL context | `req.user` | Configure `context: ({ req }) => ({ req })`. Without `req` the guard answers 401. Subscriptions over websockets are not supported. |
+| socket.io | `client.handshake` | `client.data.user` | Nest does not run global guards on gateways: add `@UseGuards(JwtAuthGuard)` (or `JwtClientAuthGuard`) to the gateway. A denial throws and refuses the connection or message. |
+| RPC / microservices, raw `ws` | not supported | | The guard denies with 401 unless the route is `@Public()`. `@CurrentUser()` in RPC only reads what your own guard stored in the RPC context. |
+
+`@CurrentUser()` returns the stored user, or `undefined` on a route without a guard; `@CurrentUser('sub')` returns one property (own properties only).
+
 ## Validation
 
 At boot (in `register`, or when the `registerAsync` factory resolves) the module throws if:
@@ -265,6 +395,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - a key is not a valid PEM or JWK, does not match its `alg`, uses an algorithm outside the allow-list (`Ed25519`, `ES256`, `ES384`, `PS256`, `RS256`), or is an RSA key shorter than 2048 bits (2048 to 3071 bits is accepted with a boot warning)
 - the issuer has no single `active` key with a `privateKey`, or two keys share a `kid`, or one key is configured under two kids
 - `AuthenticationModule` or `AuthenticationClientModule` is registered more than once in the application
+- (at `app.init()` / `listen()`, not a bare `compile()`) both modules install the global guard, or an `allowedOrigins` entry is not a canonical origin (the latter throws when `fromCookie` is called)
 - `privateKey` and `publicKey` of one entry do not match
 - a resource server's `keys` include a `privateKey` (it only verifies)
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
@@ -284,9 +415,12 @@ Error messages name the offending option and never include key material.
 | `AuthenticationService` | `issueSession`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
 | `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions` | Session stores and types |
 | `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS` | Re-exported from `@mik3dev/auth-crypto` |
-| `JwtAuthGuard` | Issuer routes, `Authorization: Bearer <access token>` |
-| `JwtClientAuthGuard` | Resource-server routes |
-| `@GetUser(property?)` | The validated payload, or one of its claims; `undefined` without a guard |
+| `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
+| `JwtClientAuthGuard` | Per-route guard for resource-server tokens. Ignores `@Public()` |
+| `@Public()` | Opts a route or controller out of the global guard |
+| `@Roles(...)`, `@Scopes(...)`, `@RequireAmr(...)` | Authorization (see [Authorization decorators](#authorization-decorators)) |
+| `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
+| `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
 | `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300` |
 
 ### `AuthModuleOptions`
@@ -303,6 +437,9 @@ Error messages name the offending option and never include key material.
 | `refreshTokenStore` | `RefreshTokenStore?` | Default: in-memory (warns at boot) |
 | `revocationStore` | `TokenRevocationStore?` | Enables `revokeAccessToken` and the `jti` check |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
+| `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |
+| `extractors` | `TokenExtractor[]?` | Replaces the default token sources in every context |
+| `validateUser` | `(payload, context) => unknown` | Maps the payload to `request.user`; falsy is 401 |
 
 ### `AuthClientModuleOptions`
 
@@ -317,6 +454,9 @@ Error messages name the offending option and never include key material.
 | `issuer` | `string` | Expected `iss` |
 | `audience` | `string` | Expected `aud` |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
+| `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |
+| `extractors` | `TokenExtractor[]?` | Replaces the default token sources in every context |
+| `validateUser` | `(payload, context) => unknown` | Maps the payload to `request.user`; falsy is 401 |
 
 ## Known limitations (planned)
 
@@ -325,7 +465,7 @@ Error messages name the offending option and never include key material.
 - `MemoryKeyStore` is not shared across instances and does not survive restarts. It has no emergency revoke: to drop a compromised key, restart (which invalidates every token) or use `StaticKeyStore` and remove the key.
 - Per-token audience is not supported yet.
 - The modules are always global; there is no `isGlobal: false` option.
-- `@GetUser()` supports HTTP contexts only.
+- RPC / microservice token extraction and the raw `ws` adapter are not supported; GraphQL subscriptions over websockets are not supported.
 - Register each module once per application. Validating tokens from several issuers with several `AuthenticationClientModule` registrations is not supported yet (named registrations planned for phase 4).
 
 ## License
