@@ -181,3 +181,36 @@ describe('importKey', () => {
     await expect(importKey({ publicKey: '{"kty":"oct","k":"AAAA"}' })).rejects.toThrow(KeyError);
   });
 });
+
+describe('importKey: private key material in publicKey', () => {
+  const members = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'];
+
+  it('rejects a PKCS#8 PEM passed as publicKey, naming the field only', async () => {
+    const { privateKey } = ed25519Pem();
+    const err = await importKey({ publicKey: privateKey }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeyError);
+    expect((err as Error).message).toContain('publicKey');
+    expect((err as Error).message).not.toContain('PRIVATE KEY');
+    expect((err as Error).message).not.toContain(privateKey.split('\n')[1]);
+  });
+
+  it('rejects a private JWK passed as publicKey, naming the field only', async () => {
+    const jwk = toJwkJson(createPrivateKey(ed25519Pem().privateKey));
+    const d = (JSON.parse(jwk) as { d: string }).d;
+    const err = await importKey({ publicKey: jwk }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeyError);
+    expect((err as Error).message).toContain('publicKey');
+    expect((err as Error).message).not.toContain(d);
+  });
+
+  it.each(members)('rejects a publicKey JWK carrying member %s', async m => {
+    const pub = JSON.parse(toJwkJson(createPublicKey(ed25519Pem().publicKey))) as object;
+    await expect(importKey({ publicKey: JSON.stringify({ ...pub, [m]: 'AAAA' }) })).rejects.toThrow(
+      KeyError,
+    );
+  });
+
+  it('still accepts privateKey + matching publicKey', async () => {
+    await expect(importKey(ed25519Pem())).resolves.toBeDefined();
+  });
+});

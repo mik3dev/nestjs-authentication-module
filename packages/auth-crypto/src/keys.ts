@@ -47,6 +47,24 @@ export interface ManagedKey {
 
 type Field = 'privateKey' | 'publicKey';
 const PUBLIC_MEMBERS = ['kty', 'crv', 'x', 'y', 'n', 'e'] as const;
+const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'] as const;
+
+/** A resource server's publicKey must never hold private material (PEM or JWK). */
+function assertNoPrivateMaterial(field: Field, value: string): void {
+  const fail = () => {
+    throw new KeyError(`${field} must be a public key; it contains private key material`);
+  };
+  if (value.includes('PRIVATE KEY')) fail();
+  if (value.trimStart().startsWith('{')) {
+    let jwk: unknown;
+    try {
+      jwk = JSON.parse(value);
+    } catch {
+      return; // reported as invalid by the import below
+    }
+    if (typeof jwk === 'object' && jwk !== null && PRIVATE_MEMBERS.some(m => m in jwk)) fail();
+  }
+}
 
 function parseKey(field: Field, value: unknown): KeyObject {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -57,6 +75,7 @@ function parseKey(field: Field, value: unknown): KeyObject {
       `${field} contains literal "\\n" sequences; replace them with real newlines`,
     );
   }
+  if (field === 'publicKey') assertNoPrivateMaterial(field, value);
   const create = field === 'privateKey' ? createPrivateKey : createPublicKey;
   try {
     if (value.trimStart().startsWith('{')) {

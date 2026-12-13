@@ -1,6 +1,21 @@
 import type { PublicJwk, ManagedKey } from './keys';
 
-/** Public JWKS for the given keys. Copies, so callers cannot mutate store state. */
+const PUBLIC_MEMBERS = ['kty', 'crv', 'x', 'y', 'n', 'e'] as const;
+
+/**
+ * Public JWKS for the given keys. Built from a whitelist, so a custom KeyStore whose publicJwk
+ * carries private or extra members cannot publish them; kid/alg/use come from the key itself.
+ */
 export function toPublicJwks(keys: readonly ManagedKey[]): { keys: PublicJwk[] } {
-  return { keys: keys.map(key => ({ ...key.publicJwk })) };
+  return {
+    keys: keys.map(key => {
+      const source = key.publicJwk as unknown as Record<string, unknown>;
+      const members: Record<string, string> = {};
+      for (const m of PUBLIC_MEMBERS) {
+        const v = source[m];
+        if (typeof v === 'string') members[m] = v;
+      }
+      return { ...members, kid: key.kid, alg: key.alg, use: 'sig' } as unknown as PublicJwk;
+    }),
+  };
 }

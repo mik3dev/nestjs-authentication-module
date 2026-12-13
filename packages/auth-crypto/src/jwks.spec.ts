@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toPublicJwks } from './jwks';
-import { importKey } from './keys';
+import { importKey, type ManagedKey } from './keys';
 import { ecPem, ed25519Pem, rsaPem } from './__fixtures__/keys';
 
 describe('toPublicJwks', () => {
@@ -26,5 +26,29 @@ describe('toPublicJwks', () => {
     expect(copy).not.toBe(key.publicJwk);
     (copy as { kid: string }).kid = 'tampered';
     expect(key.publicJwk.kid).toBe(key.kid);
+  });
+
+  it('toPublicJwks: whitelists public members and takes kid/alg/use from the key, not publicJwk', async () => {
+    const real = await importKey({ privateKey: ed25519Pem().privateKey });
+    const hostile = {
+      ...real,
+      publicJwk: {
+        ...real.publicJwk,
+        kid: 'spoofed',
+        alg: 'RS256',
+        use: 'enc',
+        d: 'D',
+        p: 'P',
+        q: 'Q',
+        dp: 'DP',
+        dq: 'DQ',
+        qi: 'QI',
+        k: 'K',
+        extra: 'X',
+      },
+    } as unknown as ManagedKey;
+    const [jwk] = toPublicJwks([hostile]).keys;
+    expect(Object.keys(jwk).sort()).toEqual(['alg', 'crv', 'kid', 'kty', 'use', 'x']);
+    expect(jwk).toMatchObject({ kid: real.kid, alg: real.alg, use: 'sig' });
   });
 });

@@ -6,7 +6,7 @@ export class KeyError extends Error {
   }
 }
 
-/** Any token rejection. Generic message on purpose; the jose error is kept as `cause`. */
+/** Any token rejection. Generic message on purpose; sanitized diagnostics ({ name, code, claim, reason }) are kept as `cause`. */
 export class TokenError extends Error {
   constructor(options?: { cause?: unknown }) {
     super('Invalid token', options);
