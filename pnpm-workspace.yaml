@@ -1,0 +1,17 @@
+packages:
+  - packages/*
+  - tests/*
+
+# Supply-chain hardening (see docs/specs/2026-12-13-revamp-design.md §8)
+minimumReleaseAge: 10080 # minutes (7 days)
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+strictDepBuilds: true
+allowBuilds:
+  '@swc/core': false
+
+# Re-copy injected workspace packages (tests/compat-*) after they build. pnpm only
+# injects a real copy when the consumer's peers differ from the library's devDeps
+# (true for Nest 11); otherwise it links. scripts/check-dist-imports.mjs covers the gap.
+syncInjectedDepsAfterScripts:
+  - build
