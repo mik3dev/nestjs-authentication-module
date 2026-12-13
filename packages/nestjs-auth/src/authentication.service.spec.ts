@@ -1,3 +1,4 @@
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { AuthenticationService } from './authentication.service';
@@ -17,7 +18,7 @@ describe('AuthenticationService', () => {
   };
   
   const mockJwtService = {
-    signAsync: jest.fn().mockImplementation(() => Promise.resolve('test-token')),
+    signAsync: vi.fn().mockImplementation(() => Promise.resolve('test-token')),
   };
 
   beforeEach(async () => {

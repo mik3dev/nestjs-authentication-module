@@ -1,3 +1,4 @@
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthClientModuleOptions, AuthClientModuleAsyncOptions } from './interfaces';
@@ -13,7 +14,7 @@ describe('AuthenticationClientModule', () => {
 
   // Setup before each test
   beforeEach(() => {
-    jest.resetAllMocks();
+    vi.resetAllMocks();
     // Note: the JwksClient is already mocked at the top of the file
   });
 

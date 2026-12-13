@@ -1,27 +1,28 @@
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { JwtClientStrategy } from './jwt-client.strategy';
 import { AuthClientModuleOptions, JwtPayload } from '../interfaces';
 import { UnauthorizedException } from '@nestjs/common';
 
 // Mock the passport-jwt Strategy constructor
-jest.mock('passport-jwt', () => {
+vi.mock('passport-jwt', () => {
   return {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    Strategy: jest.fn().mockImplementation((options) => {
+    Strategy: vi.fn().mockImplementation((options) => {
       return {
         name: 'jwt',
-        authenticate: jest.fn(),
+        authenticate: vi.fn(),
       };
     }),
     ExtractJwt: {
-      fromAuthHeaderAsBearerToken: jest.fn().mockReturnValue(() => 'token'),
+      fromAuthHeaderAsBearerToken: vi.fn().mockReturnValue(() => 'token'),
     },
   };
 });
 
 // Mock jwks-rsa module
-jest.mock('jwks-rsa', () => {
+vi.mock('jwks-rsa', () => {
   return {
-    passportJwtSecret: jest.fn().mockImplementation(() => {
+    passportJwtSecret: vi.fn().mockImplementation(() => {
       // Return a secretOrKeyProvider function
       return (request: unknown, rawJwtToken: string, done: (err: Error | null, secret?: string) => void) => {
         done(null, 'mock-public-key');
@@ -31,10 +32,10 @@ jest.mock('jwks-rsa', () => {
 });
 
 // Mock the PassportStrategy so we can bypass its constructor
-jest.mock('@nestjs/passport', () => {
+vi.mock('@nestjs/passport', () => {
   return {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    PassportStrategy: jest.fn().mockImplementation((StrategyClass, strategyName) => {
+    PassportStrategy: vi.fn().mockImplementation((StrategyClass, strategyName) => {
       return class MockPassportStrategy {
         validate(payload: JwtPayload) {
           return payload;
@@ -62,7 +63,7 @@ describe('JwtClientStrategy', () => {
 
   beforeEach(() => {
     // Reset mocks before each test
-    jest.clearAllMocks();
+    vi.clearAllMocks();
 
     // Create strategies for both paths
     strategyWithJwks = new JwtClientStrategy(mockJwksOptions);

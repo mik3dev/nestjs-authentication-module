@@ -1,7 +1,7 @@
 import { DynamicModule, Module } from '@nestjs/common';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { AuthModuleOptions, AuthModuleAsyncOptions } from './interfaces';
+import type { AuthModuleOptions, AuthModuleAsyncOptions } from './interfaces';
 import { AuthenticationService } from './authentication.service';
 import { JwtStrategy, RefreshStrategy } from './strategies';
 import { JwtAuthGuard, JwtRefreshGuard } from './guards';

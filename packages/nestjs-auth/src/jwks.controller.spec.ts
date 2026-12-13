@@ -1,3 +1,4 @@
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwksController } from './jwks.controller';
 import { Logger } from '@nestjs/common';
@@ -14,10 +15,10 @@ interface JwksService {
 }
 
 // Mock node-jose to prevent actual PEM conversion
-jest.mock('node-jose', () => ({
+vi.mock('node-jose', () => ({
   JWK: {
-    asKey: jest.fn().mockImplementation(() => ({
-      toJSON: jest.fn().mockReturnValue({
+    asKey: vi.fn().mockImplementation(() => ({
+      toJSON: vi.fn().mockReturnValue({
         kid: 'test-key-1',
         kty: 'RSA',
         use: 'sig',
@@ -32,12 +33,12 @@ jest.mock('node-jose', () => ({
 describe('JwksController', () => {
   let controller: JwksController;
   let jwksService: JwksService;
-  let loggerSpy: jest.SpyInstance;
+  let loggerSpy: MockInstance;
 
   beforeEach(async () => {
     // Mock implementation of the JWKS service
     const mockJwksService: JwksService = {
-      getSigningKeys: jest.fn().mockImplementation(() => {
+      getSigningKeys: vi.fn().mockImplementation(() => {
         return Promise.resolve([{
           kid: 'test-key-1',
           getPublicKey: () => '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
@@ -47,7 +48,7 @@ describe('JwksController', () => {
     };
 
     // Spy on Logger to prevent error output during tests
-    loggerSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    loggerSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [JwksController],
@@ -64,7 +65,7 @@ describe('JwksController', () => {
   });
   
   afterEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
   });
 
   it('should be defined', () => {
@@ -92,23 +93,13 @@ describe('JwksController', () => {
 
     it('should handle errors and return empty keys array on failure', async () => {
       // Arrange
-      jest.spyOn(jwksService, 'getSigningKeys').mockImplementation(() => {
+      vi.spyOn(jwksService, 'getSigningKeys').mockImplementation(() => {
         throw new Error('Test error');
       });
 
       // Act & Assert
-      try {
-        await controller.getJwks();
-        fail('Expected error to be thrown');
-      } catch (error: unknown) {
-        // Properly type check the error
-        if (error instanceof Error) {
-          expect(error.message).toBe('Error generating JWKS');
-        } else {
-          fail('Expected error to be an instance of Error');
-        }
-        expect(loggerSpy).toHaveBeenCalled();
-      }
+      await expect(controller.getJwks()).rejects.toThrow(new Error('Error generating JWKS'));
+      expect(loggerSpy).toHaveBeenCalled();
     });
   });
 });

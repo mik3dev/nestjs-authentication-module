@@ -1,0 +1,11 @@
+packages:
+  - packages/*
+  - tests/*
+
+# Supply-chain hardening (see docs/specs/2026-12-13-revamp-design.md §8)
+minimumReleaseAge: 10080 # minutes (7 days)
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+strictDepBuilds: true
+allowBuilds:
+  '@swc/core': false

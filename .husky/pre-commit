@@ -1,2 +1,1 @@
-npm run check-code
-npm test
+pnpm lint && pnpm typecheck && pnpm test
