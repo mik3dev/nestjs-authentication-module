@@ -67,9 +67,6 @@
     "passport-jwt": "^4.0.1",
     "rxjs": "^7.8.0"
   },
-  "dependencies": {
-    "node-jose": "^2.2.0"
-  },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@nestjs/common": "^12.0.0",
@@ -78,7 +75,6 @@
     "@nestjs/passport": "^12.0.0",
     "@nestjs/testing": "^12.0.0",
     "@swc/core": "^1.16.30",
-    "@types/node-jose": "^1.1.13",
     "@types/passport-jwt": "^4.0.1",
     "@vitest/coverage-v8": "^5.1.2",
     "jwks-rsa": "^3.2.2",

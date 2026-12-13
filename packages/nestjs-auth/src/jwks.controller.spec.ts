@@ -1,112 +1,52 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
-import { Test, TestingModule } from '@nestjs/testing';
+import { createPublicKey } from 'node:crypto';
+import { describe, it, expect, vi } from 'vitest';
 import { JwksController } from './jwks.controller';
-import { Logger } from '@nestjs/common';
+import type { JwksService } from './jwks.service';
+import { testPair } from './__fixtures__/keys';
 
-// Define types for the JWKS service and key formats to avoid any type
-interface SigningKey {
-  kid: string;
-  getPublicKey: () => string;
-  publicKey: string;
-}
-
-interface JwksService {
-  getSigningKeys: () => Promise<SigningKey[]>;
-}
-
-// Mock node-jose to prevent actual PEM conversion
-vi.mock('node-jose', () => {
-  const jose = {
-    JWK: {
-      asKey: vi.fn().mockImplementation(() => ({
-        toJSON: vi.fn().mockReturnValue({
-          kid: 'test-key-1',
-          kty: 'RSA',
-          use: 'sig',
-          alg: 'RS256',
-          n: 'test-modulus',
-          e: 'AQAB',
-        }),
-      })),
-    },
-  };
-  return { default: jose, ...jose };
+const service = (publicKey: string): JwksService & { getSigningKeys: ReturnType<typeof vi.fn> } => ({
+  getSigningKeys: vi.fn(() => Promise.resolve([{ kid: 'k1', publicKey }])),
 });
 
 describe('JwksController', () => {
-  let controller: JwksController;
-  let jwksService: JwksService;
-  let loggerSpy: MockInstance;
+  it('publishes the configured RSA key as a JWK', async () => {
+    const { keys } = await new JwksController(service(testPair.publicKey)).getJwks();
+    const expected = createPublicKey(testPair.publicKey).export({ format: 'jwk' });
 
-  beforeEach(async () => {
-    // Mock implementation of the JWKS service
-    const mockJwksService: JwksService = {
-      getSigningKeys: vi.fn().mockImplementation(() => {
-        return Promise.resolve([
-          {
-            kid: 'test-key-1',
-            getPublicKey: () =>
-              '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
-            publicKey:
-              '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
-          },
-        ]);
-      }),
-    };
-
-    // Spy on Logger to prevent error output during tests
-    loggerSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [JwksController],
-      providers: [
-        {
-          provide: 'JWKS_SERVICE',
-          useValue: mockJwksService,
-        },
-      ],
-    }).compile();
-
-    controller = module.get<JwksController>(JwksController);
-    jwksService = module.get<JwksService>('JWKS_SERVICE');
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toEqual({ kty: 'RSA', n: expected.n, e: expected.e, kid: 'k1', use: 'sig', alg: 'RS256' });
   });
 
-  afterEach(() => {
-    vi.clearAllMocks();
+  it('never publishes private components, even if given a private key', async () => {
+    const { keys } = await new JwksController(service(testPair.privateKey)).getJwks();
+    expect(Object.keys(keys[0]).sort()).toEqual(['alg', 'e', 'kid', 'kty', 'n', 'use']);
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('computes the JWKS once', async () => {
+    const jwks = service(testPair.publicKey);
+    const controller = new JwksController(jwks);
+    await controller.getJwks();
+    await controller.getJwks();
+    expect(jwks.getSigningKeys).toHaveBeenCalledTimes(1);
   });
 
-  describe('getJwks', () => {
-    it('should return a valid JWKS structure', async () => {
-      // Act
-      const result = await controller.getJwks();
+  it('fails instead of serving a fake key when conversion fails', async () => {
+    await expect(new JwksController(service('not-a-pem')).getJwks()).rejects.toThrow(/JWKS/);
+  });
 
-      // Assert
-      expect(result).toBeDefined();
-      expect(result.keys).toBeDefined();
-      expect(Array.isArray(result.keys)).toBe(true);
+  it('retries after a failure', async () => {
+    const jwks = service(testPair.publicKey);
+    jwks.getSigningKeys.mockRejectedValueOnce(new Error('boom'));
+    const controller = new JwksController(jwks);
+    await expect(controller.getJwks()).rejects.toThrow();
+    await expect(controller.getJwks()).resolves.toHaveProperty('keys');
+  });
 
-      if (result.keys.length > 0) {
-        const key = result.keys[0];
-        expect(key.kid).toBeDefined();
-        expect(key.kty).toBeDefined();
-        expect(key.use).toBe('sig');
-        expect(key.alg).toBe('RS256');
-      }
-    });
-
-    it('should handle errors and return empty keys array on failure', async () => {
-      // Arrange
-      vi.spyOn(jwksService, 'getSigningKeys').mockImplementation(() => {
-        throw new Error('Test error');
-      });
-
-      // Act & Assert
-      await expect(controller.getJwks()).rejects.toThrow(new Error('Error generating JWKS'));
-      expect(loggerSpy).toHaveBeenCalled();
-    });
+  it('is cacheable by clients', () => {
+    const headers = Reflect.getMetadata('__headers__', JwksController.prototype.getJwks) as Array<{
+      name: string;
+      value: string;
+    }>;
+    expect(headers).toContainEqual({ name: 'Cache-Control', value: 'public, max-age=300' });
   });
 });

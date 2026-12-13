@@ -78,6 +78,5 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Non-blocking until phase 2 replaces node-jose (vulnerable transitive uuid).
+      # Blocking on high/critical. Known moderate: jose@4 via jwks-rsa (JWE path, unused here).
       - run: pnpm audit --prod --audit-level high
-        continue-on-error: true
