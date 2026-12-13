@@ -73,3 +73,82 @@ describe('reflection', () => {
     expect(isPublic(reflector, ctx(A, 'm'))).toBe(false);
   });
 });
+
+describe('@Public() cannot be combined with authorization decorators', () => {
+  const message = '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
+
+  it('@Public on a method that already has @Roles/@Scopes/@RequireAmr throws', () => {
+    for (const auth of [Roles('a'), Scopes('a'), RequireAmr('a')]) {
+      expect(() => {
+        class C {
+          @Public()
+          @auth
+          m(): void {}
+        }
+        return C;
+      }).toThrow(message);
+    }
+  });
+
+  it('@Roles/@Scopes/@RequireAmr on a method that already has @Public throws', () => {
+    for (const auth of [Roles('a'), Scopes('a'), RequireAmr('a')]) {
+      expect(() => {
+        class C {
+          @auth
+          @Public()
+          m(): void {}
+        }
+        return C;
+      }).toThrow(message);
+    }
+  });
+
+  it('@Public on a class with an authorized method throws', () => {
+    expect(() => {
+      @Public()
+      class C {
+        @Roles('a')
+        m(): void {}
+      }
+      return C;
+    }).toThrow(message);
+  });
+
+  it('@Roles on a class with a @Public method throws', () => {
+    expect(() => {
+      @Roles('a')
+      class C {
+        @Public()
+        m(): void {}
+      }
+      return C;
+    }).toThrow(message);
+  });
+
+  it('@Public and @Roles on the same class throw in either order', () => {
+    expect(() => {
+      @Public()
+      @Roles('a')
+      class C {}
+      return C;
+    }).toThrow(message);
+    expect(() => {
+      @Roles('a')
+      @Public()
+      class C {}
+      return C;
+    }).toThrow(message);
+  });
+
+  it('different methods of one class may be public and authorized independently', () => {
+    expect(() => {
+      class C {
+        @Public()
+        open(): void {}
+        @Roles('a')
+        closed(): void {}
+      }
+      return C;
+    }).not.toThrow();
+  });
+});

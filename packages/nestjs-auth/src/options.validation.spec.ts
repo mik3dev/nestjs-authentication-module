@@ -323,6 +323,8 @@ describe('guard options (both modules)', () => {
     ['extractors', [], 'extractors must be a non-empty array of functions'],
     ['extractors', 'bearer', 'extractors must be a non-empty array of functions'],
     ['extractors', [() => undefined, 'x'], 'extractors must be a non-empty array of functions'],
+    // eslint-disable-next-line no-sparse-arrays
+    ['extractors', [, () => undefined], 'extractors must be a non-empty array of functions'],
     ['validateUser', 'yes', 'validateUser must be a function'],
   ];
 

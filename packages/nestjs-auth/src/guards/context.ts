@@ -20,6 +20,19 @@ function ownValue(source: unknown, key: string): unknown {
   return isObject(source) && Object.hasOwn(source, key) ? source[key] : undefined;
 }
 
+/** True for a GraphQL subscription (resolver `info.operation.operation`, own properties only). */
+function isSubscription(context: ExecutionContext): boolean {
+  const operation = ownValue(context.getArgByIndex(3), 'operation');
+  return ownValue(operation, 'operation') === 'subscription';
+}
+
+/** Drops a user left on a socket by an earlier message, so a failed or public one never sees it. */
+export function clearStaleSocketUser(context: ExecutionContext): void {
+  if (context.getType<string>() !== 'ws') return;
+  const data = ownValue(context.switchToWs().getClient<unknown>(), 'data');
+  if (isObject(data)) delete data.user;
+}
+
 function graphqlRequest(context: ExecutionContext): Bag | undefined {
   const gqlContext: unknown = context.getArgByIndex(2);
   const req = ownValue(gqlContext, 'req');
@@ -41,6 +54,8 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
       };
     }
     case 'graphql': {
+      // Subscriptions bypass per-request auth (the connection is long-lived): always denied.
+      if (isSubscription(context)) return undefined;
       const request = graphqlRequest(context);
       if (!request) return undefined;
       return {
@@ -55,6 +70,7 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
     case 'ws': {
       const client: unknown = context.switchToWs().getClient();
       if (!isObject(client)) return undefined;
+      clearStaleSocketUser(context);
       return {
         kind: 'ws',
         request: ownValue(client, 'handshake'),

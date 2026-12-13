@@ -71,6 +71,24 @@ describe('resolveTarget', () => {
     expect(data).toEqual({ keep: 1, user: { sub: 'w' } });
   });
 
+  it('graphql subscriptions (info.operation.operation) are undefined', () => {
+    const req = {};
+    const info = { operation: { operation: 'subscription' } };
+    expect(resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, info] }))).toBeUndefined();
+    const query = { operation: { operation: 'query' } };
+    expect(resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, query] }))).toBeDefined();
+    const inherited = Object.create({ operation: { operation: 'subscription' } });
+    expect(resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, inherited] }))).toBeDefined();
+  });
+
+  it('ws clears a stale client.data.user on resolve', () => {
+    const data: Record<string, unknown> = { keep: 1, user: { sub: 'old' } };
+    const client = { handshake: {}, data };
+    resolveTarget(ctx({ type: 'ws', client }));
+    expect(data).toEqual({ keep: 1 });
+    expect(Object.hasOwn(data, 'user')).toBe(false);
+  });
+
   it('rpc and unknown types are undefined', () => {
     expect(resolveTarget(ctx({ type: 'rpc' }))).toBeUndefined();
     expect(resolveTarget(ctx({ type: 'other' }))).toBeUndefined();

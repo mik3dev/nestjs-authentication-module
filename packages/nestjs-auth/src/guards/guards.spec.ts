@@ -457,10 +457,9 @@ describe('guard pipeline', () => {
 
   @Public()
   class PublicRoutes {
-    @Roles('admin')
-    admin(): void {}
+    open(): void {}
   }
-  const publicRoute = { handler: PublicRoutes.prototype.admin, cls: PublicRoutes };
+  const publicRoute = { handler: PublicRoutes.prototype.open, cls: PublicRoutes };
 
   const issuerGuard = (extra: Partial<typeof serverOptions> & Record<string, unknown> = {}) =>
     guardFrom(AuthenticationModule.register({ ...serverOptions, ...extra }), JwtAuthGuard);
@@ -493,7 +492,7 @@ describe('guard pipeline', () => {
     expect(rejected(await run(guard, { headers: {} }, adminRoute))).toBe(true);
   });
 
-  it('@Public class + @Roles method: public under the global guard, 401 under the per-route guard', async () => {
+  it('@Public class: public under the global guard, 401 under the per-route guard', async () => {
     const global = await globalGuard();
     const req: Request = { headers: {} };
     expect(await global.canActivate(context(req, publicRoute))).toBe(true);
@@ -576,6 +575,22 @@ describe('guard pipeline', () => {
       expect(((await run(guard, bearer(await tokenFor()))) as Request).user).toEqual({ id: 2 });
     });
 
+    it('an array result rejects with the exact error', async () => {
+      const guard = await withValidate(() => []);
+      const outcome = await run(guard, bearer(await tokenFor()));
+      expect((outcome as Error).message).toBe(
+        'validateUser must return an object, true, or a falsy value',
+      );
+    });
+
+    it('receives (payload, context)', async () => {
+      const spy = vi.fn(() => true);
+      const guard = await withValidate(spy);
+      const ctx = context(bearer(await tokenFor()));
+      await guard.canActivate(ctx);
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ sub: 'u1' }), ctx);
+    });
+
     it('any other value rejects with the exact error', async () => {
       const guard = await withValidate(() => 42);
       const outcome = await run(guard, bearer(await tokenFor()));
@@ -610,6 +625,27 @@ describe('guard pipeline', () => {
         UnauthorizedException,
       );
       expect(client.data).toBeUndefined();
+    });
+
+    it('a stale client.data.user from a previous message is cleared when the next one fails', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await guard.canActivate(wsContext(client));
+      expect((client.data as { user?: unknown }).user).toBeDefined();
+      client.handshake = { auth: {}, headers: {} };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect((client.data as { user?: unknown }).user).toBeUndefined();
+    });
+
+    it('a @Public message does not see a stale client.data.user', async () => {
+      const global = await globalGuard();
+      const client: Record<string, unknown> = { handshake: {}, data: { user: { sub: 'old' } } };
+      expect(await global.canActivate(wsContext(client, publicRoute))).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBeUndefined();
     });
 
     it('a cookie-borne handshake token without an allowed Origin is 403', async () => {

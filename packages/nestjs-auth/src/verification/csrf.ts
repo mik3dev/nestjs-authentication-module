@@ -11,10 +11,15 @@ function ownHeader(request: unknown, name: string): unknown {
   return (headers as Record<string, unknown>)[name];
 }
 
-function ownMethod(request: unknown): string | undefined {
-  // Not a token source: Fastify exposes `method` as a prototype getter, so read it normally.
+/**
+ * The HTTP method the client sent: `originalMethod` (Express keeps it when a method-override
+ * middleware rewrites `method`) else `method`. Not a token source: Fastify exposes `method` as a
+ * prototype getter, so read it normally.
+ */
+function requestMethod(request: unknown): string | undefined {
   if (typeof request !== 'object' || request === null) return undefined;
-  const method = (request as Record<string, unknown>).method;
+  const bag = request as Record<string, unknown>;
+  const method = typeof bag.originalMethod === 'string' ? bag.originalMethod : bag.method;
   return typeof method === 'string' ? method.toUpperCase() : undefined;
 }
 
@@ -28,7 +33,7 @@ export function passesCsrf(
   opts: { alwaysCheck: boolean },
 ): boolean {
   if (!cfg.csrf) return true;
-  const method = ownMethod(request);
+  const method = requestMethod(request);
   if (!opts.alwaysCheck && method !== undefined && SAFE_METHODS.has(method)) return true;
   if (ownHeader(request, 'sec-fetch-site') === 'same-origin') return true;
   const origin = ownHeader(request, 'origin');

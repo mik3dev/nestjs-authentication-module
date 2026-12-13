@@ -121,7 +121,7 @@ function requireGuardOptions(o: Fields, fail: Fail): void {
     o.extractors !== undefined &&
     (!Array.isArray(o.extractors) ||
       o.extractors.length === 0 ||
-      !o.extractors.every(e => typeof e === 'function'))
+      !Array.from(o.extractors as unknown[]).every(e => typeof e === 'function'))
   ) {
     fail('extractors must be a non-empty array of functions');
   }

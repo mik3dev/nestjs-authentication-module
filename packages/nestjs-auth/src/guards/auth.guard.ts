@@ -11,7 +11,7 @@ import { passesCsrf } from '../verification/csrf';
 import type { TokenExtractor } from '../verification/extractors';
 import { extractorSet, type ExtractorSet, type TokenVerifier } from '../verification/token-verifier';
 import { isAuthorized, isPublic, readRequirements } from './authorize';
-import { resolveTarget } from './context';
+import { clearStaleSocketUser, resolveTarget } from './context';
 
 /** The only slice of the module options the guards need (never keys or stores). */
 export interface GuardSettings {
@@ -46,7 +46,7 @@ async function resolveUser(
   const result = await validateUser(payload, context);
   if (result === true) return payload;
   if (result === null || result === undefined || result === false) throw unauthorized();
-  if (typeof result === 'object') return result;
+  if (typeof result === 'object' && !Array.isArray(result)) return result;
   throw new Error('validateUser must return an object, true, or a falsy value');
 }
 
@@ -56,6 +56,7 @@ export async function runAuthPipeline(
   reflector: Reflector,
   context: ExecutionContext,
 ): Promise<true> {
+  clearStaleSocketUser(context);
   if (!cfg.enabled) return true;
   if (cfg.honorPublic && isPublic(reflector, context)) return true;
   const target = resolveTarget(context);
