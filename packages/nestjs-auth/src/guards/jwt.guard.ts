@@ -1,9 +1,8 @@
 import { Inject, Injectable, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { AuthModuleOptions } from '../interfaces';
-import { extractorSet, type TokenVerifier } from '../verification/token-verifier';
-import { ACCESS_TOKEN_VERIFIER, AUTH_MODULE_OPTIONS } from '../tokens';
-import { runAuthPipeline, type GuardConfig } from './auth.guard';
+import type { TokenVerifier } from '../verification/token-verifier';
+import { ACCESS_TOKEN_VERIFIER, ISSUER_GUARD_CONFIG } from '../tokens';
+import { runAuthPipeline, type GuardConfig, type GuardSettings } from './auth.guard';
 
 /**
  * Protects issuer routes and socket.io gateways with an access token. Per-route use: ignores
@@ -15,13 +14,12 @@ export class JwtAuthGuard implements CanActivate {
 
   constructor(
     @Inject(ACCESS_TOKEN_VERIFIER) verifier: TokenVerifier,
-    @Inject(AUTH_MODULE_OPTIONS) options: AuthModuleOptions,
+    @Inject(ISSUER_GUARD_CONFIG) settings: GuardSettings,
     private readonly reflector: Reflector,
   ) {
     this.config = {
       verifier,
-      extractors: extractorSet(options.extractors),
-      validateUser: options.validateUser,
+      ...settings,
       honorPublic: false,
       enabled: true,
     };

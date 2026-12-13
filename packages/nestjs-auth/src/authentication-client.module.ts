@@ -18,7 +18,8 @@ import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP, type ClaimRule } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
 import { assertSingleRegistration } from './single-registration';
-import { AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER } from './tokens';
+import { AUTH_CLIENT_OPTIONS, CLIENT_GUARD_CONFIG, CLIENT_TOKEN_VERIFIER } from './tokens';
+import { guardSettings } from './guards/auth.guard';
 
 /** Imports the configured public keys; bad keys and duplicate kids fail boot. */
 async function importPublicKeys(inputs: KeyInput[], logger: Logger): Promise<ManagedKey[]> {
@@ -121,10 +122,15 @@ export class AuthenticationClientModule {
           useFactory: createClientVerifier,
           inject: [AUTH_CLIENT_OPTIONS],
         },
+        {
+          provide: CLIENT_GUARD_CONFIG,
+          useFactory: guardSettings,
+          inject: [AUTH_CLIENT_OPTIONS],
+        },
         JwtClientAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS],
+      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER, CLIENT_GUARD_CONFIG],
     };
   }
 }

@@ -26,7 +26,7 @@ import {
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
 import { GlobalAuthGuard } from './auth.guard';
 import { Public, Roles } from '../decorators';
-import { ACCESS_TOKEN_VERIFIER } from '../tokens';
+import { ACCESS_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS, AUTH_MODULE_OPTIONS } from '../tokens';
 import type { TokenVerifier } from '../verification/token-verifier';
 import { extractorSet } from '../verification/token-verifier';
 import { fromBearerHeader, fromCookie } from '../verification/extractors';
@@ -634,5 +634,47 @@ describe('guard pipeline', () => {
     const guard = await issuerGuard();
     const req = { headers: {}, auth: { token: await tokenFor() } };
     expect(rejected(await run(guard, req))).toBe(true);
+  });
+});
+
+describe('options stay private to the modules', () => {
+  @Module({})
+  class FeatureModule {}
+
+  const leaking = (token: string): Promise<unknown> => {
+    @Module({
+      providers: [{ provide: 'LEAK', useFactory: (o: unknown) => o, inject: [token] }],
+    })
+    class LeakModule {}
+    return Test.createTestingModule({
+      imports: [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          keys: [{ publicKey: ed25519Pair().publicKey }],
+        }),
+        LeakModule,
+      ],
+    }).compile();
+  };
+
+  it('a feature module cannot inject the options tokens', async () => {
+    await expect(leaking(AUTH_MODULE_OPTIONS)).rejects.toThrow();
+    await expect(leaking(AUTH_CLIENT_OPTIONS)).rejects.toThrow();
+  });
+
+  it('the per-route guards still resolve in a feature module', async () => {
+    const ref = await Test.createTestingModule({
+      imports: [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          keys: [{ publicKey: ed25519Pair().publicKey }],
+        }),
+        FeatureModule,
+      ],
+    }).compile();
+    expect(ref.get(JwtAuthGuard)).toBeInstanceOf(JwtAuthGuard);
+    expect(ref.get(JwtClientAuthGuard)).toBeInstanceOf(JwtClientAuthGuard);
   });
 });

@@ -8,9 +8,23 @@ import type { Reflector } from '@nestjs/core';
 import type { AuthModuleOptions, JwtPayload } from '../interfaces';
 import { isCookieExtractor } from '../verification/extractors';
 import { passesCsrf } from '../verification/csrf';
-import type { ExtractorSet, TokenVerifier } from '../verification/token-verifier';
+import type { TokenExtractor } from '../verification/extractors';
+import { extractorSet, type ExtractorSet, type TokenVerifier } from '../verification/token-verifier';
 import { isAuthorized, isPublic, readRequirements } from './authorize';
 import { resolveTarget } from './context';
+
+/** The only slice of the module options the guards need (never keys or stores). */
+export interface GuardSettings {
+  extractors: ExtractorSet;
+  validateUser?: AuthModuleOptions['validateUser'];
+}
+
+export function guardSettings(o: {
+  extractors?: TokenExtractor[];
+  validateUser?: AuthModuleOptions['validateUser'];
+}): GuardSettings {
+  return { extractors: extractorSet(o.extractors), validateUser: o.validateUser };
+}
 
 export interface GuardConfig {
   verifier: TokenVerifier;

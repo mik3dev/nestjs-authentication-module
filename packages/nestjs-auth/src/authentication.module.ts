@@ -16,12 +16,14 @@ import { JwtAuthGuard } from './guards';
 import { JwksController } from './jwks.controller';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
+import { guardSettings } from './guards/auth.guard';
 import { TokenVerifier } from './verification/token-verifier';
 import { MemoryRefreshTokenStore, type RefreshTokenStore } from './sessions/refresh-token-store';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { assertSingleRegistration } from './single-registration';
 import {
   ACCESS_TOKEN_VERIFIER,
+  ISSUER_GUARD_CONFIG,
   AUTH_CLOCK,
   AUTH_KEY_STORE,
   AUTH_MODULE_OPTIONS,
@@ -151,11 +153,21 @@ export class AuthenticationModule {
             ),
           inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS, AUTH_REVOCATION_STORE, AUTH_CLOCK],
         },
+        {
+          provide: ISSUER_GUARD_CONFIG,
+          useFactory: guardSettings,
+          inject: [AUTH_MODULE_OPTIONS],
+        },
         AuthenticationService,
         JwtAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER, AUTH_MODULE_OPTIONS],
+      exports: [
+        AuthenticationService,
+        JwtAuthGuard,
+        ACCESS_TOKEN_VERIFIER,
+        ISSUER_GUARD_CONFIG,
+      ],
     };
   }
 }

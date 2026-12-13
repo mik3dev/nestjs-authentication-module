@@ -14,3 +14,7 @@ export const AUTH_CLOCK = 'AUTH_CLOCK';
 export const AUTH_REVOCATION_STORE = 'AUTH_REVOCATION_STORE';
 /** DI token for the resource server's access-token verifier (`JwtClientAuthGuard`). */
 export const CLIENT_TOKEN_VERIFIER = 'CLIENT_TOKEN_VERIFIER';
+/** DI token for the issuer guards' narrow config (extractors + validateUser only). */
+export const ISSUER_GUARD_CONFIG = Symbol('ISSUER_GUARD_CONFIG');
+/** DI token for the resource-server guards' narrow config (extractors + validateUser only). */
+export const CLIENT_GUARD_CONFIG = Symbol('CLIENT_GUARD_CONFIG');
