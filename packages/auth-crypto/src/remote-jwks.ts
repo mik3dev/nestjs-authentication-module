@@ -1,0 +1,215 @@
+import type { KeyObject } from 'node:crypto';
+import { isSigningAlgorithm, SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
+import { TokenError } from './errors';
+import { importKey } from './keys';
+import type { JwsHeaderLike, KeyResolver } from './jwt';
+
+export interface RemoteJwksOptions {
+  /** Algorithms a fetched key and a token header may use. Default: the whole allow-list. */
+  algorithms?: readonly SigningAlgorithm[];
+  /** Minimum time between two JWKS fetches. Default 30 s. */
+  cooldownMs?: number;
+  /** Key set age after which it is refreshed on the next request. Default 10 min. */
+  maxAgeMs?: number;
+  /** Abort a fetch slower than this. Default 5 s. */
+  timeoutMs?: number;
+  /** Reject a response body larger than this. Default 64 KiB. */
+  maxBytes?: number;
+  /**
+   * Called when a refresh fails but cached keys keep being served (at most once per cooldown).
+   * The error never carries response content or the URL.
+   */
+  onRefreshError?: (error: unknown) => void;
+  /** Clock, injectable for tests. */
+  now?: () => number;
+  /** fetch, injectable for tests. */
+  fetch?: typeof globalThis.fetch;
+}
+
+interface CachedKey {
+  readonly alg: SigningAlgorithm;
+  readonly publicKey: KeyObject;
+}
+
+const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'] as const;
+
+/** A fetch failure whose message and cause are fixed strings: no body, no URL. */
+function fetchFailure(message: string, cause?: unknown): Error {
+  const name = (cause as { name?: unknown } | undefined)?.name;
+  return new Error(message, { cause: { name: typeof name === 'string' ? name : 'Error' } });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Resolves verification keys for a JWT from a remote JWKS.
+ *
+ * Unlike jwks-rsa's per-kid cache + rate limiter (where unknown kids burn the fetch budget and
+ * lock out valid tokens), the whole key set is cached and the network is hit at most once per
+ * cooldown, whatever kids attackers send. Header checks run before any fetch. The endpoint is
+ * treated as hostile: fetches time out, the body is size-capped, redirects are refused, and
+ * keys that are unusable (no kid, wrong alg, private members, duplicates) are skipped.
+ */
+export class RemoteJwks {
+  readonly resolver: KeyResolver;
+
+  private keys = new Map<string, CachedKey>();
+  private fetchedAt?: number;
+  private lastAttemptAt?: number;
+  private inFlight?: Promise<void>;
+
+  private readonly algorithms: readonly SigningAlgorithm[];
+  private readonly cooldownMs: number;
+  private readonly maxAgeMs: number;
+  private readonly timeoutMs: number;
+  private readonly maxBytes: number;
+  private readonly onRefreshError: (error: unknown) => void;
+  private readonly now: () => number;
+  private readonly doFetch: typeof globalThis.fetch;
+
+  constructor(
+    private readonly url: string,
+    options: RemoteJwksOptions = {},
+  ) {
+    this.algorithms = options.algorithms ?? SIGNING_ALGORITHMS;
+    this.cooldownMs = options.cooldownMs ?? 30_000;
+    this.maxAgeMs = options.maxAgeMs ?? 10 * 60_000;
+    this.timeoutMs = options.timeoutMs ?? 5_000;
+    this.maxBytes = options.maxBytes ?? 65_536;
+    this.onRefreshError = options.onRefreshError ?? (() => {});
+    this.now = options.now ?? Date.now;
+    this.doFetch = options.fetch ?? globalThis.fetch;
+    this.resolver = header => this.resolve(header);
+  }
+
+  private async resolve(header: JwsHeaderLike): Promise<KeyObject> {
+    const { alg, kid } = header;
+    if (!isSigningAlgorithm(alg) || !this.algorithms.includes(alg)) {
+      throw new TokenError({ cause: { name: 'AlgorithmNotAllowed' } });
+    }
+    // A remote JWKS can hold several keys, so a token without kid is never guessable.
+    if (typeof kid !== 'string' || kid === '') {
+      throw new TokenError({ cause: { name: 'MissingKid' } });
+    }
+    if (this.fetchedAt !== undefined && this.keys.has(kid)) {
+      // Stale-while-revalidate: a known kid never waits on the network.
+      if (this.now() - this.fetchedAt >= this.maxAgeMs) void this.refresh().catch(() => {});
+    } else {
+      await this.refresh();
+    }
+    const key = this.keys.get(kid);
+    if (key === undefined) throw new TokenError({ cause: { name: 'UnknownKid' } });
+    // A key is only ever used with the alg it was published for.
+    if (key.alg !== alg) throw new TokenError({ cause: { name: 'AlgorithmMismatch' } });
+    return key.publicKey;
+  }
+
+  private refresh(): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+    const now = this.now();
+    if (this.lastAttemptAt !== undefined && now - this.lastAttemptAt < this.cooldownMs) {
+      return Promise.resolve();
+    }
+    this.lastAttemptAt = now;
+    this.inFlight = this.fetchKeys()
+      .then(keys => {
+        this.keys = keys;
+        this.fetchedAt = this.now();
+      })
+      .catch((error: unknown) => {
+        // Keep serving a stale key set if we have one; fail only when there is none.
+        if (this.keys.size === 0) throw new Error('JWKS unavailable', { cause: error });
+        this.onRefreshError(error);
+      })
+      .finally(() => {
+        this.inFlight = undefined;
+      });
+    return this.inFlight;
+  }
+
+  private async fetchKeys(): Promise<Map<string, CachedKey>> {
+    const body = await this.fetchBody();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      throw fetchFailure('JWKS response is not JSON');
+    }
+    if (!isRecord(parsed) || !Array.isArray(parsed.keys)) {
+      throw fetchFailure('JWKS response has no keys array');
+    }
+
+    const usable = new Map<string, CachedKey>();
+    const duplicates = new Set<string>();
+    for (const jwk of parsed.keys as unknown[]) {
+      const entry = await this.importJwk(jwk);
+      if (entry === undefined) continue;
+      if (usable.has(entry.kid) || duplicates.has(entry.kid)) {
+        // Which of two keys under one kid is right is unknowable: refuse the kid.
+        duplicates.add(entry.kid);
+        usable.delete(entry.kid);
+      } else {
+        usable.set(entry.kid, entry.key);
+      }
+    }
+    if (usable.size === 0) throw fetchFailure('JWKS has no usable keys');
+    return usable;
+  }
+
+  /** Returns undefined for any key that must be skipped; never throws on a bad key. */
+  private async importJwk(jwk: unknown): Promise<{ kid: string; key: CachedKey } | undefined> {
+    if (!isRecord(jwk)) return undefined;
+    const { kid, alg } = jwk;
+    if (typeof kid !== 'string' || kid === '') return undefined;
+    if (!isSigningAlgorithm(alg) || !this.algorithms.includes(alg)) return undefined;
+    if (PRIVATE_MEMBERS.some(member => member in jwk)) return undefined;
+    try {
+      const managed = await importKey({ publicKey: JSON.stringify(jwk), alg });
+      return { kid, key: { alg: managed.alg, publicKey: managed.publicKey } };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async fetchBody(): Promise<string> {
+    let response: Response;
+    try {
+      response = await this.doFetch(this.url, {
+        signal: AbortSignal.timeout(this.timeoutMs),
+        redirect: 'error',
+        headers: { accept: 'application/json' },
+      });
+    } catch (error) {
+      throw fetchFailure('JWKS request failed', error);
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw fetchFailure(`JWKS request returned HTTP ${response.status}`);
+    }
+    if (response.body === null) throw fetchFailure('JWKS response has no body');
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > this.maxBytes) {
+          void reader.cancel().catch(() => {});
+          throw fetchFailure('JWKS response exceeds the size limit');
+        }
+        chunks.push(value);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'JWKS response exceeds the size limit') {
+        throw error;
+      }
+      throw fetchFailure('JWKS response could not be read', error);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+}

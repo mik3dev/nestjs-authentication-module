@@ -26,3 +26,4 @@ export {
   type VerifyOptions,
 } from './jwt';
 export { toPublicJwks } from './jwks';
+export { RemoteJwks, type RemoteJwksOptions } from './remote-jwks';
