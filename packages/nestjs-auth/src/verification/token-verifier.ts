@@ -17,8 +17,10 @@ export interface ExtractorSet {
 }
 
 export function extractorSet(configured?: TokenExtractor[]): ExtractorSet {
-  return configured
-    ? { http: configured, ws: configured }
+  // Copied and frozen: later mutation of the caller's array cannot change guard behaviour.
+  const copy = configured === undefined ? undefined : Object.freeze([...configured]);
+  return copy
+    ? { http: copy, ws: copy }
     : { http: [fromBearerHeader], ws: [fromSocketIoHandshake] };
 }
 

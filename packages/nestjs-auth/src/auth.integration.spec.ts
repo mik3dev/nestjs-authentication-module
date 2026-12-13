@@ -18,12 +18,13 @@ import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
-import { CurrentUser } from './decorators';
+import { CurrentUser, Public } from './decorators';
 import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
 
+@Public()
 @Controller()
 class IssuerController {
   constructor(private readonly auth: AuthenticationService) {}
@@ -69,6 +70,7 @@ const accessToken = async (
   claims?: Record<string, unknown>,
 ) => (await auth.issueSession(sub, { amr: ['pwd'], claims })).accessToken;
 
+@Public()
 @Controller()
 class ResourceController {
   @Get('orders')
@@ -562,7 +564,7 @@ describe('guarded controller in a feature module that does not import the auth m
 describe('one registration per application', () => {
   const issuerReg = (issuer: string) => AuthenticationModule.register({ ...serverOptions, issuer });
   const clientReg = (issuer: string) =>
-    AuthenticationClientModule.register({ ...clientOptions, issuer });
+    AuthenticationClientModule.register({ ...clientOptions, issuer, globalGuard: false });
   const featureWith = (imported: object) => {
     @Module({ imports: [imported as never] })
     class Feature {}

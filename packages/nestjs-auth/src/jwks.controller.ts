@@ -8,8 +8,10 @@ import {
 } from '@nestjs/common';
 import { KeyError, toPublicJwks, type KeyStore, type PublicJwk } from '@mik3dev/auth-crypto';
 import { AUTH_KEY_STORE } from './tokens';
+import { Public } from './decorators/public.decorator';
 
 /** Serves the issuer's public keys (next + active + retiring) at `/.well-known/jwks.json`. */
+@Public()
 @Controller('.well-known')
 export class JwksController {
   private readonly logger = new Logger(JwksController.name);

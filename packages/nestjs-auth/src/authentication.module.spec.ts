@@ -1,13 +1,17 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { Injectable, Logger, Module } from '@nestjs/common';
+import { Controller, Get, Injectable, Logger, Module, type INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { AuthenticationClientModule } from './authentication-client.module';
+import { Public } from './decorators';
+import { fromCookie } from './verification/extractors';
 import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard } from './guards';
 import { MemoryRefreshTokenStore } from './sessions/refresh-token-store';
 import { JwksController } from './jwks.controller';
-import { rsaPair, serverOptions, testPair } from './__fixtures__/keys';
+import { clientOptions, rsaPair, serverOptions, testPair } from './__fixtures__/keys';
 import { bearer } from './__fixtures__/tokens';
 
 const payloadOf = (token: string) =>
@@ -323,5 +327,113 @@ describe('AuthenticationModule', () => {
         ),
       ).rejects.toThrow('secret manager down');
     });
+  });
+});
+
+describe('AuthenticationModule global guard', () => {
+  @Controller('plain')
+  class PlainController {
+    @Get()
+    plain() {
+      return { ok: true };
+    }
+  }
+  @Public()
+  @Controller('open')
+  class OpenController {
+    @Get()
+    open() {
+      return { ok: true };
+    }
+  }
+
+  const boot = async (imports: object[]) => {
+    @Module({ imports: imports as never[], controllers: [PlainController, OpenController] })
+    class AppModule {}
+    const ref = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const app = ref.createNestApplication({ logger: false });
+    await app.init();
+    return app;
+  };
+  const withApp = async (imports: object[], run: (app: INestApplication) => Promise<void>) => {
+    const app = await boot(imports);
+    try {
+      await run(app);
+    } finally {
+      await app.close();
+    }
+  };
+
+  it('on by default: plain route 401, @Public 200, JWKS 200', async () => {
+    await withApp([AuthenticationModule.register(serverOptions)], async app => {
+      await request(app.getHttpServer()).get('/plain').expect(401);
+      await request(app.getHttpServer()).get('/open').expect(200);
+      await request(app.getHttpServer()).get('/.well-known/jwks.json').expect(200);
+    });
+  });
+
+  it('globalGuard: false leaves routes open', async () => {
+    await withApp([AuthenticationModule.register({ ...serverOptions, globalGuard: false })], async app => {
+      await request(app.getHttpServer()).get('/plain').expect(200);
+    });
+  });
+
+  it('registerAsync factory returning globalGuard: false leaves routes open', async () => {
+    const imports = [
+      AuthenticationModule.registerAsync({ useFactory: () => ({ ...serverOptions, globalGuard: false }) }),
+    ];
+    await withApp(imports, async app => {
+      await request(app.getHttpServer()).get('/plain').expect(200);
+    });
+  });
+
+  it('issuer + client both default: boot fails with the exact message; client globalGuard: false boots', async () => {
+    const message =
+      'AuthenticationModule and AuthenticationClientModule both install the global guard; set globalGuard: false on one of them';
+    await expect(
+      boot([
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register(clientOptions),
+      ]),
+    ).rejects.toThrow(message);
+    await withApp(
+      [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register({ ...clientOptions, globalGuard: false }),
+      ],
+      async app => {
+        await request(app.getHttpServer()).get('/plain').expect(401);
+      },
+    );
+  });
+
+  it('warns once for a CSRF cookie extractor without allowedOrigins, not otherwise', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const cookieWarnings = () =>
+      warn.mock.calls.filter(([m]) => String(m).startsWith('Cookie extractor without allowedOrigins'));
+    await withApp(
+      [AuthenticationModule.register({ ...serverOptions, globalGuard: false, extractors: [fromCookie('at')] })],
+      async () => undefined,
+    );
+    expect(cookieWarnings()).toEqual([
+      [
+        'Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused',
+      ],
+    ]);
+    warn.mockClear();
+    await withApp(
+      [
+        AuthenticationModule.register({
+          ...serverOptions,
+          globalGuard: false,
+          extractors: [
+            fromCookie('at', { allowedOrigins: ['https://app.test'] }),
+            fromCookie('rt', { csrf: false }),
+          ],
+        }),
+      ],
+      async () => undefined,
+    );
+    expect(cookieWarnings()).toHaveLength(0);
   });
 });

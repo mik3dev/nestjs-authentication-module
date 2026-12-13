@@ -1,4 +1,5 @@
-import type { Type } from '@nestjs/common';
+import type { Logger, Type } from '@nestjs/common';
+import { isCookieExtractor, type TokenExtractor } from './verification/extractors';
 import type { ModulesContainer } from '@nestjs/core';
 
 /**
@@ -16,4 +17,44 @@ export function assertSingleRegistration(modules: ModulesContainer, metatype: Ty
       `${metatype.name} is registered more than once in this application; register it once (it is global)`,
     );
   }
+}
+
+const globalGuardOwners = new WeakMap<ModulesContainer, Type>();
+
+/**
+ * Two default-on global guards (issuer + client) would both run on every route, so one of them
+ * must opt out. Keyed by the per-application `ModulesContainer`, so separate apps never collide.
+ */
+export function assertSingleGlobalGuard(
+  modules: ModulesContainer,
+  metatype: Type,
+  enabled: boolean,
+): void {
+  if (!enabled) return;
+  const owner = globalGuardOwners.get(modules);
+  if (owner !== undefined && owner !== metatype) {
+    throw new Error(
+      'AuthenticationModule and AuthenticationClientModule both install the global guard; set globalGuard: false on one of them',
+    );
+  }
+  globalGuardOwners.set(modules, metatype);
+}
+
+const warnedCookie = new WeakSet<object>();
+
+/** Cookie extractor with CSRF on but no allowedOrigins: warn once per module instance. */
+export function warnCookieWithoutOrigins(
+  owner: object,
+  extractors: readonly TokenExtractor[] | undefined,
+  logger: Logger,
+): void {
+  if (warnedCookie.has(owner)) return;
+  const risky = (extractors ?? []).some(
+    e => isCookieExtractor(e) && e.cookie.csrf && e.cookie.allowedOrigins.length === 0,
+  );
+  if (!risky) return;
+  warnedCookie.add(owner);
+  logger.warn(
+    'Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused',
+  );
 }

@@ -85,3 +85,16 @@ describe('fromSocketIoHandshake', () => {
     expect(fromSocketIoHandshake({ auth, headers: {} })).toBeUndefined();
   });
 });
+
+describe('extractorSet', () => {
+  it('copies the configured array: later mutation does not change it', async () => {
+    const { extractorSet } = await import('./token-verifier');
+    const configured = [fromBearerHeader];
+    const set = extractorSet(configured);
+    configured.push(() => 'injected');
+    configured[0] = () => 'swapped';
+    expect(set.http).toEqual([fromBearerHeader]);
+    expect(set.ws).toEqual([fromBearerHeader]);
+    expect(Object.isFrozen(set.http)).toBe(true);
+  });
+});

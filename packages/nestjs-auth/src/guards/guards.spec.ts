@@ -311,6 +311,7 @@ describe('issuer and client modules in one app', () => {
   // Same iss/aud on both sides: only the keys tell the two token sources apart.
   const clientPair = ed25519Pair();
 
+  @Public()
   @Controller()
   class BothController {
     @Get('issuer')
@@ -332,6 +333,7 @@ describe('issuer and client modules in one app', () => {
       AuthenticationClientModule.register({
         ...clientOptions,
         keys: [{ publicKey: clientPair.publicKey }],
+        globalGuard: false,
       }),
     ],
     controllers: [BothController],
