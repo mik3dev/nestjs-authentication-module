@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1 and 1.5 are done. Phase 2 (jose, KeyStore, Ed25519 default, kid rotation, unique strategy names) is next.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5 and 2 (jose, KeyStore, Ed25519 default, kid rotation, native guards) are done.
 
 ## Commands
 
@@ -18,39 +18,42 @@ pnpm --filter @mik3dev/nestjs-auth check:package   # publint + attw + every dist
 pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps against the built dist; build first
 pnpm audit --prod --audit-level high        # blocking in CI
 
-# single test file / test name (from packages/nestjs-auth)
-npx vitest run jwks-key-resolver
-npx vitest run strategies.spec -t "rejects a token without exp"
+# single test file / test name (from the package dir)
+npx vitest run remote-jwks                    # in packages/auth-crypto
+npx vitest run guards.spec -t "rejects a token without exp"
 ```
 
-Coverage thresholds are 80% on every metric (`vitest.config.ts`). The `ERROR [JwksController] ... DECODER routines::unsupported` line in test output is expected: it comes from a test that feeds the controller an invalid PEM.
+Coverage thresholds are 80% on every metric (`vitest.config.ts` in each package). Run `check:package` for both packages (`@mik3dev/auth-crypto` and `@mik3dev/nestjs-auth`).
 
-## Architecture (packages/nestjs-auth/src)
+## Architecture (packages/)
 
-There are two dynamic modules, and both use the same internal pattern:
-- `AuthenticationModule` is the **issuer**. It signs tokens (`AuthenticationService.signAccessToken` / `signRefreshToken`) and serves `GET /.well-known/jwks.json`.
-- `AuthenticationClientModule` is the **resource server**. It only validates tokens, using a local `publicKey` or a remote `jwksUrl`.
+Two packages:
+- `auth-crypto` is framework-agnostic and the only place that touches `jose` (its only runtime dependency). It has `importKey`, `StaticKeyStore` / `MemoryKeyStore`, `signJwt` / `verifyJwt`, the key resolvers, `toPublicJwks` and `RemoteJwks`.
+- `nestjs-auth/src` has two dynamic modules, both built the same way:
+  - `AuthenticationModule` is the **issuer**. It signs tokens (`AuthenticationService.signAccessToken` / `signRefreshToken`) and serves `GET /.well-known/jwks.json`.
+  - `AuthenticationClientModule` is the **resource server**. It only validates tokens, using local `keys` or a remote `jwksUrl`.
 
 How the modules are built:
 - `register` / `registerAsync` resolve the options into **one** provider (DI tokens are in `tokens.ts`). For `registerAsync`, that means the user's factory runs once. A `build()` then wires everything else from that provider.
-- `JwtService` is created by hand by a factory provider. `JwtModule` is deliberately not used.
-- Options are validated at boot by `options.validation.ts`, which fails closed and never prints key material. Each strategy also re-validates its options in its constructor, because the strategy classes are exported.
+- There is no Passport, `@nestjs/jwt` or jwks-rsa. Native guards (`JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard`) use a `TokenVerifier` (`verification/`) that is its own provider token per guard (access, refresh, client), so both modules can live in one app.
+- Options are validated at boot by `options.validation.ts` (shape) and by auth-crypto (keys), which fail closed and never print key material.
+- auth-crypto is resolved from source in dev through tsconfig `paths` + the Vitest alias. tsdown keeps it `external`, and `check:package` verifies every dist import is a declared dep.
 
 Token rules (security-critical, keep consistent across files):
-- `strategies/claims.ts` requires `sub` + `exp` and a `token_use` rule. `JwtStrategy` requires `access`, `RefreshStrategy` (body field `refresh_token`) requires `refresh`, and `JwtClientStrategy` requires `access`. With `allowMissingTokenUse`, `JwtClientStrategy` instead accepts anything that is not `refresh`.
+- `verification/claims.ts` requires `sub` + `exp` and a `token_use` rule. `JwtAuthGuard` requires `access`, `JwtRefreshGuard` (body field `refresh_token`) requires `refresh`, and `JwtClientAuthGuard` requires `access`. With `allowMissingTokenUse`, the client guard instead accepts anything that is not `refresh`.
 - `AuthenticationService` strips the caller's `iss/aud/exp/iat/nbf/token_use` and sets them itself.
-- Algorithm is RS256 only, with RSA keys of at least 2048 bits and the static kid `auth-key-1` (`jwks.service.ts`, until the phase 2 KeyStore).
-- `strategies/jwks-key-resolver.ts` replaces jwks-rsa's cache and rate limiter, which unknown-kid floods could exhaust. It caches the whole key set, refreshes it at most once per 30 s, refreshes stale-while-revalidate after 10 min, and keeps the stale keys if a refresh fails. jwks-rsa is used only to fetch (`cache:false, rateLimit:false`).
-- `jwks.controller.ts` converts PEM to JWK with `node:crypto` and emits only `kty,n,e,kid,use,alg`. The result is memoized and sent with `Cache-Control: public, max-age=300`.
-
-Known limitation: every module registers its Passport strategy as `'jwt'`, so the issuer and client modules cannot coexist in one app (fix planned for phase 2). The integration spec works around this.
+- Algorithm allow-list: `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`. Never `none`, `HS*`, `EdDSA`. A key is only used with the alg it was imported for. RSA < 2048 is refused, 2048-3071 warns.
+- `kid` is the RFC 7638 thumbprint of the public JWK and is always in the header. Duplicate kids fail boot. Key states: `next` (published, not signing) -> `active` -> `retiring` (verify only); removal is revocation.
+- `RemoteJwks` replaces any per-kid cache: it requires a `kid`, caches the whole set, fetches at most once per 30 s (cooldown), refreshes stale-while-revalidate after 10 min, and fails closed after 1 h without a successful refresh (`maxStaleMs`). Fetches time out (5 s), are capped (64 KiB) and refuse redirects. Keys without `alg` or `kid`, or with private members, are skipped. `onRefreshError` fires on cold-start failures too.
+- `jwks.controller.ts` publishes `next` + `active` + `retiring` public JWKs (not memoized, so a rotation shows at once) with `Cache-Control: public, max-age=300`.
+- Rotation runbook: the interval must exceed the client JWKS cache time (>= 15 min), or the `next` pre-publication is defeated.
 
 ## Testing conventions
 
-- Strategy tests run **real passport-jwt** through `__fixtures__/passport.ts` (`runStrategy`, `rejected`). Don't mock `PassportStrategy`.
+- Guard tests run real `jose` signing/verification; token crafting helpers are in `__fixtures__/tokens.ts` (`signRaw`, `claims`). Don't mock jose.
 - Keys are generated at runtime (`__fixtures__/keys.ts`). Never commit or print key material.
-- `auth.integration.spec.ts` boots real Nest apps with supertest, including a resource server that validates against the issuer's live JWKS over http (`allowInsecureJwksUrl: true`).
-- `tests/compat-nest11` installs the lib as an injected copy. `tests/compat-nest12` ends up symlinked under pnpm 12. That is why `scripts/check-dist-imports.mjs` and the same-`@nestjs/core` realpath assertions exist.
+- `auth.integration.spec.ts` boots real Nest apps with supertest: a resource server validating against the issuer's live JWKS over http (`allowInsecureJwksUrl: true`), a `MemoryKeyStore` rotation with a fake clock (counting JWKS hits), ES256/RS256 interop and an unreachable `jwksUrl`.
+- `tests/compat-nest11` installs the lib as an injected copy. `tests/compat-nest12` ends up symlinked under pnpm 12. That is why `scripts/check-dist-imports.mjs` and the same-`@nestjs/core` realpath assertions exist. Both run the shared `tests/fixtures` (Ed25519 issuer + client in one app).
 
 ## Toolchain gotchas
 

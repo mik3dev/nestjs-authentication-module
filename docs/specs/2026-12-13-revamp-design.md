@@ -68,12 +68,12 @@ Never: `none`, `HS*` when asymmetric keys are configured, algorithm taken from t
 ```ts
 interface KeyStore {
   getActiveSigningKey(): Promise<ManagedKey>;
-  getVerificationKeys(): Promise<ManagedKey[]>; // active + retiring
+  getVerificationKeys(): Promise<ManagedKey[]>; // next + active + retiring
   rotate(opts?: RotateOptions): Promise<ManagedKey>;
 }
 ```
 
-- Key states: `active` (signs + verifies) → `retiring` (verifies only, grace = max token TTL) → `revoked`.
+- Key states: `next` (published, does not sign yet) → `active` (signs + verifies) → `retiring` (verifies only, grace = max token TTL) → `revoked`. Publishing the `next` key before it signs lets resource servers inside their JWKS cooldown accept the first tokens after a rotation.
 - Every key has `kid` (RFC 7638 thumbprint) and `alg`; `kid` always in JWS header.
 - Adapters v1: file / env (PEM or JWK). Later: AWS KMS, GCP KMS, HashiCorp Vault (separate packages).
 - Boot validation: key type matches `alg`, minimum sizes, private/public pair match.
@@ -134,7 +134,7 @@ Every authentication method — password today, OTP/passkey/OAuth later — ends
 - Extractors: `Authorization: Bearer` (default), cookie (`httpOnly`), custom.
 - `@CurrentUser()` works in HTTP, GraphQL, WebSocket and RPC contexts.
 - Hook `validateUser(payload)` for app-side checks (banned user, token version).
-- Unique Passport strategy names (no `'jwt'` collision) — or drop Passport in favour of a native guard on `jose` (decide in phase 2; leaning native for fewer deps).
+- Native guards on `jose`; Passport is dropped (decided and done in phase 2), so there is no strategy-name collision and the issuer and client modules coexist in one app.
 
 ## 7. Testing & quality
 
@@ -190,6 +190,6 @@ Shared requirements for all methods: rate limiting hooks, audit events (`auth.lo
 
 ## 11. Open questions
 
-- Native guard on `jose` vs keep Passport (phase 2/4).
+- ~~Native guard on `jose` vs keep Passport~~ Resolved in phase 2: native guards, no Passport.
 - Redis adapter for refresh/revocation stores in v1 or roadmap.
 - Migration guide from `nestjs-authentication-module@0.x` (likely brief: few users).
