@@ -1,0 +1,157 @@
+# Phase 4 design — Nest DX
+
+- **Date:** 2026-12-13
+- **Status:** Draft, pending approval (builder check done; answers folded in as "my call")
+- **Parent spec:** `docs/specs/2026-12-13-revamp-design.md` §6.4, §9 item 4
+- **Branch:** `feat/phase4-nest-dx` (from `main` e3b6bb1)
+
+## 1. Intent
+
+Today a route is protected by putting `@UseGuards(JwtAuthGuard)` (issuer) or `@UseGuards(JwtClientAuthGuard)` (resource server) on it, the token comes only from `Authorization: Bearer`, and `@GetUser()` works only over HTTP. Authorization (roles, scopes, step-up) is left to the app.
+
+Phase 4 makes the secure path the default path in a Nest app:
+
+- one global `AuthGuard`, **on by default**: every route needs a valid access token unless marked `@Public()`;
+- declarative authorization: `@Roles()`, `@Scopes()`, `@RequireAmr()`;
+- the token can come from an `httpOnly` cookie, with built-in CSRF protection;
+- `@CurrentUser()` in HTTP, GraphQL and socket.io;
+- an app hook `validateUser(payload)` for checks the token cannot carry (banned user, token version).
+
+Why: security-first open-source library. A forgotten guard must fail closed (401), not leave a route open; cookie transport must not open a CSRF hole by default.
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+- Global `AuthGuard` installed by the module, default on, `globalGuard: false` opt-out.
+- `@Public()`, `@Roles()`, `@Scopes()`, `@RequireAmr()`, evaluated by the same guard after authentication.
+- Cookie extractor `fromCookie(name, …)` with an Origin / `Sec-Fetch-Site` check (C1), default on for cookie-borne tokens.
+- Contexts: HTTP (Express and Fastify), GraphQL (via the HTTP request in the GraphQL context), socket.io (handshake).
+- `@CurrentUser()` replaces `@GetUser()`.
+- `validateUser` hook on both modules.
+
+**Non-goals (this phase)**
+- RPC / microservice token extraction (follow-up). `@CurrentUser()` in RPC only reads what an app guard stored (see §6.6).
+- The raw `ws` adapter (follow-up).
+- Setting cookies: the library reads the access token from a cookie; the app sets it at login (parent spec: no session-cookie framework).
+- Policy engines, ABAC, resource ownership (parent spec non-goal).
+- Double-submit CSRF tokens (C3), a refresh-token cookie flow.
+
+**Anti-goals** (failure even if it "works")
+- Any route reachable without a token because a decorator or a guard was forgotten.
+- Two trust sources mixed: a token valid for the issuer accepted on a route meant for the remote JWKS, or the reverse.
+- A cookie-borne token accepted on a state-changing request from another origin.
+- Authorization errors that reveal which role, scope or `amr` was missing.
+- A guard that silently allows in a context it does not understand.
+- A runtime dependency on `@nestjs/graphql`, `@nestjs/websockets`, `socket.io` or `cookie-parser`.
+
+## 3. Approaches
+
+### 3.1 Global guard default (chosen: A)
+- **A. On by default**, `globalGuard: false` to opt out. Secure default; breaks apps that relied on open routes (acceptable: alpha).
+- B. Opt-in `globalGuard: true`. Explicit, but the insecure state is the unconfigured one.
+
+### 3.2 Both modules in one app (chosen: A1)
+- **A1. Boot fails** when the issuer and the client module both have the global guard on; the message asks for `globalGuard: false` on one.
+- A2. Issuer silently wins. Confusing: routes meant for remote tokens validate against local keys.
+- A3. One guard accepting either verifier. Rejected: widens trust to the union of both sources.
+
+### 3.3 Cookie CSRF (chosen: C1)
+- **C1. Built-in Origin / `Sec-Fetch-Site` check** for cookie-borne tokens, on by default, `csrf: false` to opt out.
+- C2. Extractor only plus a warning. Insecure default.
+- C3. Double-submit token. Needs frontend coordination and a second cookie the library does not set.
+
+### 3.4 Contexts (chosen)
+HTTP, GraphQL and socket.io complete; RPC and raw `ws` are follow-ups.
+
+### 3.5 Implementation shape (my call, not discussed)
+One `AuthGuard` class bound per module to that module's verifier and options (registered as `APP_GUARD` by the module when `globalGuard` is on), with metadata via `Reflector`. The alternative, separate global guard classes per module, duplicates the authorization logic for no gain.
+
+## 4. Decided behaviour
+
+### 4.1 `AuthGuard` (global)
+- Each module (`AuthenticationModule`, `AuthenticationClientModule`) takes `globalGuard?: boolean` (default `true`) in its normal options (so `registerAsync` factories can set it). *My call:* the module **always** provides `APP_GUARD` with an `AuthGuard` bound to its verifier and its resolved options; when the resolved `globalGuard` is `false` that guard allows everything (no-op), because a `DynamicModule`'s providers cannot depend on a factory-resolved value.
+- If both modules are registered in one app and both resolve `globalGuard !== false`, the app fails at boot (`onModuleInit` or equivalent, once options are resolved) with a fixed message naming `globalGuard: false`. The check reuses the per-app `ModulesContainer` approach of `single-registration.ts`.
+- *My call:* the issuer's `JwksController` is `@Public()`; a test boots the issuer with the guard on and fetches the JWKS without a token.
+- *My call:* when both modules are registered, the other module's routes use its per-route guard (`@UseGuards(JwtClientAuthGuard)` or `JwtAuthGuard`). The compat fixtures keep the issuer's guard global and set the client to `globalGuard: false`.
+- Order inside `canActivate`:
+  1. `@Public()` on the handler or class: allow, do not read a token. `request.user` stays unset.
+  2. Resolve the context (§4.5). Unsupported context type: deny (401). `@Public()` still wins (checked first).
+  3. Extract and verify the token (existing `TokenVerifier`: 401 on any token failure).
+  4. CSRF check for a cookie-borne token (§4.4): 403.
+  5. `validateUser` hook (§4.3).
+  6. Authorization decorators (§4.2): 403.
+  7. Store the user (§4.5) and allow.
+- *My call:* `TokenVerifier` may change shape (constructor takes the extractor list; `verify` reports which extractor matched, e.g. `{ payload, fromCookie }`) so the guard can run the CSRF check; internal API, existing guard specs are updated.
+- `JwtAuthGuard` and `JwtClientAuthGuard` stay exported for per-route use when the global guard is off. They gain the same pipeline (extractors, CSRF, `validateUser`, authorization decorators) but do not read `@Public()`.
+- The global guard does not run on socket.io gateways (Nest does not apply global guards there); the app puts `@UseGuards(AuthGuard)` on the gateway. To make that injectable, each module exports a way to get its bound guard (builder decides the exact form: an exported class per module or a provider token). The same pipeline applies.
+
+### 4.2 Authorization decorators
+- `@Roles(...roles)`: the token's `roles` claim (array of strings) must contain **at least one** of them.
+- `@Scopes(...scopes)`: the token's `scope` claim (space-delimited string) must contain **all** of them.
+- `@RequireAmr(...methods)`: the token's `amr` claim must contain **at least one** of them.
+- On a handler and its class, the handler's value **replaces** the class's (Reflector `getAllAndOverride`); no merging.
+- Different decorators combine with AND (e.g. `@Roles('admin') @RequireAmr('mfa')` needs both).
+- Called with no arguments, an empty string, or a non-string: throws at decoration time (class load = boot).
+- A claim of the wrong type (e.g. `roles` not an array of strings) counts as not satisfied: 403.
+- Failure is `ForbiddenException('Forbidden')`, fixed message, nothing about what was missing. Not logged per request.
+- `@Public()` on a route that also has authorization decorators: `@Public()` wins (documented; builder may add a boot warning if cheap).
+
+### 4.3 `validateUser`
+- Option on both modules: `validateUser?: (payload: JwtPayload, context: ExecutionContext) => unknown | Promise<unknown>`.
+- Runs after verification and CSRF, before authorization decorators.
+- Returns an object: that object becomes the user (§4.5), and authorization decorators read `roles` / `scope` / `amr` **from the verified payload**, not from the returned object (so the hook cannot accidentally grant a role).
+- Returns `true`: the verified payload is the user (*my call*).
+- Returns `null`, `undefined` or `false`: 401.
+- Returns any other non-object (number, string, …): programmer error, `Error('validateUser must return an object, true, or a falsy value')`, i.e. Nest's 500 (*my call*).
+- Throws: the error propagates unchanged (an `HttpException` keeps its status; anything else becomes Nest's 500). Same rule as store errors in phase 3.
+- Not set: the user is the verified payload.
+
+### 4.4 Extractors and the cookie
+- Options gain `extractors?: TokenExtractor[]` (default `[fromBearerHeader]`), tried in order; the first that returns a token wins. An empty array fails boot.
+- `fromCookie(name, options?)` is exported. It parses the request's `Cookie` header itself (own properties only, like `fromBearerHeader`; no `cookie-parser`); if `request.cookies` exists it is ignored, so behaviour does not depend on middleware. Cookie name: RFC 6265 token characters; invalid name throws at creation. Value: the same b64token charset as `fromBearerHeader`; anything else is no token. Duplicate cookies with that name: no token (ambiguous, fail closed).
+- `fromCookie` options: `allowedOrigins?: string[]` (exact origins, `scheme://host[:port]`, validated at creation), `csrf?: boolean` (default `true`).
+- The guard knows a token came from a cookie extractor (builder decides the mechanism, e.g. a marker on the extractor; custom extractors are treated as non-cookie).
+- CSRF check (C1), only for a cookie-borne token with `csrf !== false`:
+  - HTTP and GraphQL: applies to methods other than `GET`, `HEAD`, `OPTIONS`. GraphQL queries over `GET` are exempt like any GET; servers refuse mutations over GET (*my call*).
+  - socket.io: applies to the handshake always (cross-site WebSocket hijacking).
+  - Passes if `Sec-Fetch-Site` is `same-origin`, or `Origin` is exactly one of `allowedOrigins`.
+  - Anything else fails: `Origin: null`, `Sec-Fetch-Site: same-site` / `cross-site` without an allowed `Origin`, and both headers missing (fail closed; non-browser clients use Bearer).
+  - Failure: `ForbiddenException('Forbidden')`.
+- Boot rule: a cookie extractor with `csrf !== false` and no `allowedOrigins` is allowed (same-origin apps rely on `Sec-Fetch-Site`), but the module logs one boot warning that browsers without `Sec-Fetch-Site` will be refused.
+- Bearer tokens are never CSRF-checked.
+
+### 4.5 Contexts
+- `context.getType()`:
+  - `'http'`: request from `switchToHttp().getRequest()`. Express and Fastify (both expose `headers`; Fastify's `request.raw` is not needed for headers).
+  - `'graphql'`: request is `context.getArgByIndex(2)?.req` (the conventional GraphQL context shape), read without importing `@nestjs/graphql`. Missing `req`: deny (401). Subscriptions over websockets are out of scope (deny unless `@Public()`).
+  - `'ws'`: client is `switchToWs().getClient()`; the "request" given to extractors is `client.handshake` (socket.io: has `headers` and `auth`). A built-in socket.io extractor `fromSocketIoHandshake` reads `handshake.auth.token` (string, b64token charset) and falls back to the handshake's `Authorization: Bearer`; it is exported, and added to the **default** extractor list for the `ws` context only. Explicit `extractors` replace the defaults in every context, so an app that sets `extractors` and uses socket.io adds `fromSocketIoHandshake` itself (*my call*; documented). Builder decides whether to verify once per connection (cache on `client.data`) or per message; per message is acceptable for v1.
+  - Anything else (`'rpc'`, unknown): deny (401) unless `@Public()`.
+- Where the user is stored: HTTP and GraphQL: `request.user`; socket.io: `client.data.user`.
+- `@CurrentUser(property?)`: reads the stored user for the current context (HTTP / GraphQL: `request.user`; ws: `client.data.user`; rpc: `context.switchToRpc().getContext()?.user`, whatever an app guard put there). Returns `undefined` when absent. With a property, returns `user?.[property]` using own properties only.
+- `@GetUser()` is removed (breaking, alpha); the README and CHANGELOG note it.
+
+### 4.6 Options validation
+Every new option is validated at boot by `options.validation.ts`, fail closed, same style as today: `globalGuard` boolean, `extractors` non-empty array of functions, `validateUser` function. Unknown keys behave as today.
+
+## 5. Constraints
+- Peer ranges stay `^11.0.0 || ^12.0.0`; everything works on both (compat apps cover it).
+- No new runtime dependencies. GraphQL and socket.io tests may add dev dependencies to the package's tests only if they resolve under the workspace's `minimumReleaseAge` policy; otherwise test those paths with hand-built `ExecutionContext` stubs.
+- TS 6 `isolatedModules`: decorated signatures use `import type` (TS1272).
+- Error responses stay generic: 401 `Unauthorized`, 403 `Forbidden`.
+- Coverage thresholds stay 80% per metric; `check:package` and `test:compat` stay green.
+
+## 6. Testing
+- Unit: decorators (argument validation, override vs merge), authorization checks (any vs all, wrong-typed claims), `fromCookie` (parsing, duplicates, charset, prototype pollution), CSRF matrix (method x `Sec-Fetch-Site` x `Origin` x allowed list), context resolution per type.
+- Integration (supertest, real Nest apps): global guard on by default (401 without token, `@Public()` 200), `globalGuard: false`, both modules on fails boot, issuer + client in one app with one guard off, cookie flow with and without an allowed Origin, `validateUser` (replace user, null = 401, throw propagates).
+- GraphQL and socket.io: context stubs at minimum; a real app only if the dev dependencies resolve (§5).
+- Compat apps (`tests/fixtures`): update to the new defaults (they register both modules, so one sets `globalGuard: false`) and add a `@Public()` and a `@Roles()` case.
+
+## 7. Left to the builder
+- Exact export shape for the per-module bound guard (§4.1) and the cookie-extractor marker (§4.4).
+- Per-connection vs per-message verification on socket.io.
+- File layout under `src/guards`, `src/decorators`, `src/verification`.
+- Whether to warn at boot for `@Public()` combined with authorization decorators.
+
+## 8. Follow-ups (not this phase)
+- RPC token extraction (per transport), raw `ws` adapter.
+- GraphQL subscriptions over websockets.
