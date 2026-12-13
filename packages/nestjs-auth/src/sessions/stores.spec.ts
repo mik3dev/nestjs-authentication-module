@@ -16,6 +16,11 @@ function record(overrides: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord
 function storedCount(store: MemoryRefreshTokenStore): number {
   return (store as unknown as { tokens: Map<string, unknown> }).tokens.size;
 }
+function tombstoneCount(store: MemoryRefreshTokenStore): number {
+  return (store as unknown as { revokedFamilies: Map<string, number> }).revokedFamilies.size;
+}
+
+const GRACE_MS = 5 * 60_000;
 
 describe('MemoryRefreshTokenStore', () => {
   it('consume returns ok once, then reused with the familyId', async () => {
@@ -117,6 +122,49 @@ describe('MemoryRefreshTokenStore', () => {
     await store.consume('other', 6000); // prune pass past pred.expiresAt
     await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
     expect(await store.consume('succ', 6001)).toEqual({ status: 'invalid' });
+  });
+
+  it('logout tombstone is pruned once the in-flight grace and every known expiry have passed', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 10_000 }));
+    expect((await store.consume('a', 1000)).status).toBe('ok'); // revokeSession consumes,
+    await store.revokeFamily('f1'); // then revokes
+    await store.consume('x', 1000 + GRACE_MS - 1);
+    expect(tombstoneCount(store)).toBe(1);
+    await store.consume('x', 1000 + GRACE_MS);
+    expect(tombstoneCount(store)).toBe(0);
+  });
+
+  it('reuse without a successor: the tombstone is bounded by the reuse time plus the grace', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 10_000 }));
+    await store.consume('a', 1000);
+    expect(await store.consume('a', 2000)).toEqual({ status: 'reused', familyId: 'f1' });
+    await store.revokeFamily('f1');
+    await store.consume('x', 2000 + GRACE_MS - 1);
+    expect(tombstoneCount(store)).toBe(1);
+    await store.consume('x', 2000 + GRACE_MS);
+    expect(tombstoneCount(store)).toBe(0);
+  });
+
+  it('a successor saved a minute after the consume into a revoked family stays dead', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'pred', expiresAt: 10_000 }));
+    await store.consume('pred', 1000);
+    await store.revokeFamily('f1');
+    await store.consume('x', 61_000); // prune pass a minute later
+    await store.save(record({ tokenHash: 'succ', expiresAt: 1_000_000 }));
+    expect(await store.consume('succ', 61_001)).toEqual({ status: 'invalid' });
+    // the late save extended the tombstone past the successor's own expiry
+    expect(await store.consume('succ', 1000 + GRACE_MS + 1)).toEqual({ status: 'invalid' });
+    expect(tombstoneCount(store)).toBe(1);
+  });
+
+  it('a family revoked with no known consume stays pending through prunes', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.revokeFamily('f1');
+    await store.consume('x', Number.MAX_SAFE_INTEGER);
+    expect(tombstoneCount(store)).toBe(1);
   });
 
   it('re-saving an existing hash keeps its consumed state', async () => {
