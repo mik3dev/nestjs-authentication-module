@@ -57,7 +57,7 @@ Breaking changes since phase 2 (sessions and tokens):
 - `JwtRefreshGuard` is removed. Refresh tokens are opaque strings handled by `refreshSession`, not JWTs.
 - `allowMissingTokenUse` is replaced by `allowGenericTyp` (see [Resource server](#resource-server)).
 - Refresh tokens are stored (as SHA-256 hashes): the issuer now needs a `refreshTokenStore` outside single-process setups.
-- Tokens issued by earlier alphas (no `typ`, no `jti`) are rejected: re-login needed.
+- Tokens issued by earlier alphas (no `typ`, no `jti`) are rejected by default: re-login needed. A client with `allowGenericTyp: true` still accepts them (`typ` `JWT` or missing), unless they carry `token_use: 'refresh'`.
 
 ## Issuer (auth service)
 
@@ -142,7 +142,7 @@ export class AuthController {
 
 `issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `nbf`, `jti`, `amr`, `auth_time`, `scope`, `roles` itself, and `token_use` is reserved: caller values for those are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
 
-- **Refresh tokens** are 32 random bytes in base64url (43 chars), single-use, and sliding: each refresh issues a successor that lives `refreshTokenExpiresIn`, capped by `sessionMaxAge` (absolute cap on the whole session, default none).
+- **Refresh tokens** are 32 random bytes in base64url (43 chars), single-use, and sliding: each refresh issues a successor that lives `refreshTokenExpiresIn`, capped by `sessionMaxAge` (absolute cap on the whole session, default none). `sessionMaxAge` caps refresh tokens only: an access token issued just before the deadline can outlive it by up to `accessTokenExpiresIn`.
 - **Session data is frozen at login** (`amr`, `auth_time`, `scope`, `roles`, `claims`). A refresh re-issues the same data. After a role or password change call `revokeAllSessions(subject)` so users log in again.
 - **Strict reuse detection.** Presenting an already-used refresh token revokes the whole session (family) and logs `Refresh token reuse detected` (warn). Two concurrent refreshes with the same token therefore log the user out: the client must serialize refreshes.
 - **Failures.** Every token failure in `refreshSession` (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`) is the same `401 Unauthorized`. Store and key-store errors propagate unchanged (not 401). The signing key is fetched before the token is consumed, so a key-store outage does not burn it; any later failure burns it and the user must log in again.
@@ -153,6 +153,8 @@ export class AuthController {
 `revokeSession` and `revokeAllSessions` end refresh tokens only. **Access tokens stay valid until `exp`** (keep `accessTokenExpiresIn` short). To cut that window, configure a `revocationStore` and call `revokeAccessToken`:
 
 ```typescript
+import { AuthenticationModule, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
+
 AuthenticationModule.register({
   /* ... */
   revocationStore: new MemoryTokenRevocationStore(),
@@ -172,7 +174,7 @@ Both are ports you can implement (Redis, SQL):
 - `RefreshTokenStore`: `save`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored. `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
 - `TokenRevocationStore`: `revoke(jti, expiresAt)`, `isRevoked(jti, now)`.
 
-Defaults are `MemoryRefreshTokenStore` and `MemoryTokenRevocationStore` (exported). They are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. A revoked session leaves a small tombstone in memory that can persist until restart (a little memory per logout). Use a shared store in production.
+`refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. A revoked session leaves a small tombstone in memory until the family's latest token expiry, or 5 minutes after its latest refresh-token use if that is later (it covers a successor still being saved). Only a family revoked directly on the store, with no known use, keeps its tombstone until restart. Use a shared store in production.
 
 ### Keys, `keyStore` and rotation
 
@@ -206,7 +208,7 @@ AuthenticationModule.register({ keyStore, issuer, audience, accessTokenExpiresIn
 await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
 ```
 
-Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Set `gracePeriodMs` to at least the longest token lifetime you want to survive a rotation. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. `gracePeriodMs` should be at least `refreshTokenExpiresIn` (grace = longest token TTL); this is not enforced.
+Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
 
 ## Resource server
 
@@ -228,7 +230,7 @@ AuthenticationClientModule.register({
 orders(@GetUser('sub') userId: string) {}
 ```
 
-By default the resource server accepts only tokens with header `typ: at+jwt` and the claims `sub`, `exp`, `iat` and `jti`. Any other `typ` is rejected. To also accept tokens from a third-party issuer, pass `allowGenericTyp: true`: `typ` may then be `JWT` or missing, and `iat` / `jti` are optional (type-checked when present; the revocation check is skipped for tokens without `jti`). Generic mode still rejects any payload with `token_use: 'refresh'` and any other `typ`. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
+By default the resource server accepts only tokens with header `typ: at+jwt` and the claims `sub`, `exp`, `iat` and `jti`. Any other `typ` is rejected. To also accept tokens from a third-party issuer, pass `allowGenericTyp: true`: `typ` may then be `at+jwt`, `JWT` or missing, and `iat` / `jti` are optional (type-checked when present; the revocation check is skipped for tokens without `jti`). Generic mode still rejects any payload with `token_use: 'refresh'` and any other `typ`. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
 
 #### Remote JWKS behaviour
 
@@ -308,7 +310,7 @@ Error messages name the offending option and never include key material.
 | `jwksUrl` | `string?` | https JWKS URL |
 | `allowInsecureJwksUrl` | `boolean?` | Allow `http` JWKS; local development only. Must be a boolean |
 | `algorithms` | `SigningAlgorithm[]?` | Accepted algorithms. Default: the whole allow-list |
-| `allowGenericTyp` | `boolean?` | Accept `typ` `JWT` / missing and optional `iat` / `jti` (third-party issuers). Must be a boolean |
+| `allowGenericTyp` | `boolean?` | Accept `typ` `at+jwt` / `JWT` / missing and optional `iat` / `jti` (third-party issuers). Must be a boolean |
 | `revocationStore` | `TokenRevocationStore?` | `jti` denylist; must see the issuer's revocations |
 | `issuer` | `string` | Expected `iss` |
 | `audience` | `string` | Expected `aud` |
