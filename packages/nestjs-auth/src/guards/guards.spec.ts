@@ -193,6 +193,16 @@ describe('token_use rules', () => {
     expect(rejected(await run(guard, bearer(await signRaw(claims(refresh)))))).toBe(true);
   });
 
+  it('client with local keys { publicKey, kid: "provider-kid-1" } accepts a token whose header kid is provider-kid-1, and rejects kid "other"', async () => {
+    const guard = await clientGuard({
+      ...clientOptions,
+      keys: [{ publicKey: clientOptions.keys?.[0]?.publicKey as string, kid: 'provider-kid-1' }],
+    });
+    const token = (kid: string) => signRaw(claims(access), { header: { kid } });
+    expect(await run(guard, bearer(await token('provider-kid-1')))).not.toBeInstanceOf(Error);
+    expect(rejected(await run(guard, bearer(await token('other'))))).toBe(true);
+  });
+
   it('JwtClientAuthGuard honours algorithms', async () => {
     const guard = await clientGuard({ ...clientOptions, algorithms: ['ES256'] });
     expect(rejected(await run(guard, bearer(await signRaw(claims(access)))))).toBe(true);

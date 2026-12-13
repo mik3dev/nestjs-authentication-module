@@ -30,7 +30,10 @@ export interface AuthModuleOptions {
  * Shape validated at registration (`assertAuthClientModuleOptions`); keys are imported at boot.
  */
 export interface AuthClientModuleOptions {
-  /** Public keys (PEM or JWK JSON) of the issuer. Exactly one of `keys` / `jwksUrl`. */
+  /**
+   * Public keys (PEM or JWK JSON) of the issuer. Exactly one of `keys` / `jwksUrl`.
+   * For a third-party issuer, set each key's `kid` to the provider's kid.
+   */
   keys?: KeyInput[];
   /** JWKS endpoint URL (https). Tokens must carry a `kid`. Exactly one of `keys` / `jwksUrl`. */
   jwksUrl?: string;
@@ -81,8 +84,8 @@ export interface JwtPayload {
   jti?: string;
   /** Issuer */
   iss?: string;
-  /** Audience */
-  aud?: string;
+  /** Audience: one value or a list (RFC 7519 §4.1.3) */
+  aud?: string | string[];
   /** Not before timestamp */
   nbf?: number;
   /** Additional custom claims can be added as needed */

@@ -49,6 +49,9 @@ export function assertAuthClientModuleOptions(
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   optionalClockTolerance(o, fail);
+  // A string such as "false" is truthy: reject it instead of enabling the weaker rule.
+  optionalBoolean(o, 'allowMissingTokenUse', fail);
+  optionalBoolean(o, 'allowInsecureJwksUrl', fail);
   if (o.algorithms !== undefined) requireAlgorithms(o.algorithms, fail);
 
   if ((o.keys === undefined) === (o.jwksUrl === undefined)) {
@@ -93,6 +96,11 @@ function requireExpiresIn(o: Fields, field: string, fail: Fail): void {
   if (!valid) {
     fail(`${field} must be a positive whole number of seconds or a timespan string like "15m"`);
   }
+}
+
+function optionalBoolean(o: Fields, field: string, fail: Fail): void {
+  const value = o[field];
+  if (value !== undefined && typeof value !== 'boolean') fail(`${field} must be a boolean`);
 }
 
 function optionalClockTolerance(o: Fields, fail: Fail): void {

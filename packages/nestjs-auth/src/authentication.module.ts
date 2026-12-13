@@ -90,12 +90,20 @@ export class AuthenticationModule {
   ): DynamicModule {
     const verifier = (rule: 'access' | 'refresh', extract: typeof fromBearerHeader) => ({
       useFactory: (store: KeyStore, o: AuthModuleOptions) =>
-        new TokenVerifier(keyStoreResolver(store), verifyOptions(o), rule, extract),
+        new TokenVerifier(
+          keyStoreResolver(store),
+          verifyOptions(o),
+          rule,
+          extract,
+          new Logger(AuthenticationModule.name),
+        ),
       inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS],
     });
 
     return {
       module: AuthenticationModule,
+      // Global, like the Passport strategies it replaces: guards work in any feature module.
+      global: true,
       imports,
       controllers: [JwksController],
       providers: [
@@ -110,7 +118,7 @@ export class AuthenticationModule {
         JwtAuthGuard,
         JwtRefreshGuard,
       ],
-      // The verifier tokens are exported so the guards resolve in importing modules' controllers.
+      // The verifier tokens are exported so the guards resolve in every module's controllers.
       exports: [
         AuthenticationService,
         JwtAuthGuard,

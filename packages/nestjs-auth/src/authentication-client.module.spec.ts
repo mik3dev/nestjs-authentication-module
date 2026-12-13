@@ -112,6 +112,37 @@ describe('AuthenticationClientModule', () => {
     expect(module.get(JwtClientAuthGuard)).toBeInstanceOf(JwtClientAuthGuard);
   });
 
+  it.each([
+    ['allowMissingTokenUse', 'false'],
+    ['allowInsecureJwksUrl', 'true'],
+  ])('%s: %j fails boot (register and registerAsync)', async (field, value) => {
+    const options = { ...jwksOptions, [field]: value };
+    expect(() => AuthenticationClientModule.register(options as never)).toThrow(
+      `${field} must be a boolean`,
+    );
+    await expect(
+      compile(AuthenticationClientModule.registerAsync({ useFactory: () => options as never })),
+    ).rejects.toThrow(`${field} must be a boolean`);
+  });
+
+  it('a remote JWKS outage is not double-logged by the verifier', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const module = await compile(
+      AuthenticationClientModule.register({
+        ...jwksOptions,
+        jwksUrl: 'http://127.0.0.1:1/.well-known/jwks.json',
+        allowInsecureJwksUrl: true,
+      }),
+    );
+    const token = await signRaw(claims({ token_use: 'access' }));
+    await expect(
+      module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    const messages = warn.mock.calls.map(args => String(args[0]));
+    expect(messages.filter(m => m.includes('JWKS refresh failed'))).toHaveLength(1);
+    expect(messages.filter(m => m.includes('Key resolution failed'))).toHaveLength(0);
+  });
+
   it('registerAsync fails boot on invalid options', async () => {
     await expect(
       compile(

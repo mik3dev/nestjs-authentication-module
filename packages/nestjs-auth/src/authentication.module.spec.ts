@@ -61,6 +61,56 @@ describe('AuthenticationModule', () => {
       }
     });
 
+    it('a keyStore whose getVerificationKeys rejects at request time: 401 and one throttled Logger.warn', async () => {
+      const inner = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+      let down = false;
+      const keyStore: KeyStore = {
+        getActiveSigningKey: () => inner.getActiveSigningKey(),
+        getVerificationKeys: () =>
+          down ? Promise.reject(new Error('kms down: secret-detail')) : inner.getVerificationKeys(),
+      };
+      const module = await compile(
+        AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore }),
+      );
+      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const guard = module.get(JwtAuthGuard);
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const resolutionLogs = () =>
+        warn.mock.calls.filter(args => String(args[0]).includes('Key resolution failed'));
+      let clock = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+      down = true;
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      expect(resolutionLogs()).toEqual([['Key resolution failed']]);
+
+      clock += 29_000; // a second failure within 30 s does not log again
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      expect(resolutionLogs()).toHaveLength(1);
+
+      clock += 2_000; // past the window: logged again
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      expect(resolutionLogs()).toHaveLength(2);
+
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(token);
+      expect(logged).not.toContain('secret-detail');
+      expect(logged).not.toContain('PRIVATE KEY');
+
+      down = false; // recovery: valid again, nothing more logged
+      await expect(guard.canActivate(context(bearer(token)))).resolves.toBe(true);
+      expect(resolutionLogs()).toHaveLength(2);
+    });
+
+    it('an invalid token does not log a key resolution failure', async () => {
+      const module = await compile(AuthenticationModule.register(serverOptions));
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await expect(module.get(JwtAuthGuard).canActivate(context(bearer('a.b.c')))).rejects.toThrow(
+        'Unauthorized',
+      );
+      expect(warn).not.toHaveBeenCalled();
+    });
+
     it('throws synchronously on invalid options', () => {
       expect(() => AuthenticationModule.register({ ...serverOptions, issuer: '' })).toThrow(
         'issuer',

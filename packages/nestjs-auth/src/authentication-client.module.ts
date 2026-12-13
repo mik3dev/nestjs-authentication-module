@@ -44,7 +44,7 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
     resolver = localKeyResolver(await importPublicKeys(o.keys as KeyInput[], logger));
   }
   // Third-party issuers may omit token_use; refresh tokens are never accepted.
-  const rule = o.allowMissingTokenUse ? 'not-refresh' : 'access';
+  const rule = o.allowMissingTokenUse === true ? 'not-refresh' : 'access';
   return new TokenVerifier(
     resolver,
     {
@@ -55,6 +55,7 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
     },
     rule,
     fromBearerHeader,
+    logger,
   );
 }
 
@@ -95,6 +96,8 @@ export class AuthenticationClientModule {
   ): DynamicModule {
     return {
       module: AuthenticationClientModule,
+      // Global, like the Passport strategies it replaces: the guard works in any feature module.
+      global: true,
       imports,
       providers: [
         optionsProvider,
@@ -105,7 +108,7 @@ export class AuthenticationClientModule {
         },
         JwtClientAuthGuard,
       ],
-      // The verifier token is exported so the guard resolves in importing modules' controllers.
+      // The verifier token is exported so the guard resolves in every module's controllers.
       exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER],
     };
   }

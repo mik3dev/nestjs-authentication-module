@@ -18,7 +18,7 @@ import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtClientAuthGuard, JwtRefreshGuard } from './guards';
 import { GetUser } from './decorators';
 import type { JwtPayload } from './interfaces';
-import { rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
+import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
 
 @Controller()
@@ -435,6 +435,58 @@ describe('ES256 and RS256 issuers', () => {
     const rsToken = await rs.app.get(AuthenticationService).signAccessToken({ sub: 'u2' });
     await get(clientBoth, '/orders', esToken).expect(200);
     await get(clientBoth, '/orders', rsToken).expect(200);
+  });
+});
+
+describe('guarded controller in a feature module that does not import the auth module', () => {
+  @Controller('feature')
+  class FeatureIssuerController {
+    @Get()
+    @UseGuards(JwtAuthGuard)
+    me(@GetUser('sub') sub: string) {
+      return { sub };
+    }
+  }
+  @Module({ controllers: [FeatureIssuerController] })
+  class IssuerFeatureModule {}
+
+  @Controller('feature')
+  class FeatureClientController {
+    @Get()
+    @UseGuards(JwtClientAuthGuard)
+    me(@GetUser('sub') sub: string) {
+      return { sub };
+    }
+  }
+  @Module({ controllers: [FeatureClientController] })
+  class ClientFeatureModule {}
+
+  it('AuthenticationModule: boots, 401 without token, 200 with one', async () => {
+    @Module({ imports: [AuthenticationModule.register(serverOptions), IssuerFeatureModule] })
+    class AppModule {}
+    const app = await start(AppModule);
+    try {
+      await request(app.getHttpServer()).get('/feature').expect(401);
+      const token = await app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const res = await get(app, '/feature', token).expect(200);
+      expect(res.body).toEqual({ sub: 'u1' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('AuthenticationClientModule: boots, 401 without token, 200 with one', async () => {
+    @Module({ imports: [AuthenticationClientModule.register(clientOptions), ClientFeatureModule] })
+    class AppModule {}
+    const app = await start(AppModule);
+    try {
+      await request(app.getHttpServer()).get('/feature').expect(401);
+      const token = await signRaw(claims({ token_use: 'access' }));
+      const res = await get(app, '/feature', token).expect(200);
+      expect(res.body).toEqual({ sub: 'u1' });
+    } finally {
+      await app.close();
+    }
   });
 });
 

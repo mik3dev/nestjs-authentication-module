@@ -195,6 +195,43 @@ describe('assertAuthClientModuleOptions', () => {
   });
 });
 
+describe('client boolean options', () => {
+  const remote = { issuer: 'i', audience: 'a', jwksUrl };
+
+  it.each(['false', 'true', 1, null])('allowMissingTokenUse: %j fails', value => {
+    const err = captureError(() =>
+      assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+    );
+    expect(err.message).toMatch(/allowMissingTokenUse must be a boolean/);
+    expect(err.message).not.toContain(JSON.stringify(value));
+  });
+
+  it.each(['false', 'true', 1, null])('allowInsecureJwksUrl: %j fails', value => {
+    expect(() => assertAuthClientModuleOptions({ ...remote, allowInsecureJwksUrl: value })).toThrow(
+      /allowInsecureJwksUrl must be a boolean/,
+    );
+  });
+
+  it('allowInsecureJwksUrl: "true" does not unlock an http jwksUrl', () => {
+    expect(() =>
+      assertAuthClientModuleOptions({
+        ...remote,
+        jwksUrl: 'http://auth.local/jwks.json',
+        allowInsecureJwksUrl: 'true',
+      }),
+    ).toThrow(/allowInsecureJwksUrl must be a boolean/);
+  });
+
+  it.each([undefined, true, false])('accepts %s for both', value => {
+    expect(() =>
+      assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+    ).not.toThrow();
+    expect(() =>
+      assertAuthClientModuleOptions({ ...remote, allowInsecureJwksUrl: value }),
+    ).not.toThrow();
+  });
+});
+
 describe('clockToleranceSec', () => {
   it.each([0, 30, 300])('accepts %s', value => {
     expect(() => assertAuthModuleOptions({ ...server, clockToleranceSec: value })).not.toThrow();
