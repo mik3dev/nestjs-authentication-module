@@ -1,52 +1,60 @@
-import { ModuleMetadata } from '@nestjs/common';
+import type { InjectionToken, ModuleMetadata, OptionalFactoryDependency } from '@nestjs/common';
+import type { JwtSignOptions } from '@nestjs/jwt';
+
+/** Token lifetime: seconds, or a timespan string such as "15m" or "7d". */
+export type ExpiresIn = NonNullable<JwtSignOptions['expiresIn']>;
 
 /**
- * Opciones para configurar el módulo principal de autenticación con capacidad de emisión de tokens
+ * Options for the issuer module (signs and validates tokens).
+ * Validated at boot: see `assertAuthModuleOptions`.
  */
 export interface AuthModuleOptions {
-  /** Private key for signing JWTs */
+  /** RSA private key (PEM, >= 2048 bits) used to sign tokens. */
   privateKey: string;
-  /** Public key or JWKS URL */
+  /** RSA public key (PEM) matching `privateKey`; published at `/.well-known/jwks.json`. */
   publicKey: string;
-  /** Issuer (iss claim) */
+  /** Issuer (`iss` claim). Required, non-empty. */
   issuer: string;
-  /** Audience (aud claim) */
+  /** Audience (`aud` claim). Required, non-empty; use a unique value per service. */
   audience: string;
-  /** Access token expiresIn */
-  accessTokenExpiresIn?: string;
-  /** Refresh token expiresIn */
-  refreshTokenExpiresIn?: string;
+  /** Access token lifetime. */
+  accessTokenExpiresIn: ExpiresIn;
+  /** Refresh token lifetime. */
+  refreshTokenExpiresIn: ExpiresIn;
 }
 
 /**
- * Opciones para configurar el módulo cliente de autenticación (solo validación de tokens)
+ * Options for the resource-server module (validates tokens only).
+ * Validated at boot: see `assertAuthClientModuleOptions`.
  */
 export interface AuthClientModuleOptions {
-  /** Public key for verifying JWTs */
+  /** RSA public key (PEM, >= 2048 bits). Alternative to `jwksUrl`. */
   publicKey?: string;
-  /** JWKS URL endpoint (alternative to publicKey) */
+  /** JWKS endpoint URL (https). Alternative to `publicKey`. */
   jwksUrl?: string;
-  /** Issuer (iss claim) */
+  /** Allow a non-https `jwksUrl`. Local development only. */
+  allowInsecureJwksUrl?: boolean;
+  /** Expected issuer (`iss` claim). Required, non-empty. */
   issuer: string;
-  /** Audience (aud claim) */
+  /** Expected audience (`aud` claim). Required, non-empty. */
   audience: string;
 }
 
-/**
- * Opciones para configurar el módulo principal de autenticación de manera asíncrona
- */
+/* eslint-disable @typescript-eslint/no-explicit-any -- factory arguments are whatever `inject` resolves; same convention as Nest's own async options */
+
+/** Async options for `AuthenticationModule.registerAsync`. */
 export interface AuthModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
-  useFactory: (...args: unknown[]) => Promise<AuthModuleOptions> | AuthModuleOptions;
-  inject?: (string | symbol | (abstract new (...args: unknown[]) => object))[];
+  useFactory: (...args: any[]) => Promise<AuthModuleOptions> | AuthModuleOptions;
+  inject?: Array<InjectionToken | OptionalFactoryDependency>;
 }
 
-/**
- * Opciones para configurar el módulo cliente de autenticación de manera asíncrona
- */
+/** Async options for `AuthenticationClientModule.registerAsync`. */
 export interface AuthClientModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
-  useFactory: (...args: unknown[]) => Promise<AuthClientModuleOptions> | AuthClientModuleOptions;
-  inject?: (string | symbol | (abstract new (...args: unknown[]) => object))[];
+  useFactory: (...args: any[]) => Promise<AuthClientModuleOptions> | AuthClientModuleOptions;
+  inject?: Array<InjectionToken | OptionalFactoryDependency>;
 }
+
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 /**
  * Standard JWT payload interface with common claims
