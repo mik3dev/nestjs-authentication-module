@@ -1,55 +1,48 @@
 import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
-import { ExtractJwt, Strategy, StrategyOptionsWithoutRequest } from 'passport-jwt';
+import { ExtractJwt, Strategy, type SecretOrKeyProvider } from 'passport-jwt';
+import { JwksClient } from 'jwks-rsa';
 import type { AuthClientModuleOptions, JwtPayload } from '../interfaces';
-import { passportJwtSecret } from 'jwks-rsa';
+import { assertAuthClientModuleOptions } from '../options.validation';
+import { assertRequiredClaims } from './claims';
+import { JwksKeyResolver } from './jwks-key-resolver';
 
+/**
+ * Validates access tokens on a resource server, with a local public key or a
+ * remote JWKS (`jwksUrl` wins when both are set).
+ */
 @Injectable()
 export class JwtClientStrategy extends PassportStrategy(Strategy, 'jwt') {
   constructor(options: AuthClientModuleOptions) {
-    if (!options.publicKey && !options.jwksUrl) {
-      throw new Error('Either publicKey or jwksUrl must be provided for JWT validation');
-    }
-
-    // Create base options object with properly typed algorithm
-    const baseOptions: Partial<StrategyOptionsWithoutRequest> = {
+    assertAuthClientModuleOptions(options);
+    const common = {
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      algorithms: ['RS256'] as const, // Type assertion is needed because passport-jwt expects Algorithm[] but allows string[] at runtime
+      algorithms: ['RS256' as const],
       issuer: options.issuer,
       audience: options.audience,
     };
-
     if (options.jwksUrl) {
-      // Add secretOrKeyProvider for JWKS
-      const jwksOptions = {
-        ...baseOptions,
-        secretOrKeyProvider: passportJwtSecret({
-          cache: true,
-          rateLimit: true,
-          jwksRequestsPerMinute: 5,
-          jwksUri: options.jwksUrl,
-        })
-      };
-
-      // The type assertion below is necessary because the passport-jwt types don't fully
-      // account for the JWKS configuration pattern we're using. The JWKS integration uses
-      // secretOrKeyProvider instead of secretOrKey, which creates a type mismatch that needs
-      // to be reconciled with the StrategyOptionsWithoutRequest type.
-      super(jwksOptions as StrategyOptionsWithoutRequest);
-    } else if (options.publicKey) {
-      const publicKeyOptions = {
-        ...baseOptions,
-        secretOrKey: options.publicKey
-      };
-
-      // This type assertion ensures our options object conforms to what passport-jwt expects.
-      // While our options are valid at runtime, TypeScript's strict typing requires this assertion
-      // to reconcile the actual structure with the expected interface.
-      super(publicKeyOptions as StrategyOptionsWithoutRequest);
+      super({ ...common, secretOrKeyProvider: jwksKeyProvider(options.jwksUrl) });
+    } else {
+      super({ ...common, secretOrKey: options.publicKey as string });
     }
   }
 
-  async validate(payload: JwtPayload): Promise<JwtPayload> {
-    return payload;
+  validate(payload: JwtPayload): JwtPayload {
+    return assertRequiredClaims(payload);
   }
+}
+
+function jwksKeyProvider(jwksUri: string): SecretOrKeyProvider {
+  // jwks-rsa only fetches; caching and rate limiting live in JwksKeyResolver.
+  const client = new JwksClient({ jwksUri, cache: false, rateLimit: false });
+  const resolver = new JwksKeyResolver(async () =>
+    (await client.getSigningKeys()).map(key => ({ kid: key.kid, publicKey: key.getPublicKey() })),
+  );
+  return (_request, rawJwtToken: string, done) => {
+    resolver.resolve(rawJwtToken).then(
+      key => done(null, key),
+      (error: unknown) => done(error),
+    );
+  };
 }

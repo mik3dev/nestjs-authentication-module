@@ -1,25 +1,25 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
-import { Strategy, ExtractJwt, StrategyOptionsWithoutRequest } from 'passport-jwt';
+import { ExtractJwt, Strategy } from 'passport-jwt';
 import type { AuthModuleOptions, JwtPayload } from '../interfaces';
+import { assertAuthModuleOptions } from '../options.validation';
+import { assertRequiredClaims } from './claims';
 
+/** Validates refresh tokens from the `refresh_token` body field. */
 @Injectable()
 export class RefreshStrategy extends PassportStrategy(Strategy, 'jwt-refresh') {
   constructor(options: AuthModuleOptions) {
+    assertAuthModuleOptions(options);
     super({
       jwtFromRequest: ExtractJwt.fromBodyField('refresh_token'),
       secretOrKey: options.publicKey,
-      algorithms: ['RS256'] as const, // Type assertion is needed because passport-jwt expects Algorithm[] but allows string[] at runtime
+      algorithms: ['RS256'],
       issuer: options.issuer,
       audience: options.audience,
-    } as StrategyOptionsWithoutRequest); // This type assertion ensures compatibility with passport-jwt's expected option structure
+    });
   }
 
-  async validate(payload: JwtPayload): Promise<JwtPayload> {
-    // Validate that payload has required fields
-    if (!payload || !payload.sub) {
-      throw new UnauthorizedException('Invalid refresh token payload');
-    }
-    return payload;
+  validate(payload: JwtPayload): JwtPayload {
+    return assertRequiredClaims(payload);
   }
 }
