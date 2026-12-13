@@ -68,6 +68,8 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 export class AppModule {}
 ```
 
+Both modules are **global**: register them once in the root module, and `JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard` and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
+
 With configuration from DI (the factory runs once):
 
 ```typescript
@@ -132,8 +134,8 @@ export class AuthController {
 
 Pass either `keys` or `keyStore`, not both.
 
-- `keys`: `KeyInput[]`, each `{ privateKey?, publicKey?, alg?, status? }` with PEM or JWK JSON. `status` is `'active'` (default), `'next'` or `'retiring'`. Exactly one key must be `active`, and it needs a `privateKey`. `next` and `retiring` keys only need a public key. `alg` is inferred from the key. Duplicate keys (same `kid`) fail boot.
-- `keyStore`: any `KeyStore` (`getActiveSigningKey`, `getVerificationKeys`, optional `rotate`). Built in: `StaticKeyStore` (what `keys` uses) and `MemoryKeyStore`.
+- `keys`: `KeyInput[]`, each `{ privateKey?, publicKey?, alg?, status?, kid? }` with PEM or JWK JSON. `status` is `'active'` (default), `'next'` or `'retiring'`. Exactly one key must be `active`, and it needs a `privateKey`. `next` and `retiring` keys only need a public key. `alg` is inferred from the key. `kid` defaults to the RFC 7638 thumbprint; set it only to match an existing provider kid. Duplicate keys (same `kid`) fail boot. A `retiring` key never keeps its `privateKey`.
+- `keyStore`: any `KeyStore` (`getActiveSigningKey`, `getVerificationKeys`, optional `rotate`). Built in: `StaticKeyStore` (what `keys` uses) and `MemoryKeyStore`. `getVerificationKeys()` runs on **every** verified request, so a custom store (KMS, database) must be cheap and cached in memory. If it throws, the request gets a 401 and `Key resolution failed` is logged at warn, at most once every 30 s (no token, key or error details).
 
 The JWKS publishes `next`, `active` and `retiring` keys. The guards accept all of them.
 
@@ -190,7 +192,18 @@ The resource server accepts only `token_use: access`. To also accept tokens from
 - Known keys are served while a stale set refreshes in the background. If a refresh fails, the cached keys stay in use and a warning (`JWKS refresh failed: ...`) is logged. The same warning is logged when the very first fetch fails (wrong or unreachable URL), and tokens are answered with 401 meanwhile.
 - **Fail closed after 1 hour.** If no refresh succeeds for `maxStaleMs` (1 h), the cached set is dropped and every token is rejected until a refresh works. Blocking the endpoint cannot keep a revoked or compromised key valid forever.
 - Fetches time out after 5 s, the body is capped at 64 KiB, redirects are refused, and keys with private members, no `kid`, a duplicate `kid` or an unsupported algorithm are skipped.
-- **JWKs without `alg` are skipped.** Some providers (for example Microsoft Entra ID) omit `alg` from their JWKS. Use local `keys` with the provider's public keys for those issuers.
+- **JWKs without `alg` are skipped**, as are JWKs with `use` other than `sig` or `key_ops` without `verify`. Some providers (for example Microsoft Entra ID) omit `alg` from their JWKS. For those issuers use local `keys` with each provider key's `kid`, because their kids are not our thumbprints:
+
+  ```typescript
+  AuthenticationClientModule.register({
+    keys: [{ publicKey: providerKeyPem, alg: 'RS256', kid: '<provider kid>' }],
+    issuer: 'https://login.microsoftonline.com/<tenant>/v2.0',
+    audience: '<app id>',
+    allowMissingTokenUse: true,
+  });
+  ```
+
+  Update the list when the provider rotates its keys.
 - Tokens must carry a `kid` and a header `alg` that is in `algorithms`; a key is only used with the `alg` it was published for.
 
 Restrict the accepted algorithms with `algorithms: ['ES256']` when you know what the issuer uses.
@@ -208,6 +221,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
 - an `expiresIn` is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
 - `jwksUrl` is not `https` (unless `allowInsecureJwksUrl: true`)
+- `allowMissingTokenUse` or `allowInsecureJwksUrl` is set to anything but `true` / `false` (the string `"false"` fails boot instead of enabling the weaker rule)
 
 Error messages name the offending option and never include key material.
 
@@ -218,7 +232,7 @@ Error messages name the offending option and never include key material.
 | `AuthenticationModule.register(options)` / `.registerAsync(asyncOptions)` | Issuer module |
 | `AuthenticationClientModule.register(options)` / `.registerAsync(asyncOptions)` | Resource-server module |
 | `AuthenticationService` | `signAccessToken(payload)`, `signRefreshToken(payload)` → `Promise<string>` |
-| `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `SIGNING_ALGORITHMS` | Re-exported from `@mik3dev/auth-crypto` |
+| `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS` | Re-exported from `@mik3dev/auth-crypto` |
 | `JwtAuthGuard` | Issuer routes, `Authorization: Bearer <access token>` |
 | `JwtRefreshGuard` | Refresh route, body field `refresh_token` |
 | `JwtClientAuthGuard` | Resource-server routes |
@@ -241,11 +255,11 @@ Error messages name the offending option and never include key material.
 
 | Option | Type | Notes |
 |---|---|---|
-| `keys` | `KeyInput[]?` | The issuer's public keys. Exactly one of `keys` / `jwksUrl` |
+| `keys` | `KeyInput[]?` | The issuer's public keys (with `kid` for third-party providers). Exactly one of `keys` / `jwksUrl` |
 | `jwksUrl` | `string?` | https JWKS URL |
-| `allowInsecureJwksUrl` | `boolean?` | Allow `http` JWKS; local development only |
+| `allowInsecureJwksUrl` | `boolean?` | Allow `http` JWKS; local development only. Must be a boolean |
 | `algorithms` | `SigningAlgorithm[]?` | Accepted algorithms. Default: the whole allow-list |
-| `allowMissingTokenUse` | `boolean?` | Accept tokens without `token_use` (third-party issuers) |
+| `allowMissingTokenUse` | `boolean?` | Accept tokens without `token_use` (third-party issuers). Must be a boolean |
 | `issuer` | `string` | Expected `iss` |
 | `audience` | `string` | Expected `aud` |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
@@ -253,7 +267,9 @@ Error messages name the offending option and never include key material.
 ## Known limitations (planned)
 
 - Refresh tokens are stateless JWTs: no rotation, revocation or logout yet (phase 3, opaque rotating tokens).
-- `MemoryKeyStore` is not shared across instances and does not survive restarts.
+- `MemoryKeyStore` is not shared across instances and does not survive restarts. It has no emergency revoke: to drop a compromised key, restart (which invalidates every token) or use `StaticKeyStore` and remove the key.
+- The `typ` header check (`at+jwt`) and per-token audience are planned for phase 3.
+- The modules are always global; there is no `isGlobal: false` option.
 - `@GetUser()` supports HTTP contexts only.
 - Importing more than one `AuthenticationClientModule` registration into the same module is unsupported: they share one verifier token (named registrations planned for phase 4).
 

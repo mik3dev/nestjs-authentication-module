@@ -13,8 +13,9 @@ Node 24 for development (`.nvmrc`; runtime floor `>=22.12.0`). A fresh shell may
 ```bash
 pnpm install --frozen-lockfile
 pnpm lint && pnpm typecheck && pnpm test   # also run by the husky pre-commit hook
-pnpm build                                  # tsdown dual ESM/CJS build -> packages/nestjs-auth/dist
-pnpm --filter @mik3dev/nestjs-auth check:package   # publint + attw + every dist import is a declared dep
+pnpm build                                  # tsdown dual ESM/CJS build of both packages -> packages/*/dist
+pnpm --filter @mik3dev/auth-crypto check:package   # publint + attw + every dist import is a declared dep
+pnpm --filter @mik3dev/nestjs-auth check:package   # same, for the Nest package
 pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps against the built dist; build first
 pnpm audit --prod --audit-level high        # blocking in CI
 
@@ -34,6 +35,7 @@ Two packages:
   - `AuthenticationClientModule` is the **resource server**. It only validates tokens, using local `keys` or a remote `jwksUrl`.
 
 How the modules are built:
+- Both modules are `global: true` (like the Passport strategies they replaced), so guards work in feature modules that do not import them. There is no toggle.
 - `register` / `registerAsync` resolve the options into **one** provider (DI tokens are in `tokens.ts`). For `registerAsync`, that means the user's factory runs once. A `build()` then wires everything else from that provider.
 - There is no Passport, `@nestjs/jwt` or jwks-rsa. Native guards (`JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard`) use a `TokenVerifier` (`verification/`) that is its own provider token per guard (access, refresh, client), so both modules can live in one app.
 - Options are validated at boot by `options.validation.ts` (shape) and by auth-crypto (keys), which fail closed and never print key material.
