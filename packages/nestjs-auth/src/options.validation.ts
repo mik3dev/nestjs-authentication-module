@@ -1,6 +1,6 @@
 import { SIGNING_ALGORITHMS } from '@mik3dev/auth-crypto';
 import type { AuthClientModuleOptions, AuthModuleOptions } from './interfaces';
-import { TIMESPAN } from './sessions/duration';
+import { toSeconds } from './sessions/duration';
 
 /** Upper bound for `clockToleranceSec`: more skew than this hides a broken clock. */
 export const MAX_CLOCK_TOLERANCE_SEC = 300;
@@ -82,10 +82,14 @@ function requireNonEmptyString(o: Fields, field: string, fail: Fail): void {
 
 function requireExpiresIn(o: Fields, field: string, fail: Fail): void {
   const value = o[field];
-  const match = typeof value === 'string' ? TIMESPAN.exec(value) : null;
-  const valid =
-    (match !== null && Number.parseFloat(match[1]) > 0) ||
-    (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+  let valid = false;
+  if (typeof value === 'string' || typeof value === 'number') {
+    try {
+      valid = toSeconds(value) >= 1;
+    } catch {
+      valid = false;
+    }
+  }
   if (!valid) {
     fail(`${field} must be a positive whole number of seconds or a timespan string like "15m"`);
   }

@@ -61,7 +61,7 @@ describe('assertAuthModuleOptions', () => {
     );
   });
 
-  it.each(['900', '-1h', '500ms', '15 parsecs', '0s', '15  m', ' 15m', '15m '])(
+  it.each(['900', '-1h', '500ms', '15 parsecs', '0s', '0.5s', '15  m', ' 15m', '15m '])(
     'rejects expiresIn %j (not a positive timespan jose parses)',
     value => {
       expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).toThrow(
