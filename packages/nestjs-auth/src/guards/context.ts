@@ -29,8 +29,11 @@ function isSubscription(context: ExecutionContext): boolean {
   return ownValue(operation, 'operation') === 'subscription';
 }
 
-/** Drops a user left on a socket by an earlier message, so a failed or public one never sees it. */
-export function clearStaleSocketUser(context: ExecutionContext): void {
+/**
+ * After a failed message, drops a user this library set on the socket for an earlier one (an
+ * app-set user is kept). Never called before verifying, so concurrent messages keep their user.
+ */
+export function forgetSocketUser(context: ExecutionContext): void {
   if (context.getType<string>() !== 'ws') return;
   const data = ownValue(context.switchToWs().getClient<unknown>(), 'data');
   if (isObject(data) && isObject(data.user) && storedUsers.has(data.user)) delete data.user;
@@ -73,7 +76,6 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
     case 'ws': {
       const client: unknown = context.switchToWs().getClient();
       if (!isObject(client)) return undefined;
-      clearStaleSocketUser(context);
       return {
         kind: 'ws',
         request: ownValue(client, 'handshake'),

@@ -12,7 +12,8 @@ import type { TokenExtractor } from '../verification/extractors';
 import { extractorSet, type ExtractorSet, type TokenVerifier } from '../verification/token-verifier';
 import { authWith, isAuthorized, isPublic, readRequirements } from './authorize';
 import type { AuthModuleKind } from './use-auth.decorators';
-import { clearStaleSocketUser, resolveTarget } from './context';
+import { forgetSocketUser, resolveTarget } from './context';
+import { toWsDenial } from './ws-exception';
 
 /** The only slice of the module options the guards need (never keys or stores). */
 export interface GuardSettings {
@@ -54,14 +55,31 @@ async function resolveUser(
   throw new Error('validateUser must return an object, true, or a falsy value');
 }
 
-/** Spec 4.1 pipeline: enabled, public, target, verify, CSRF, validateUser, authorize, set user. */
+/**
+ * Spec 4.1 pipeline: enabled, marker, public, target, verify, CSRF, validateUser, authorize,
+ * set user. socket.io: a failure drops a user this library set earlier on the socket (never
+ * before verifying, never an app-set user) and is rethrown as a `WsException` when available.
+ */
 export async function runAuthPipeline(
   cfg: GuardConfig,
   reflector: Reflector,
   context: ExecutionContext,
 ): Promise<true> {
   if (!cfg.enabled) return true;
-  clearStaleSocketUser(context);
+  if (context.getType<string>() !== 'ws') return authenticate(cfg, reflector, context);
+  try {
+    return await authenticate(cfg, reflector, context);
+  } catch (error) {
+    forgetSocketUser(context);
+    throw await toWsDenial(error);
+  }
+}
+
+async function authenticate(
+  cfg: GuardConfig,
+  reflector: Reflector,
+  context: ExecutionContext,
+): Promise<true> {
   const marker = authWith(reflector, context);
   // The other module's per-route guard (added by the marker) authenticates this route.
   if (cfg.honorPublic && marker !== undefined && marker !== cfg.module) return true;

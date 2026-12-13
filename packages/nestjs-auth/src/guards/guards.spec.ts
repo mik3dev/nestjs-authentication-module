@@ -734,7 +734,7 @@ describe('guard pipeline', () => {
       expect((client.data as { user: unknown }).user).toMatchObject({ sub: 'u1' });
     });
 
-    it('without a token the guard throws UnauthorizedException and client.data.user stays unset', async () => {
+    it('without @nestjs/websockets installed, a denial falls back to UnauthorizedException and client.data.user stays unset', async () => {
       const guard = await issuerGuard();
       const client: Record<string, unknown> = { handshake: { auth: {}, headers: {} } };
       await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
@@ -757,15 +757,41 @@ describe('guard pipeline', () => {
       expect((client.data as { user?: unknown }).user).toBeUndefined();
     });
 
-    it('a @Public message does not see a stale user this library set', async () => {
+    it('a @Public message leaves the last verified user in place (not proof of a valid token)', async () => {
       const global = await globalGuard();
       const client: Record<string, unknown> = {
         handshake: { auth: { token: await tokenFor() }, headers: {} },
       };
       await global.canActivate(wsContext(client));
-      expect((client.data as { user?: unknown }).user).toBeDefined();
+      const user = (client.data as { user?: unknown }).user;
+      expect(user).toBeDefined();
       expect(await global.canActivate(wsContext(client, publicRoute))).toBe(true);
-      expect((client.data as { user?: unknown }).user).toBeUndefined();
+      expect((client.data as { user?: unknown }).user).toBe(user);
+    });
+
+    it('the user is never cleared before verification, so a concurrent message keeps it', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await guard.canActivate(wsContext(client));
+      const pending = guard.canActivate(wsContext(client));
+      expect((client.data as { user?: unknown }).user).toBeDefined();
+      expect(await pending).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBeDefined();
+    });
+
+    it('a user the app set survives a failed message', async () => {
+      const guard = await issuerGuard();
+      const appUser = { sub: 'app' };
+      const client: Record<string, unknown> = {
+        handshake: { auth: {}, headers: {} },
+        data: { user: appUser },
+      };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect((client.data as { user?: unknown }).user).toBe(appUser);
     });
 
     it('a user the app set survives a @Public message', async () => {

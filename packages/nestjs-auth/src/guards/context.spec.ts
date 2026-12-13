@@ -3,7 +3,7 @@ import type { ExecutionContext } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { describe, expect, it } from 'vitest';
 import { CurrentUser } from '../decorators/current-user.decorator';
-import { readUser, resolveTarget } from './context';
+import { forgetSocketUser, readUser, resolveTarget } from './context';
 
 interface Stub {
   type: string;
@@ -81,15 +81,18 @@ describe('resolveTarget', () => {
     expect(resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, inherited] }))).toBeDefined();
   });
 
-  it('ws clears a stale user that this library set, but not one the app set', () => {
+  it('resolveTarget never clears a socket user; forgetSocketUser drops only one this library set', () => {
     const client: Record<string, unknown> = { handshake: {}, data: { keep: 1 } };
     resolveTarget(ctx({ type: 'ws', client }))!.setUser({ sub: 'old' });
     resolveTarget(ctx({ type: 'ws', client }));
+    expect(client.data).toEqual({ keep: 1, user: { sub: 'old' } });
+    forgetSocketUser(ctx({ type: 'ws', client }));
     expect(client.data).toEqual({ keep: 1 });
     const appUser = { sub: 'app' };
     const own = { handshake: {}, data: { user: appUser } };
-    resolveTarget(ctx({ type: 'ws', client: own }));
+    forgetSocketUser(ctx({ type: 'ws', client: own }));
     expect(own.data.user).toBe(appUser);
+    forgetSocketUser(ctx({ type: 'http', request: {} }));
   });
 
   it('rpc and unknown types are undefined', () => {
