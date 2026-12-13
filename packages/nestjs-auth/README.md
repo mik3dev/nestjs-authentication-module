@@ -148,6 +148,8 @@ Static keys come from configuration, so a rotation is a sequence of deploys:
 
 Do not rotate again within 15 minutes of step 1: a back-to-back rotation promotes a key that clients have not seen yet, which defeats the `next` pre-publication. Keep the rotation interval well above the client JWKS cache time.
 
+Revocation: after you remove a key, resource servers may keep honouring it for up to `maxAgeMs` (10 min), and up to `maxStaleMs` (1 h) if the JWKS endpoint is unreachable. For a compromised key, also shorten token TTLs and redeploy the clients.
+
 #### `MemoryKeyStore`
 
 ```typescript
@@ -158,7 +160,7 @@ AuthenticationModule.register({ keyStore, issuer, audience, accessTokenExpiresIn
 await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
 ```
 
-Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Set `gracePeriodMs` to at least the longest token lifetime you want to survive a rotation.
+Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Set `gracePeriodMs` to at least the longest token lifetime you want to survive a rotation. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. `gracePeriodMs` should be at least `refreshTokenExpiresIn` (grace = longest token TTL); this is not enforced.
 
 ## Resource server
 
@@ -253,6 +255,7 @@ Error messages name the offending option and never include key material.
 - Refresh tokens are stateless JWTs: no rotation, revocation or logout yet (phase 3, opaque rotating tokens).
 - `MemoryKeyStore` is not shared across instances and does not survive restarts.
 - `@GetUser()` supports HTTP contexts only.
+- Importing more than one `AuthenticationClientModule` registration into the same module is unsupported: they share one verifier token (named registrations planned for phase 4).
 
 ## License
 
