@@ -11,12 +11,18 @@ import {
   type SigningAlgorithm,
 } from './algorithms';
 import { KeyError } from './errors';
+import { PRIVATE_MEMBERS, PUBLIC_MEMBERS } from './jwk-members';
 
 export interface KeyInput {
   /** PEM (PKCS#8) or JWK JSON string. */
   privateKey?: string;
   /** PEM (SPKI) or JWK JSON string. */
   publicKey?: string;
+  /**
+   * Key id. Default: the JWK input's own `kid` when it is a string, else the RFC 7638 thumbprint.
+   * A non-empty string of at most 256 characters.
+   */
+  kid?: string;
   /** Inferred from the key when omitted. */
   alg?: SigningAlgorithm;
   /** Default 'active'. */
@@ -46,8 +52,26 @@ export interface ManagedKey {
 }
 
 type Field = 'privateKey' | 'publicKey';
-const PUBLIC_MEMBERS = ['kty', 'crv', 'x', 'y', 'n', 'e'] as const;
-const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'] as const;
+const MAX_KID_LENGTH = 256;
+
+function validateKid(kid: unknown): string {
+  if (typeof kid !== 'string' || kid === '' || kid.length > MAX_KID_LENGTH) {
+    throw new KeyError(`kid must be a non-empty string of at most ${MAX_KID_LENGTH} characters`);
+  }
+  return kid;
+}
+
+/** The `kid` member of a JWK JSON string, when it is a string. Never throws. */
+function jwkKid(value: string | undefined): unknown {
+  if (value === undefined || !value.trimStart().startsWith('{')) return undefined;
+  try {
+    const jwk = JSON.parse(value) as unknown;
+    const kid = typeof jwk === 'object' && jwk !== null ? (jwk as { kid?: unknown }).kid : undefined;
+    return typeof kid === 'string' ? kid : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** A resource server's publicKey must never hold private material (PEM or JWK). */
 function assertNoPrivateMaterial(field: Field, value: string): void {
@@ -153,7 +177,9 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
     const v = exported[m];
     if (typeof v === 'string') members[m] = v;
   }
-  const kid = await calculateJwkThumbprint(members as never, 'sha256');
+  const explicit = input.kid !== undefined ? input.kid : (jwkKid(input.privateKey) ?? jwkKid(input.publicKey));
+  const kid =
+    explicit !== undefined ? validateKid(explicit) : await calculateJwkThumbprint(members as never, 'sha256');
   const publicJwk = { ...members, kid, alg, use: 'sig' } as unknown as PublicJwk;
 
   return { kid, alg, status, publicKey, privateKey, publicJwk, warnings };

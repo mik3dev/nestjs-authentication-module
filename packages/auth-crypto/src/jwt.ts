@@ -99,7 +99,13 @@ export async function verifyJwt(
       token,
       async header => {
         if (!isSigningAlgorithm(header.alg)) throw new TokenError();
-        return resolver({ alg: header.alg, kid: header.kid });
+        try {
+          return await resolver({ alg: header.alg, kid: header.kid });
+        } catch (error) {
+          if (error instanceof TokenError) throw error;
+          // A store or network failure: say so by name, never by message.
+          throw new TokenError({ cause: { name: 'KeyResolutionError' } });
+        }
       },
       {
         issuer: options.issuer,
@@ -111,6 +117,8 @@ export async function verifyJwt(
     );
     return payload as Record<string, unknown>;
   } catch (cause) {
-    throw new TokenError({ cause: sanitizeCause(cause) });
+    // A TokenError from the resolver already carries a sanitized cause; keep it readable.
+    const source = cause instanceof TokenError && cause.cause !== undefined ? cause.cause : cause;
+    throw new TokenError({ cause: sanitizeCause(source) });
   }
 }

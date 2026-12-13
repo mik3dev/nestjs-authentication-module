@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import { isSigningAlgorithm, SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
 import { KeyError, TokenError } from './errors';
+import { PRIVATE_MEMBERS } from './jwk-members';
 import { importKey } from './keys';
 import type { JwsHeaderLike, KeyResolver } from './jwt';
 
@@ -27,6 +28,11 @@ export interface RemoteJwksOptions {
    * carries response content or the URL.
    */
   onRefreshError?: (error: unknown) => void;
+  /**
+   * Allow an `http:` URL (local development and tests). Default false: the URL must be `https:`,
+   * because a JWKS fetched over plain http can be swapped by anyone on the path.
+   */
+  allowInsecureUrl?: boolean;
   /** Clock, injectable for tests. */
   now?: () => number;
   /** fetch, injectable for tests. */
@@ -38,7 +44,11 @@ interface CachedKey {
   readonly publicKey: KeyObject;
 }
 
-const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'] as const;
+/** Thrown when a body passes the size limit, so the read loop can tell it from a read error. */
+class SizeLimitError extends Error {}
+
+/** No usable key set and none cached: a token cannot be checked, so it is rejected. */
+const jwksUnavailable = () => new TokenError({ cause: { name: 'JwksUnavailable' } });
 
 /** A fetch failure whose message and cause are fixed strings: no body, no URL. */
 function fetchFailure(message: string, cause?: unknown): Error {
@@ -91,6 +101,10 @@ export class RemoteJwks {
     options: RemoteJwksOptions = {},
   ) {
     if (!URL.canParse(url)) throw new KeyError('url must be a valid URL');
+    const { protocol } = new URL(url);
+    if (protocol !== 'https:' && !(protocol === 'http:' && options.allowInsecureUrl === true)) {
+      throw new KeyError('url must use https: (http: only with allowInsecureUrl)');
+    }
     const algorithms = options.algorithms ?? SIGNING_ALGORITHMS;
     if (
       !Array.isArray(algorithms) ||
@@ -128,7 +142,7 @@ export class RemoteJwks {
     } else {
       await this.refresh();
       // Nothing cached (cold start, or expired and not yet refreshed): fail closed.
-      if (this.keys.size === 0) throw new Error('JWKS unavailable');
+      if (this.keys.size === 0) throw jwksUnavailable();
     }
     const key = this.keys.get(kid);
     if (key === undefined) throw new TokenError({ cause: { name: 'UnknownKid' } });
@@ -164,7 +178,7 @@ export class RemoteJwks {
         } catch {
           // A faulty callback must not change key resolution.
         }
-        if (this.keys.size === 0) throw new Error('JWKS unavailable', { cause: error });
+        if (this.keys.size === 0) throw jwksUnavailable();
       })
       .finally(() => {
         this.inFlight = undefined;
@@ -208,6 +222,13 @@ export class RemoteJwks {
     if (typeof kid !== 'string' || kid === '') return undefined;
     if (!isSigningAlgorithm(alg) || !this.algorithms.includes(alg)) return undefined;
     if (PRIVATE_MEMBERS.some(member => member in jwk)) return undefined;
+    if (jwk.use !== undefined && jwk.use !== 'sig') return undefined;
+    if (
+      jwk.key_ops !== undefined &&
+      (!Array.isArray(jwk.key_ops) || !jwk.key_ops.includes('verify'))
+    ) {
+      return undefined;
+    }
     try {
       const managed = await importKey({ publicKey: JSON.stringify(jwk), alg });
       return { kid, key: { alg: managed.alg, publicKey: managed.publicKey } };
@@ -243,14 +264,12 @@ export class RemoteJwks {
         total += value.byteLength;
         if (total > this.maxBytes) {
           void reader.cancel().catch(() => {});
-          throw fetchFailure('JWKS response exceeds the size limit');
+          throw new SizeLimitError('JWKS response exceeds the size limit');
         }
         chunks.push(value);
       }
     } catch (error) {
-      if (error instanceof Error && error.message === 'JWKS response exceeds the size limit') {
-        throw error;
-      }
+      if (error instanceof SizeLimitError) throw fetchFailure(error.message);
       throw fetchFailure('JWKS response could not be read', error);
     }
     return Buffer.concat(chunks).toString('utf8');

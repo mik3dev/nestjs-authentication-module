@@ -34,6 +34,7 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
   if (o.jwksUrl !== undefined) {
     resolver = new RemoteJwks(o.jwksUrl, {
       algorithms,
+      allowInsecureUrl: o.allowInsecureJwksUrl === true,
       onRefreshError: error =>
         logger.warn(
           `JWKS refresh failed: ${error instanceof Error ? error.message : 'unknown error'}`,

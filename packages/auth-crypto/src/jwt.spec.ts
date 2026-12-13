@@ -215,6 +215,29 @@ describe('resolvers', () => {
     await expect(localKeyResolver([key])({ kid: key.kid })).rejects.toBeInstanceOf(TokenError);
   });
 
+  it('a resolver that throws a plain Error yields TokenError cause KeyResolutionError', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key);
+    const resolver = async () => {
+      throw new Error('store down: secret-detail');
+    };
+    const err = await verifyJwt(token, resolver, opts(key)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenError);
+    expect((err as TokenError).cause).toEqual({ name: 'KeyResolutionError' });
+    expect(inspect(err, { depth: 6 })).not.toContain('secret-detail');
+  });
+
+  it('a resolver TokenError keeps its own cause name', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key);
+    const resolver = async () => {
+      throw new TokenError({ cause: { name: 'JwksUnavailable' } });
+    };
+    const err = await verifyJwt(token, resolver, opts(key)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenError);
+    expect((err as TokenError).cause).toEqual({ name: 'JwksUnavailable' });
+  });
+
   it('keyStoreResolver: sees keys added by MemoryKeyStore.rotate() without rebuilding', async () => {
     const store = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
     const resolver = keyStoreResolver(store);

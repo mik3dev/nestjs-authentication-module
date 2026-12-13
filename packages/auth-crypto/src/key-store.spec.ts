@@ -46,6 +46,35 @@ describe('StaticKeyStore', () => {
     ).rejects.toThrow(/duplicate kid/);
   });
 
+  it('StaticKeyStore: privateKey of a retiring input is dropped', async () => {
+    const [a, r, n] = [ed25519Pem(), ed25519Pem(), ed25519Pem()];
+    const store = await StaticKeyStore.create([
+      { privateKey: a.privateKey, status: 'active' },
+      { privateKey: r.privateKey, status: 'retiring' },
+      { privateKey: n.privateKey, status: 'next' },
+    ]);
+    const keys = await store.getVerificationKeys();
+    expect(keys.find(k => k.status === 'retiring')?.privateKey).toBeUndefined();
+    expect(keys.find(k => k.status === 'retiring')?.publicKey).toBeDefined();
+    // next keeps its privateKey: it must be able to sign once promoted
+    expect(keys.find(k => k.status === 'next')?.privateKey).toBeDefined();
+  });
+
+  it('StaticKeyStore: honours custom kids and still rejects duplicates', async () => {
+    const [a, b] = [ed25519Pem(), ed25519Pem()];
+    const store = await StaticKeyStore.create([
+      { privateKey: a.privateKey, kid: 'ours' },
+      { publicKey: b.publicKey, status: 'retiring', kid: 'theirs' },
+    ]);
+    expect((await store.getVerificationKeys()).map(k => k.kid)).toEqual(['ours', 'theirs']);
+    await expect(
+      StaticKeyStore.create([
+        { privateKey: a.privateKey, kid: 'same' },
+        { publicKey: b.publicKey, status: 'retiring', kid: 'same' },
+      ]),
+    ).rejects.toThrow(/duplicate kid/);
+  });
+
   it('StaticKeyStore: verification keys include next, active and retiring', async () => {
     const [a, n, r] = [ed25519Pem(), ed25519Pem(), ed25519Pem()];
     const store = await StaticKeyStore.create([
@@ -85,6 +114,17 @@ describe('MemoryKeyStore', () => {
     // earlier objects are untouched (immutable)
     expect(oldActive.status).toBe('active');
     expect(oldNext.status).toBe('next');
+  });
+
+  it('MemoryKeyStore.rotate: the retiring key has no privateKey', async () => {
+    const store = await MemoryKeyStore.generate({ gracePeriodMs: GRACE });
+    const [oldActive] = await store.getVerificationKeys();
+    expect(oldActive.privateKey).toBeDefined();
+    await store.rotate();
+    const retiring = (await store.getVerificationKeys()).find(k => k.status === 'retiring');
+    expect(retiring?.kid).toBe(oldActive.kid);
+    expect(retiring?.privateKey).toBeUndefined();
+    expect(retiring?.publicKey).toBeDefined();
   });
 
   it('MemoryKeyStore.rotate: the new active kid was already in getVerificationKeys() before rotate', async () => {

@@ -17,6 +17,9 @@ export interface KeyStore {
   /**
    * Keys a verifier must accept and the JWKS must publish: next + active + unexpired retiring.
    * Order: active, next, then retiring (newest first).
+   *
+   * Called on every verification and every JWKS request, so a custom store must make it cheap
+   * and cached (for example memoised with a short TTL), not a network or KMS call per request.
    */
   getVerificationKeys(): Promise<ManagedKey[]>;
   /** Promotes the next key to active and returns it. Optional: static stores do not rotate. */
@@ -25,9 +28,12 @@ export interface KeyStore {
 
 const STATUS_ORDER: Readonly<Record<KeyStatus, number>> = { active: 0, next: 1, retiring: 2 };
 
-/** Immutable copy with a new status; the original object is never mutated. */
+/**
+ * Immutable copy with a new status; the original object is never mutated.
+ * A retiring key only verifies, so it never keeps its privateKey.
+ */
 function withStatus(key: ManagedKey, status: KeyStatus): ManagedKey {
-  return Object.freeze({ ...key, status });
+  return Object.freeze({ ...key, status, ...(status === 'retiring' && { privateKey: undefined }) });
 }
 
 /** Keys fixed at boot from configuration. Exactly one is active. */
@@ -42,7 +48,10 @@ export class StaticKeyStore implements KeyStore {
       throw new KeyError('at least one key is required');
     }
     const keys: ManagedKey[] = [];
-    for (const input of inputs) keys.push(Object.freeze(await importKey(input)));
+    for (const input of inputs) {
+      const key = await importKey(input);
+      keys.push(key.status === 'retiring' ? withStatus(key, 'retiring') : Object.freeze(key));
+    }
 
     const kids = new Set<string>();
     for (const key of keys) {

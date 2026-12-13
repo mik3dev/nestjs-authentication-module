@@ -1,6 +1,5 @@
+import { PUBLIC_MEMBERS } from './jwk-members';
 import type { PublicJwk, ManagedKey } from './keys';
-
-const PUBLIC_MEMBERS = ['kty', 'crv', 'x', 'y', 'n', 'e'] as const;
 
 /**
  * Public JWKS for the given keys. Built from a whitelist, so a custom KeyStore whose publicJwk

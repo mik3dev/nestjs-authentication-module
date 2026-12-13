@@ -213,4 +213,46 @@ describe('importKey: private key material in publicKey', () => {
   it('still accepts privateKey + matching publicKey', async () => {
     await expect(importKey(ed25519Pem())).resolves.toBeDefined();
   });
+
+  describe('kid', () => {
+    it('kid option overrides the thumbprint', async () => {
+      const key = await importKey({ ...ed25519Pem(), kid: 'my-kid' });
+      expect(key.kid).toBe('my-kid');
+      expect(key.publicJwk.kid).toBe('my-kid');
+    });
+
+    it("a JWK input's own kid is kept", async () => {
+      const pair = ed25519Pem();
+      const pub = JSON.parse(toJwkJson(createPublicKey(pair.publicKey))) as object;
+      const fromPublic = await importKey({ publicKey: JSON.stringify({ ...pub, kid: 'third-party' }) });
+      expect(fromPublic.kid).toBe('third-party');
+      const priv = JSON.parse(toJwkJson(createPrivateKey(pair.privateKey))) as object;
+      const fromPrivate = await importKey({ privateKey: JSON.stringify({ ...priv, kid: 'from-private' }) });
+      expect(fromPrivate.kid).toBe('from-private');
+    });
+
+    it('ignores a non-string JWK kid and falls back to the thumbprint', async () => {
+      const pub = JSON.parse(toJwkJson(createPublicKey(ed25519Pem().publicKey))) as object;
+      const key = await importKey({ publicKey: JSON.stringify({ ...pub, kid: 42 }) });
+      expect(key.kid).toBe(
+        await calculateJwkThumbprint({ kty: key.publicJwk.kty, x: key.publicJwk.x, crv: key.publicJwk.crv } as never),
+      );
+    });
+
+    it('kid option wins over the JWK kid', async () => {
+      const pub = JSON.parse(toJwkJson(createPublicKey(ed25519Pem().publicKey))) as object;
+      const key = await importKey({ publicKey: JSON.stringify({ ...pub, kid: 'jwk' }), kid: 'option' });
+      expect(key.kid).toBe('option');
+    });
+
+    it('rejects an empty, non-string or >256-char kid', async () => {
+      const pair = ed25519Pem();
+      for (const kid of ['', 42, null, {}, 'x'.repeat(257)]) {
+        await expect(importKey({ ...pair, kid: kid as never })).rejects.toThrow(/kid/);
+      }
+      const pub = JSON.parse(toJwkJson(createPublicKey(pair.publicKey))) as object;
+      await expect(importKey({ publicKey: JSON.stringify({ ...pub, kid: '' }) })).rejects.toThrow(/kid/);
+      await expect(importKey({ ...pair, kid: 'x'.repeat(256) })).resolves.toBeDefined();
+    });
+  });
 });
