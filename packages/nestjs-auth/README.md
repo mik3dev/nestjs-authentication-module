@@ -381,7 +381,7 @@ Runs after the token and CSRF checks and before the authorization decorators. Re
 |---|---|---|---|
 | HTTP (Express, Fastify) | `request` | `request.user` | |
 | GraphQL | `req` of the GraphQL context | `req.user` | Configure `context: ({ req }) => ({ req })`. Without `req` the guard answers 401. Subscriptions over websockets are not supported. |
-| socket.io | `client.handshake` | `client.data.user` | Nest does not run global guards on gateways: add `@UseGuards(JwtAuthGuard)` (or `JwtClientAuthGuard`) to the gateway. A denial throws and refuses the connection or message. |
+| socket.io | `client.handshake` | `client.data.user` | The global guard covers `@SubscribeMessage` handlers: each message is verified from the handshake (CSRF always checked for cookie tokens). With the global guard off, add `@UseGuards(JwtAuthGuard)` (or `JwtClientAuthGuard`) to the gateway; with it on, do not (the pipeline would run twice). A denial throws and refuses the message. **Guards do not run on `handleConnection`**: a client can connect unauthenticated, so apps that must refuse such connections do it themselves (for example disconnect in `handleConnection`). |
 | RPC / microservices, raw `ws` | not supported | | The guard denies with 401 unless the route is `@Public()`. `@CurrentUser()` in RPC only reads what your own guard stored in the RPC context. |
 
 `@CurrentUser()` returns the stored user, or `undefined` on a route without a guard; `@CurrentUser('sub')` returns one property (own properties only).

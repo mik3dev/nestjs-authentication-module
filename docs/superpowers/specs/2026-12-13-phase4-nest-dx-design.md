@@ -83,7 +83,7 @@ One `AuthGuard` class bound per module to that module's verifier and options (re
   7. Store the user (§4.5) and allow.
 - *My call:* `TokenVerifier` may change shape (constructor takes the extractor list; `verify` reports which extractor matched, e.g. `{ payload, fromCookie }`) so the guard can run the CSRF check; internal API, existing guard specs are updated.
 - `JwtAuthGuard` and `JwtClientAuthGuard` stay exported for per-route use when the global guard is off. They gain the same pipeline (extractors, CSRF, `validateUser`, authorization decorators) but do not read `@Public()`.
-- The global guard does not run on socket.io gateways (Nest does not apply global guards there); the app puts `@UseGuards(AuthGuard)` on the gateway. To make that injectable, each module exports a way to get its bound guard (builder decides the exact form: an exported class per module or a provider token). The same pipeline applies.
+- Corrected during implementation: the global guard (`APP_GUARD`) does run on socket.io message handlers (`@nestjs/websockets` builds its guards context from the application's global guards), so no `@UseGuards` is needed on a gateway while it is on; each message is verified from the handshake. With `globalGuard: false`, the app puts `@UseGuards(JwtAuthGuard)` / `@UseGuards(JwtClientAuthGuard)` on the gateway. Nest guards do not run on `handleConnection`: a client can connect unauthenticated, and apps that must refuse that do it themselves (for example disconnect in `handleConnection`). The same pipeline applies.
 
 ### 4.2 Authorization decorators
 - `@Roles(...roles)`: the token's `roles` claim (array of strings) must contain **at least one** of them.
