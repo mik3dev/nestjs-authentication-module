@@ -31,7 +31,7 @@ Change the import path, then check the breaking changes of `1.0.0-alpha`:
 
 - `accessTokenExpiresIn` and `refreshTokenExpiresIn` are required.
 - Options are validated at boot (see [Validation](#validation)).
-- Tokens must carry `sub` and `exp`. Access and refresh tokens are no longer interchangeable; refresh tokens issued by 0.x stop working.
+- Tokens must carry `sub` and `exp`. Access and refresh tokens are no longer interchangeable. Tokens issued by 0.x carry no `token_use` and are rejected everywhere (re-login needed).
 - `jwksUrl` must be `https` (or set `allowInsecureJwksUrl` for local development).
 
 ## Issuer (auth service)
@@ -136,9 +136,9 @@ AuthenticationClientModule.register({
 orders(@GetUser('sub') userId: string) {}
 ```
 
-The resource server rejects refresh tokens from this issuer and accepts third-party tokens that carry no `token_use` claim, as long as `iss`, `aud`, `sub`, `exp` and the signature check out.
+The resource server accepts only `token_use: access`. To also accept tokens from a third-party issuer that does not set `token_use`, pass `allowMissingTokenUse: true`; refresh tokens are rejected either way. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
 
-The remote key set is cached for 10 minutes and refetched at most once every 30 seconds, so tokens with random `kid`s cannot exhaust the JWKS budget and lock out valid users.
+The remote key set is cached for 10 minutes and refetched at most once every 30 seconds, so tokens with random `kid`s cannot exhaust the JWKS budget and lock out valid users. Known keys are served while a stale set refreshes in the background; if the JWKS is unreachable the cached keys stay in use and a warning is logged.
 
 ## Validation
 
@@ -148,7 +148,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - a key is not a valid PEM, is not RSA, or is shorter than 2048 bits
 - `publicKey` does not match `privateKey`
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
-- an `expiresIn` is missing or not positive
+- an `expiresIn` is missing, not positive, or a digit-only string (`"900"` means 900 ms to jsonwebtoken; use `900` or `"15m"`)
 - the resource server has neither `publicKey` nor `jwksUrl`, or `jwksUrl` is not `https` (unless `allowInsecureJwksUrl: true`)
 
 Error messages name the offending option and never include key material.
@@ -184,6 +184,7 @@ Error messages name the offending option and never include key material.
 | `publicKey` | `string?` | RSA PEM; alternative to `jwksUrl` |
 | `jwksUrl` | `string?` | https JWKS URL; wins if both are set |
 | `allowInsecureJwksUrl` | `boolean?` | Allow `http` JWKS; local development only |
+| `allowMissingTokenUse` | `boolean?` | Accept tokens without `token_use` (third-party issuers) |
 | `issuer` | `string` | Expected `iss` |
 | `audience` | `string` | Expected `aud` |
 

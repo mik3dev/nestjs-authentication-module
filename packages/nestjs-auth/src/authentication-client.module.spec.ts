@@ -25,9 +25,9 @@ describe('AuthenticationClientModule', () => {
   });
 
   it('register throws synchronously on invalid options', () => {
-    expect(() => AuthenticationClientModule.register({ ...jwksOptions, jwksUrl: 'http://x/jwks' })).toThrow(
-      /https/,
-    );
+    expect(() =>
+      AuthenticationClientModule.register({ ...jwksOptions, jwksUrl: 'http://x/jwks' }),
+    ).toThrow(/https/);
   });
 
   it('registerAsync calls the factory once and injects typed dependencies', async () => {
@@ -40,10 +40,17 @@ describe('AuthenticationClientModule', () => {
     @Module({ providers: [ConfigService], exports: [ConfigService] })
     class ConfigModule {}
 
-    const useFactory = vi.fn((config: ConfigService) => ({ ...jwksOptions, jwksUrl: config.get() }));
+    const useFactory = vi.fn((config: ConfigService) => ({
+      ...jwksOptions,
+      jwksUrl: config.get(),
+    }));
     const module = await Test.createTestingModule({
       imports: [
-        AuthenticationClientModule.registerAsync({ imports: [ConfigModule], inject: [ConfigService], useFactory }),
+        AuthenticationClientModule.registerAsync({
+          imports: [ConfigModule],
+          inject: [ConfigService],
+          useFactory,
+        }),
       ],
     }).compile();
 
@@ -54,7 +61,11 @@ describe('AuthenticationClientModule', () => {
   it('registerAsync fails boot on invalid options', async () => {
     await expect(
       Test.createTestingModule({
-        imports: [AuthenticationClientModule.registerAsync({ useFactory: () => ({ ...jwksOptions, issuer: '' }) })],
+        imports: [
+          AuthenticationClientModule.registerAsync({
+            useFactory: () => ({ ...jwksOptions, issuer: '' }),
+          }),
+        ],
       }).compile(),
     ).rejects.toThrow('issuer');
   });

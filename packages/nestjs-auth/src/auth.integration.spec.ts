@@ -65,7 +65,10 @@ const foreignSigner = (claims: object, opts: object = {}) =>
   });
 
 describe('issuer application', () => {
-  @Module({ imports: [AuthenticationModule.register(serverOptions)], controllers: [IssuerController] })
+  @Module({
+    imports: [AuthenticationModule.register(serverOptions)],
+    controllers: [IssuerController],
+  })
   class IssuerApp {}
 
   let app: INestApplication;
@@ -78,13 +81,19 @@ describe('issuer application', () => {
 
   it('accepts an access token and injects the user', async () => {
     const token = await auth.signAccessToken({ sub: 'u1', role: 'admin' });
-    const res = await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(200);
+    const res = await request(app.getHttpServer())
+      .get('/me')
+      .auth(token, { type: 'bearer' })
+      .expect(200);
     expect(res.body).toMatchObject({ sub: 'u1', role: 'admin', token_use: 'access' });
   });
 
   it('GetUser(property) returns one claim', async () => {
     const token = await auth.signAccessToken({ sub: 'u1' });
-    const res = await request(app.getHttpServer()).get('/me/sub').auth(token, { type: 'bearer' }).expect(200);
+    const res = await request(app.getHttpServer())
+      .get('/me/sub')
+      .auth(token, { type: 'bearer' })
+      .expect(200);
     expect(res.body).toEqual({ sub: 'u1' });
   });
 
@@ -100,7 +109,10 @@ describe('issuer application', () => {
 
   it('exchanges a refresh token from the refresh_token body field', async () => {
     const token = await auth.signRefreshToken({ sub: 'u1' });
-    const res = await request(app.getHttpServer()).post('/refresh').send({ refresh_token: token }).expect(201);
+    const res = await request(app.getHttpServer())
+      .post('/refresh')
+      .send({ refresh_token: token })
+      .expect(201);
     expect(typeof res.body.access_token).toBe('string');
   });
 
@@ -113,7 +125,10 @@ describe('issuer application', () => {
     ['wrong issuer', { issuer: 'evil' }],
     ['wrong audience', { audience: 'other-api' }],
   ])('rejects a token with %s', async (_, opts) => {
-    const token = await foreignSigner({ sub: 'u1', token_use: 'access' }, { expiresIn: '5m', ...opts });
+    const token = await foreignSigner(
+      { sub: 'u1', token_use: 'access' },
+      { expiresIn: '5m', ...opts },
+    );
     await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(401);
   });
 
@@ -160,28 +175,45 @@ describe('resource server validating via the issuer JWKS', () => {
 
   it('accepts an access token issued by the issuer', async () => {
     const token = await auth.signAccessToken({ sub: 'u1' });
-    const res = await request(resource.getHttpServer()).get('/orders').auth(token, { type: 'bearer' }).expect(200);
+    const res = await request(resource.getHttpServer())
+      .get('/orders')
+      .auth(token, { type: 'bearer' })
+      .expect(200);
     expect(res.body).toEqual({ owner: 'u1' });
   });
 
   it('rejects a refresh token', async () => {
     const token = await auth.signRefreshToken({ sub: 'u1' });
-    await request(resource.getHttpServer()).get('/orders').auth(token, { type: 'bearer' }).expect(401);
+    await request(resource.getHttpServer())
+      .get('/orders')
+      .auth(token, { type: 'bearer' })
+      .expect(401);
   });
 
   it('rejects a token without exp', async () => {
     const token = await foreignSigner({ sub: 'u1' });
-    await request(resource.getHttpServer()).get('/orders').auth(token, { type: 'bearer' }).expect(401);
+    await request(resource.getHttpServer())
+      .get('/orders')
+      .auth(token, { type: 'bearer' })
+      .expect(401);
   });
 
   it('rejects tokens with unknown kid without breaking valid ones', async () => {
     const junk = await Promise.all(
-      Array.from({ length: 10 }, (_, i) => foreignSigner({ sub: 'x' }, { expiresIn: '5m', keyid: `random-${i}` })),
+      Array.from({ length: 10 }, (_, i) =>
+        foreignSigner({ sub: 'x' }, { expiresIn: '5m', keyid: `random-${i}` }),
+      ),
     );
     for (const token of junk) {
-      await request(resource.getHttpServer()).get('/orders').auth(token, { type: 'bearer' }).expect(401);
+      await request(resource.getHttpServer())
+        .get('/orders')
+        .auth(token, { type: 'bearer' })
+        .expect(401);
     }
     const valid = await auth.signAccessToken({ sub: 'u1' });
-    await request(resource.getHttpServer()).get('/orders').auth(valid, { type: 'bearer' }).expect(200);
+    await request(resource.getHttpServer())
+      .get('/orders')
+      .auth(valid, { type: 'bearer' })
+      .expect(200);
   });
 });

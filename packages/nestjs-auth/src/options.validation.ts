@@ -71,10 +71,18 @@ function requireNonEmptyString(o: Fields, field: string, fail: (m: string) => ne
   }
 }
 
+/**
+ * Timespans jsonwebtoken (vercel/ms) reads as at least one second. Digit-only
+ * strings are milliseconds there ("900" = 0.9 s), so they are rejected, as are
+ * negative values and ms units.
+ */
+const TIMESPAN =
+  /^\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|y|yrs?|years?)$/i;
+
 function requireExpiresIn(o: Fields, field: string, fail: (m: string) => never): void {
   const value = o[field];
   const valid =
-    (typeof value === 'string' && value.trim() !== '') ||
+    (typeof value === 'string' && TIMESPAN.test(value.trim())) ||
     (typeof value === 'number' && Number.isFinite(value) && value > 0);
   if (!valid) fail(`${field} must be a positive number of seconds or a timespan string like "15m"`);
 }

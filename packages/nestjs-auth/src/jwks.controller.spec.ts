@@ -4,7 +4,9 @@ import { JwksController } from './jwks.controller';
 import type { JwksService } from './jwks.service';
 import { testPair } from './__fixtures__/keys';
 
-const service = (publicKey: string): JwksService & { getSigningKeys: ReturnType<typeof vi.fn> } => ({
+const service = (
+  publicKey: string,
+): JwksService & { getSigningKeys: ReturnType<typeof vi.fn> } => ({
   getSigningKeys: vi.fn(() => Promise.resolve([{ kid: 'k1', publicKey }])),
 });
 
@@ -14,7 +16,14 @@ describe('JwksController', () => {
     const expected = createPublicKey(testPair.publicKey).export({ format: 'jwk' });
 
     expect(keys).toHaveLength(1);
-    expect(keys[0]).toEqual({ kty: 'RSA', n: expected.n, e: expected.e, kid: 'k1', use: 'sig', alg: 'RS256' });
+    expect(keys[0]).toEqual({
+      kty: 'RSA',
+      n: expected.n,
+      e: expected.e,
+      kid: 'k1',
+      use: 'sig',
+      alg: 'RS256',
+    });
   });
 
   it('never publishes private components, even if given a private key', async () => {

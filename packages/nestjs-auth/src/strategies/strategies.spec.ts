@@ -6,7 +6,12 @@ import { JwtClientStrategy } from './jwt-client.strategy';
 import { rsaPair, serverOptions, clientOptions } from '../__fixtures__/keys';
 import { bearer, rejected, runStrategy } from '../__fixtures__/passport';
 
-type SignOpts = { expiresIn?: string | null; issuer?: string; audience?: string; privateKey?: string };
+type SignOpts = {
+  expiresIn?: string | null;
+  issuer?: string;
+  audience?: string;
+  privateKey?: string;
+};
 const access = { token_use: 'access' };
 const refresh = { token_use: 'refresh' };
 
@@ -40,7 +45,9 @@ describe.each(accessCases)('%s', (_, create) => {
   });
 
   it('rejects a token without exp', async () => {
-    expect(rejected(await check(await sign({ ...access, sub: 'u1' }, { expiresIn: null })))).toBe(true);
+    expect(rejected(await check(await sign({ ...access, sub: 'u1' }, { expiresIn: null })))).toBe(
+      true,
+    );
   });
 
   it('rejects a refresh token used as access token', async () => {
@@ -66,7 +73,8 @@ describe.each(accessCases)('%s', (_, create) => {
 
 describe('RefreshStrategy', () => {
   const strategy = new RefreshStrategy(serverOptions);
-  const check = (token: string) => runStrategy(strategy, { headers: {}, body: { refresh_token: token } });
+  const check = (token: string) =>
+    runStrategy(strategy, { headers: {}, body: { refresh_token: token } });
 
   it('reads the token from the refresh_token body field', async () => {
     expect(await check(await sign({ ...refresh, sub: 'u1' }))).toEqual({
@@ -75,7 +83,9 @@ describe('RefreshStrategy', () => {
   });
 
   it('rejects a token without exp', async () => {
-    expect(rejected(await check(await sign({ ...refresh, sub: 'u1' }, { expiresIn: null })))).toBe(true);
+    expect(rejected(await check(await sign({ ...refresh, sub: 'u1' }, { expiresIn: null })))).toBe(
+      true,
+    );
   });
 
   it.each([
@@ -88,19 +98,37 @@ describe('RefreshStrategy', () => {
 
 describe('token_use rules', () => {
   it('JwtStrategy (own issuer) requires token_use=access', async () => {
-    const outcome = await runStrategy(new JwtStrategy(serverOptions), bearer(await sign({ sub: 'u1' })));
+    const outcome = await runStrategy(
+      new JwtStrategy(serverOptions),
+      bearer(await sign({ sub: 'u1' })),
+    );
     expect(rejected(outcome)).toBe(true);
   });
 
-  it('JwtClientStrategy accepts third-party tokens without token_use', async () => {
-    const outcome = await runStrategy(new JwtClientStrategy(clientOptions), bearer(await sign({ sub: 'u1' })));
-    expect(outcome).toEqual({ user: expect.objectContaining({ sub: 'u1' }) });
+  it('JwtClientStrategy rejects tokens without token_use by default (0.x refresh tokens)', async () => {
+    const outcome = await runStrategy(
+      new JwtClientStrategy(clientOptions),
+      bearer(await sign({ sub: 'u1' })),
+    );
+    expect(rejected(outcome)).toBe(true);
+  });
+
+  it('JwtClientStrategy accepts tokens without token_use when allowMissingTokenUse is set', async () => {
+    const strategy = new JwtClientStrategy({ ...clientOptions, allowMissingTokenUse: true });
+    expect(await runStrategy(strategy, bearer(await sign({ sub: 'u1' })))).toEqual({
+      user: expect.objectContaining({ sub: 'u1' }),
+    });
+    expect(
+      rejected(await runStrategy(strategy, bearer(await sign({ ...refresh, sub: 'u1' })))),
+    ).toBe(true);
   });
 });
 
 describe('constructors validate options', () => {
   it('JwtClientStrategy requires publicKey or jwksUrl', () => {
-    expect(() => new JwtClientStrategy({ issuer: 'i', audience: 'a' })).toThrow(/publicKey or jwksUrl/);
+    expect(() => new JwtClientStrategy({ issuer: 'i', audience: 'a' })).toThrow(
+      /publicKey or jwksUrl/,
+    );
   });
 
   it('JwtStrategy rejects empty audience', () => {

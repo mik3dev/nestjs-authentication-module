@@ -9,7 +9,10 @@ const service = new AuthenticationService(
   serverOptions,
 );
 const decode = (token: string) =>
-  jwt.verify<Record<string, unknown>>(token, { algorithms: ['RS256'], publicKey: serverOptions.publicKey });
+  jwt.verify<Record<string, unknown>>(token, {
+    algorithms: ['RS256'],
+    publicKey: serverOptions.publicKey,
+  });
 
 describe('AuthenticationService', () => {
   it('signs an access token with iss, aud, exp and token_use=access', async () => {

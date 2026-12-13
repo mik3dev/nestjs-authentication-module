@@ -14,7 +14,10 @@ type Hooks = {
 };
 
 /** Runs a real passport strategy against a fake request and reports the outcome. */
-export function runStrategy(strategy: Strategy, req: Record<string, unknown>): Promise<StrategyOutcome> {
+export function runStrategy(
+  strategy: Strategy,
+  req: Record<string, unknown>,
+): Promise<StrategyOutcome> {
   return new Promise(resolve => {
     const hooked = Object.assign(Object.create(strategy) as Strategy & Hooks, {
       success: (user: unknown) => resolve({ user }),
@@ -27,7 +30,9 @@ export function runStrategy(strategy: Strategy, req: Record<string, unknown>): P
 
 /** True when the guard would answer 401: passport `fail`, or an UnauthorizedException from validate(). */
 export function rejected(outcome: StrategyOutcome): boolean {
-  return 'failed' in outcome || ('error' in outcome && outcome.error instanceof UnauthorizedException);
+  return (
+    'failed' in outcome || ('error' in outcome && outcome.error instanceof UnauthorizedException)
+  );
 }
 
 export const bearer = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });

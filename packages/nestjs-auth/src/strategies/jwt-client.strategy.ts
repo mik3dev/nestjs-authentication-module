@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy, type SecretOrKeyProvider } from 'passport-jwt';
 import { JwksClient } from 'jwks-rsa';
@@ -7,15 +7,14 @@ import { assertAuthClientModuleOptions } from '../options.validation';
 import { assertRequiredClaims, type TokenUseRule } from './claims';
 import { JwksKeyResolver } from './jwks-key-resolver';
 
-// Resource servers may accept third-party tokens (no token_use), but never our refresh tokens.
-const RULE: TokenUseRule = 'not-refresh';
-
 /**
  * Validates access tokens on a resource server, with a local public key or a
  * remote JWKS (`jwksUrl` wins when both are set).
  */
 @Injectable()
 export class JwtClientStrategy extends PassportStrategy(Strategy, 'jwt') {
+  private readonly rule: TokenUseRule;
+
   constructor(options: AuthClientModuleOptions) {
     assertAuthClientModuleOptions(options);
     const common = {
@@ -29,18 +28,28 @@ export class JwtClientStrategy extends PassportStrategy(Strategy, 'jwt') {
     } else {
       super({ ...common, secretOrKey: options.publicKey as string });
     }
+    // Third-party issuers may omit token_use; refresh tokens are never accepted.
+    this.rule = options.allowMissingTokenUse ? 'not-refresh' : 'access';
   }
 
   validate(payload: JwtPayload): JwtPayload {
-    return assertRequiredClaims(payload, RULE);
+    return assertRequiredClaims(payload, this.rule);
   }
 }
 
 function jwksKeyProvider(jwksUri: string): SecretOrKeyProvider {
   // jwks-rsa only fetches; caching and rate limiting live in JwksKeyResolver.
   const client = new JwksClient({ jwksUri, cache: false, rateLimit: false });
-  const resolver = new JwksKeyResolver(async () =>
-    (await client.getSigningKeys()).map(key => ({ kid: key.kid, publicKey: key.getPublicKey() })),
+  const logger = new Logger(JwtClientStrategy.name);
+  const resolver = new JwksKeyResolver(
+    async () =>
+      (await client.getSigningKeys()).map(key => ({ kid: key.kid, publicKey: key.getPublicKey() })),
+    {
+      onRefreshError: error =>
+        logger.warn(
+          `JWKS refresh failed, still using cached keys: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    },
   );
   return (_request, rawJwtToken: string, done) => {
     resolver.resolve(rawJwtToken).then(

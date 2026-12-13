@@ -27,7 +27,9 @@ export class JwksController {
     // ponytail: memoized for the process lifetime; phase 2 KeyStore invalidates on rotation.
     this.jwks ??= this.build().catch((error: unknown) => {
       this.jwks = undefined;
-      this.logger.error(`Error generating JWKS: ${error instanceof Error ? error.message : String(error)}`);
+      this.logger.error(
+        `Error generating JWKS: ${error instanceof Error ? error.message : String(error)}`,
+      );
       throw new Error('Error generating JWKS', { cause: error });
     });
     return this.jwks;

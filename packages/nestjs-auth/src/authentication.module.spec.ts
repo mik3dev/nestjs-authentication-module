@@ -35,7 +35,9 @@ describe('AuthenticationModule', () => {
     });
 
     it('throws synchronously on invalid options', () => {
-      expect(() => AuthenticationModule.register({ ...serverOptions, issuer: '' })).toThrow('issuer');
+      expect(() => AuthenticationModule.register({ ...serverOptions, issuer: '' })).toThrow(
+        'issuer',
+      );
     });
 
     it('registers JwksController only as a controller', () => {
@@ -69,7 +71,10 @@ describe('AuthenticationModule', () => {
           AuthenticationModule.registerAsync({
             imports: [ConfigModule],
             inject: [ConfigService],
-            useFactory: (config: ConfigService) => ({ ...serverOptions, issuer: config.get('ISSUER') }),
+            useFactory: (config: ConfigService) => ({
+              ...serverOptions,
+              issuer: config.get('ISSUER'),
+            }),
           }),
         ],
       }).compile();
@@ -83,7 +88,9 @@ describe('AuthenticationModule', () => {
       await expect(
         Test.createTestingModule({
           imports: [
-            AuthenticationModule.registerAsync({ useFactory: () => ({ ...serverOptions, audience: '' }) }),
+            AuthenticationModule.registerAsync({
+              useFactory: () => ({ ...serverOptions, audience: '' }),
+            }),
           ],
         }).compile(),
       ).rejects.toThrow('audience');

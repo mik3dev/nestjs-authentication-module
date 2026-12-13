@@ -15,7 +15,10 @@ export class AuthenticationClientModule {
   /** Registers the module with static options (validated immediately). */
   static register(options: AuthClientModuleOptions): DynamicModule {
     assertAuthClientModuleOptions(options);
-    return AuthenticationClientModule.build({ provide: AUTH_CLIENT_OPTIONS, useValue: options }, []);
+    return AuthenticationClientModule.build(
+      { provide: AUTH_CLIENT_OPTIONS, useValue: options },
+      [],
+    );
   }
 
   /** Registers the module with options from a factory, resolved once and validated at boot. */

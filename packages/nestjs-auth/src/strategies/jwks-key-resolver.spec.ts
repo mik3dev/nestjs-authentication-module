@@ -88,4 +88,28 @@ describe('JwksKeyResolver', () => {
     await Promise.all([resolver.resolve(raw), resolver.resolve(raw), resolver.resolve(raw)]);
     expect(fetchKeys).toHaveBeenCalledTimes(1);
   });
+
+  it('serves cached keys without waiting while a stale set refreshes', async () => {
+    const { resolver, fetchKeys, advance } = setup();
+    await resolver.resolve(token({ alg: 'RS256', kid: 'k1' }));
+    fetchKeys.mockImplementationOnce(() => new Promise<JwksKey[]>(() => {})); // JWKS host hangs
+    advance(10 * 60_000);
+    await expect(resolver.resolve(token({ alg: 'RS256', kid: 'k1' }))).resolves.toBe('PEM-1');
+    expect(fetchKeys).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps stale keys after a failed refresh and reports the failure', async () => {
+    let now = 0;
+    const onRefreshError = vi.fn();
+    const fetchKeys = vi.fn(() => Promise.resolve<JwksKey[]>([{ kid: 'k1', publicKey: 'PEM-1' }]));
+    const resolver = new JwksKeyResolver(fetchKeys, { now: () => now, onRefreshError });
+    await resolver.resolve(token({ alg: 'RS256', kid: 'k1' }));
+    fetchKeys.mockRejectedValueOnce(new Error('down'));
+    now += 10 * 60_000;
+    await expect(resolver.resolve(token({ alg: 'RS256', kid: 'k1' }))).resolves.toBe('PEM-1');
+    await vi.waitFor(() =>
+      expect(onRefreshError).toHaveBeenCalledWith(expect.objectContaining({ message: 'down' })),
+    );
+    await expect(resolver.resolve(token({ alg: 'RS256', kid: 'k1' }))).resolves.toBe('PEM-1');
+  });
 });

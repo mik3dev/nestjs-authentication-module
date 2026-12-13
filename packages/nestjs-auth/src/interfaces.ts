@@ -34,6 +34,11 @@ export interface AuthClientModuleOptions {
   jwksUrl?: string;
   /** Allow a non-https `jwksUrl`. Local development only. */
   allowInsecureJwksUrl?: boolean;
+  /**
+   * Accept tokens without a `token_use` claim (third-party issuers). Default
+   * false: only `token_use: access` is accepted. Refresh tokens are always rejected.
+   */
+  allowMissingTokenUse?: boolean;
   /** Expected issuer (`iss` claim). Required, non-empty. */
   issuer: string;
   /** Expected audience (`aud` claim). Required, non-empty. */

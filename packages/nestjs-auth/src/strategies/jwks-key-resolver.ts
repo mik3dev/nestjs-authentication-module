@@ -9,6 +9,8 @@ export interface JwksKeyResolverOptions {
   cooldownMs?: number;
   /** Key set age after which it is refreshed on the next request. Default 10 min. */
   maxAgeMs?: number;
+  /** Called when a refresh fails but cached keys keep being served (at most once per cooldown). */
+  onRefreshError?: (error: unknown) => void;
   /** Clock, injectable for tests. */
   now?: () => number;
 }
@@ -31,6 +33,7 @@ export class JwksKeyResolver {
   private readonly cooldownMs: number;
   private readonly maxAgeMs: number;
   private readonly now: () => number;
+  private readonly onRefreshError: (error: unknown) => void;
 
   constructor(
     private readonly fetchKeys: () => Promise<JwksKey[]>,
@@ -39,18 +42,22 @@ export class JwksKeyResolver {
     this.cooldownMs = options.cooldownMs ?? 30_000;
     this.maxAgeMs = options.maxAgeMs ?? 10 * 60_000;
     this.now = options.now ?? Date.now;
+    this.onRefreshError = options.onRefreshError ?? (() => {});
   }
 
   async resolve(rawJwt: string): Promise<string> {
     const kid = parseKid(rawJwt);
-    if (this.needsRefresh(kid)) await this.refresh();
+    if (this.fetchedAt !== undefined && this.hasKey(kid)) {
+      // Stale-while-revalidate: a known kid never waits on the network.
+      if (this.now() - this.fetchedAt >= this.maxAgeMs) void this.refresh().catch(() => {});
+      return this.select(kid);
+    }
+    await this.refresh();
     return this.select(kid);
   }
 
-  private needsRefresh(kid: string | undefined): boolean {
-    if (this.fetchedAt === undefined) return true;
-    if (this.now() - this.fetchedAt >= this.maxAgeMs) return true;
-    return kid !== undefined && !this.keys.has(kid);
+  private hasKey(kid: string | undefined): boolean {
+    return kid === undefined ? this.keys.size === 1 : this.keys.has(kid);
   }
 
   private refresh(): Promise<void> {
@@ -68,6 +75,7 @@ export class JwksKeyResolver {
       .catch((error: unknown) => {
         // Keep serving a stale key set if we have one; fail only when there is none.
         if (this.keys.size === 0) throw new Error('JWKS unavailable', { cause: error });
+        this.onRefreshError(error);
       })
       .finally(() => {
         this.inFlight = undefined;

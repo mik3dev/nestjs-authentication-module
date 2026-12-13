@@ -13,8 +13,10 @@ import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
  * @Get('username')
  * getUsername(@GetUser('username') username: string) {}
  */
-export const GetUser = createParamDecorator((property: string | undefined, ctx: ExecutionContext): unknown => {
-  // ponytail: HTTP only; GraphQL/WS/RPC context support lands in phase 4.
-  const { user } = ctx.switchToHttp().getRequest<{ user?: Record<string, unknown> }>();
-  return property ? user?.[property] : user;
-});
+export const GetUser = createParamDecorator(
+  (property: string | undefined, ctx: ExecutionContext): unknown => {
+    // ponytail: HTTP only; GraphQL/WS/RPC context support lands in phase 4.
+    const { user } = ctx.switchToHttp().getRequest<{ user?: Record<string, unknown> }>();
+    return property ? user?.[property] : user;
+  },
+);

@@ -17,7 +17,10 @@ export type TokenUseRule = TokenUse | 'not-refresh';
  * Claims every accepted token must carry. passport-jwt verifies `exp` only
  * when present, so a token without it would never expire.
  */
-export function assertRequiredClaims(payload: JwtPayload | undefined, rule: TokenUseRule): JwtPayload {
+export function assertRequiredClaims(
+  payload: JwtPayload | undefined,
+  rule: TokenUseRule,
+): JwtPayload {
   if (
     !payload ||
     typeof payload.sub !== 'string' ||

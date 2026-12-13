@@ -33,9 +33,26 @@ describe('assertAuthModuleOptions', () => {
     expect(() => assertAuthModuleOptions(server)).not.toThrow();
   });
 
+  it.each(['900', '-1h', '500ms', '15 parsecs'])(
+    'rejects expiresIn %j (not a positive timespan in seconds or more)',
+    value => {
+      expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).toThrow(
+        'accessTokenExpiresIn',
+      );
+    },
+  );
+
+  it.each(['15m', '7d', '1 hour', '30s'])('accepts expiresIn %j', value => {
+    expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).not.toThrow();
+  });
+
   it('accepts numeric expiresIn', () => {
     expect(() =>
-      assertAuthModuleOptions({ ...server, accessTokenExpiresIn: 900, refreshTokenExpiresIn: 604800 }),
+      assertAuthModuleOptions({
+        ...server,
+        accessTokenExpiresIn: 900,
+        refreshTokenExpiresIn: 604800,
+      }),
     ).not.toThrow();
   });
 
@@ -79,7 +96,11 @@ describe('assertAuthModuleOptions', () => {
   it(`rejects RSA keys shorter than ${MIN_RSA_MODULUS_LENGTH} bits`, () => {
     const weak = rsaPair(1024);
     expect(() =>
-      assertAuthModuleOptions({ ...server, privateKey: weak.privateKey, publicKey: weak.publicKey }),
+      assertAuthModuleOptions({
+        ...server,
+        privateKey: weak.privateKey,
+        publicKey: weak.publicKey,
+      }),
     ).toThrow(/2048/);
   });
 
@@ -129,7 +150,9 @@ describe('assertAuthClientModuleOptions', () => {
   it('rejects an http jwksUrl unless explicitly allowed', () => {
     const opts = { issuer: 'i', audience: 'a', jwksUrl: 'http://auth.local/jwks.json' };
     expect(() => assertAuthClientModuleOptions(opts)).toThrow(/https/);
-    expect(() => assertAuthClientModuleOptions({ ...opts, allowInsecureJwksUrl: true })).not.toThrow();
+    expect(() =>
+      assertAuthClientModuleOptions({ ...opts, allowInsecureJwksUrl: true }),
+    ).not.toThrow();
   });
 
   it('rejects a malformed jwksUrl', () => {
@@ -139,9 +162,9 @@ describe('assertAuthClientModuleOptions', () => {
   });
 
   it('rejects a weak public key', () => {
-    expect(() => assertAuthClientModuleOptions({ ...client, publicKey: rsaPair(1024).publicKey })).toThrow(
-      /2048/,
-    );
+    expect(() =>
+      assertAuthClientModuleOptions({ ...client, publicKey: rsaPair(1024).publicKey }),
+    ).toThrow(/2048/);
   });
 });
 
