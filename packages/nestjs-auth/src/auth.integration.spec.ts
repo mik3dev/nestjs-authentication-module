@@ -18,7 +18,8 @@ import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
-import { CurrentUser, Public } from './decorators';
+import { CurrentUser, Public, RequireAmr, Roles } from './decorators';
+import { fromBearerHeader, fromCookie } from './verification/extractors';
 import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
@@ -660,5 +661,126 @@ describe('access-token revocation end to end', () => {
       .get('/me')
       .auth(await accessToken(auth, 'u1'), { type: 'bearer' })
       .expect(200);
+  });
+});
+
+describe('issuer and resource server in one app', () => {
+  const ORIGIN = 'https://app.test';
+
+  @Controller()
+  class MixedController {
+    // Closed by the issuer's global guard (Bearer or the `at` cookie).
+    @Get('me')
+    me(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    @Post('settings')
+    settings(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    @Get('secure')
+    @RequireAmr('mfa')
+    secure(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    @Get('admin')
+    @Roles('admin')
+    admin(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    // Client tokens: skip the issuer's global guard, run the resource-server guard.
+    @Get('orders')
+    @Public()
+    @UseGuards(JwtClientAuthGuard)
+    orders(@CurrentUser('sub') sub: string) {
+      return { owner: sub };
+    }
+  }
+
+  @Module({
+    imports: [
+      AuthenticationModule.register({
+        ...serverOptions,
+        extractors: [fromBearerHeader, fromCookie('at', { allowedOrigins: [ORIGIN] })],
+      }),
+      AuthenticationClientModule.register({ ...clientOptions, globalGuard: false }),
+    ],
+    controllers: [MixedController],
+  })
+  class MixedApp {}
+
+  let app: INestApplication;
+  let auth: AuthenticationService;
+  beforeAll(async () => {
+    app = await start(MixedApp);
+    auth = app.get(AuthenticationService);
+  });
+  afterAll(() => app.close());
+
+  it('closes routes by default and accepts a Bearer token', async () => {
+    await request(app.getHttpServer()).get('/me').expect(401);
+    const token = await accessToken(auth, 'u1');
+    await get(app, '/me', token).expect(200, { sub: 'u1' });
+  });
+
+  it('a client-token route needs @Public() plus the client guard', async () => {
+    await request(app.getHttpServer()).get('/orders').expect(401);
+    const token = await accessToken(auth, 'u1');
+    await get(app, '/orders', token).expect(200, { owner: 'u1' });
+  });
+
+  it('cookie flow: safe method passes, POST needs an allowed Origin or same-origin', async () => {
+    const server = app.getHttpServer();
+    const cookie = `at=${await accessToken(auth, 'u1')}`;
+    await request(server).get('/me').set('Cookie', cookie).expect(200);
+    await request(server).post('/settings').set('Cookie', cookie).expect(403);
+    await request(server)
+      .post('/settings')
+      .set('Cookie', cookie)
+      .set('Origin', 'https://evil.test')
+      .expect(403);
+    await request(server).post('/settings').set('Cookie', cookie).set('Origin', ORIGIN).expect(201);
+    await request(server)
+      .post('/settings')
+      .set('Cookie', cookie)
+      .set('Sec-Fetch-Site', 'same-origin')
+      .expect(201);
+  });
+
+  it('a Bearer token is never CSRF-checked', async () => {
+    const token = await accessToken(auth, 'u1');
+    await request(app.getHttpServer())
+      .post('/settings')
+      .auth(token, { type: 'bearer' })
+      .expect(201);
+  });
+
+  it('@RequireAmr("mfa"): 403 with amr [pwd], 200 with [pwd, mfa]', async () => {
+    const pwd = (await auth.issueSession('u1', { amr: ['pwd'] })).accessToken;
+    const mfa = (await auth.issueSession('u1', { amr: ['pwd', 'mfa'] })).accessToken;
+    await get(app, '/secure', pwd).expect(403);
+    await get(app, '/secure', mfa).expect(200, { sub: 'u1' });
+  });
+
+  it('@Roles: 403 without the role, 200 with it', async () => {
+    const plain = (await auth.issueSession('u1', { amr: ['pwd'] })).accessToken;
+    const admin = (await auth.issueSession('u1', { amr: ['pwd'], roles: ['admin'] })).accessToken;
+    await get(app, '/admin', plain).expect(403);
+    await get(app, '/admin', admin).expect(200);
+  });
+
+  it('both modules with the global guard on fail at init', async () => {
+    @Module({
+      imports: [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register(clientOptions),
+      ],
+    })
+    class BothOn {}
+    await expect(start(BothOn)).rejects.toThrow(/both install the global guard/);
   });
 });
