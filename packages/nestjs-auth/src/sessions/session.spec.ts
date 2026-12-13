@@ -75,6 +75,59 @@ describe('toSessionData', () => {
     );
   });
 
+  class Point {
+    x = 1;
+  }
+  const nest = (levels: number): Record<string, unknown> => {
+    let value: Record<string, unknown> = {};
+    for (let i = 1; i < levels; i++) value = { a: value };
+    return value;
+  };
+
+  it.each([
+    ['a BigInt', 1n],
+    ['a function', () => 1],
+    ['a symbol', Symbol('s')],
+    ['undefined', undefined],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['a Date', new Date(0)],
+    ['a class instance', new Point()],
+    ['a Map', new Map()],
+    ['a nested BigInt', { a: { b: 1n } }],
+    ['a function in an array', [() => 1]],
+    ['undefined in an array', [1, undefined]],
+    ['a Date in a nested array', { a: [[new Date(0)]] }],
+  ])('rejects a claim value that is %s', (_, value) => {
+    expect(() => toSessionData('u1', { amr: ['pwd'], claims: { v: value } }, NOW)).toThrow(
+      new Error('invalid claims'),
+    );
+  });
+
+  it('rejects claims nested deeper than 32 levels, and a cycle', () => {
+    expect(() => toSessionData('u1', { amr: ['pwd'], claims: nest(32) }, NOW)).not.toThrow();
+    expect(() => toSessionData('u1', { amr: ['pwd'], claims: nest(33) }, NOW)).toThrow(
+      new Error('invalid claims'),
+    );
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => toSessionData('u1', { amr: ['pwd'], claims: cyclic }, NOW)).toThrow(
+      new Error('invalid claims'),
+    );
+  });
+
+  it('accepts JSON values: nested plain objects, arrays, null, strings, finite numbers, booleans', () => {
+    const claims = {
+      org: { id: 'o1', tags: ['a', { deep: null }], nullProto: Object.create(null) as object },
+      n: -1.5,
+      ok: true,
+      none: null,
+      list: [1, 'two', false, null, []],
+    };
+    expect(toSessionData('u1', { amr: ['pwd'], claims }, NOW).claims).toEqual(claims);
+  });
+
   it('copies arrays, so later caller mutation does not leak into the session', () => {
     const amr = ['pwd'];
     const roles = ['admin'];

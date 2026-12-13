@@ -25,6 +25,9 @@ import {
   AUTH_REVOCATION_STORE,
 } from './tokens';
 
+/** A family with less than this left cannot issue: a 0 s lifetime would be meaningless. */
+const MIN_FAMILY_REMAINING_MS = 1000;
+
 /** Every refresh failure looks the same, so the endpoint is not an oracle. */
 const unauthorized = () => new UnauthorizedException('Unauthorized');
 
@@ -72,8 +75,12 @@ export class AuthenticationService {
     }
     if (result.status !== 'ok') throw unauthorized();
     const { record } = result;
-    // Stores only keep the family deadline; it is enforced here.
-    if (record.familyExpiresAt !== undefined && now >= record.familyExpiresAt) {
+    // Stores only keep the family deadline; it is enforced here (the token is already burned).
+    // Written as !(>=) so a NaN deadline from a store fails closed.
+    if (
+      record.familyExpiresAt !== undefined &&
+      !(record.familyExpiresAt - now >= MIN_FAMILY_REMAINING_MS)
+    ) {
       throw unauthorized();
     }
     return this.issue(key, record.session, record.familyId, record.familyExpiresAt, now);
@@ -109,7 +116,10 @@ export class AuthenticationService {
     );
   }
 
-  /** Signs the access token, then saves the new refresh token before returning it. */
+  /**
+   * Signs the access token, then saves the new refresh token before returning it. Both
+   * lifetimes are capped by the family deadline, which callers keep at least 1 s away.
+   */
   private async issue(
     key: ManagedKey,
     session: SessionData,
@@ -119,7 +129,11 @@ export class AuthenticationService {
   ): Promise<Session> {
     const refreshTtlMs = toSeconds(this.options.refreshTokenExpiresIn) * 1000;
     const expiresAt = Math.min(now + refreshTtlMs, familyExpiresAt ?? Number.POSITIVE_INFINITY);
-    const expiresIn = toSeconds(this.options.accessTokenExpiresIn);
+    const accessTtlSec = toSeconds(this.options.accessTokenExpiresIn);
+    const expiresIn =
+      familyExpiresAt === undefined
+        ? accessTtlSec
+        : Math.min(accessTtlSec, Math.floor((familyExpiresAt - now) / 1000));
     const accessToken = await this.signAccessToken(key, session, expiresIn);
     const refreshToken = newRefreshToken();
     await this.refreshTokens.save({

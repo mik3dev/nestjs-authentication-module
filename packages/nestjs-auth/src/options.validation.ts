@@ -25,6 +25,10 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   };
   const o = asObject(options, fail);
 
+  // A client-only option on the issuer would silently do nothing: say where it belongs.
+  if (Object.hasOwn(o, 'allowGenericTyp')) {
+    fail('allowGenericTyp is an AuthenticationClientModule option');
+  }
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   requireExpiresIn(o, 'accessTokenExpiresIn', fail);
@@ -50,6 +54,10 @@ export function assertAuthClientModuleOptions(
   };
   const o = asObject(options, fail);
 
+  // Removed option: fail loudly instead of ignoring it, whatever its value.
+  if (Object.hasOwn(o, 'allowMissingTokenUse')) {
+    fail('allowMissingTokenUse was removed; use allowGenericTyp');
+  }
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   optionalClockTolerance(o, fail);

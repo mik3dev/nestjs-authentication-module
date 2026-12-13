@@ -9,9 +9,9 @@ export const ACCESS_TOKEN_TYP = 'at+jwt';
  * - `strict`: `sub` (non-empty string), `exp`, `iat` (numbers) and `jti` (non-empty string),
  *   as this module's issuer sets them.
  * - `generic`: `sub` and `exp` as above; `iat` and `jti` are optional but type-checked when
- *   present (third-party issuers that do not set them). A `token_use: 'refresh'` claim is
- *   rejected: some third-party issuers (e.g. Cognito) mark refresh tokens only this way, and
- *   generic mode accepts typ `JWT` or no typ.
+ *   present (third-party issuers that do not set them). A present `token_use` must be
+ *   `'access'`: some third-party issuers (e.g. Cognito) mark refresh or ID tokens only this
+ *   way, and generic mode accepts typ `JWT` or no typ.
  */
 export type ClaimRule = 'strict' | 'generic';
 
@@ -26,7 +26,7 @@ export function assertRequiredClaims(payload: JwtPayload, rule: ClaimRule): JwtP
     typeof payload.exp !== 'number' ||
     !(typeof payload.iat === 'number' || (optional && payload.iat === undefined)) ||
     !(isNonEmptyString(payload.jti) || (optional && payload.jti === undefined)) ||
-    (optional && payload.token_use === 'refresh')
+    (optional && payload.token_use !== undefined && payload.token_use !== 'access')
   ) {
     throw new UnauthorizedException('Unauthorized');
   }

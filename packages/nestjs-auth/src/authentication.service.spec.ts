@@ -323,8 +323,62 @@ describe('AuthenticationService.refreshSession', () => {
     const token = 'a'.repeat(43);
     clock = T0 + 3600 * SEC;
     await expect(service.refreshSession(token)).rejects.toBeInstanceOf(UnauthorizedException);
-    clock = T0 + 3600 * SEC - 1;
-    await expect(service.refreshSession(token)).resolves.toBeDefined();
+    clock = T0 + 3600 * SEC - SEC;
+    await expect(service.refreshSession(token)).resolves.toMatchObject({
+      expiresIn: 1,
+      refreshExpiresIn: 1,
+    });
+  });
+
+  it('a store returning a NaN familyExpiresAt fails closed (401)', async () => {
+    const record: RefreshTokenRecord = {
+      tokenHash: 'h',
+      familyId: 'f',
+      expiresAt: T0 + 7 * DAY,
+      familyExpiresAt: Number.NaN,
+      session: { subject: 'u1', amr: ['pwd'], authTimeSec: 0, claims: {} },
+    };
+    const lenient: RefreshTokenStore = {
+      save: vi.fn(async () => undefined),
+      consume: async () => ({ status: 'ok', record }),
+      revokeFamily: async () => undefined,
+      revokeSubject: async () => undefined,
+    };
+    const service = await setup({ refreshTokenStore: lenient });
+    await expect(service.refreshSession('a'.repeat(43))).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(lenient.save).not.toHaveBeenCalled();
+  });
+
+  it('access expiresIn and JWT exp are capped by sessionMaxAge', async () => {
+    const service = await setup({ sessionMaxAge: '10m' });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'] });
+    expect(s0.expiresIn).toBe(600);
+    const c0 = await verify(s0.accessToken);
+    expect((c0.exp as number) - (c0.iat as number)).toBe(600);
+
+    clock = T0 + 9 * 60 * SEC;
+    const s1 = await service.refreshSession(s0.refreshToken);
+    expect(s1.expiresIn).toBeLessThanOrEqual(60);
+    expect(s1.expiresIn).toBe(60);
+    expect(s1.refreshExpiresIn).toBe(60);
+    const c1 = await verify(s1.accessToken);
+    expect((c1.exp as number) - (c1.iat as number)).toBeLessThanOrEqual(60);
+    expect((c1.exp as number) - (c1.iat as number)).toBe(s1.expiresIn);
+  });
+
+  it('refresh with less than 1 s to the family deadline is 401', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store, sessionMaxAge: '10m' });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'] });
+    clock = T0 + 10 * 60 * SEC - 999;
+    await expect(service.refreshSession(s0.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    // The token was consumed: no successor is saved.
+    expect(store.consume).toHaveBeenCalledTimes(1);
+    expect(store.save).toHaveBeenCalledTimes(1);
   });
 
   it('refreshSession works when a store returns session.claims as a class instance', async () => {

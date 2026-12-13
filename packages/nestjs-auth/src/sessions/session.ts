@@ -48,6 +48,8 @@ export const RESERVED_CLAIMS: readonly string[] = Object.freeze([
 /** 32 bytes in base64url (no padding). */
 export const REFRESH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const REFRESH_TOKEN_LENGTH = 43;
+/** Nesting limit for caller claims (the claims object itself is level 1); also stops cycles. */
+const MAX_CLAIMS_DEPTH = 32;
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
@@ -96,13 +98,41 @@ function normalizeScope(scope: unknown): string {
   throw new Error('invalid scope');
 }
 
-/** Caller input: claims must be a plain (or null-prototype) object. */
+/**
+ * Caller input: claims must be a plain (or null-prototype) object holding only JSON values,
+ * so what is signed is what a store can round-trip.
+ */
 function copyClaims(claims: unknown): Record<string, unknown> {
   if (claims === undefined) return {};
-  if (typeof claims !== 'object' || claims === null || !isPlainPrototype(claims)) {
+  if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) {
     throw new Error('invalid claims');
   }
+  assertJsonValue(claims, 1);
   return filterClaims(claims);
+}
+
+/**
+ * Accepts a string, a finite number, a boolean, `null`, an array or a plain (or
+ * null-prototype) object, recursively, up to `MAX_CLAIMS_DEPTH` levels of nesting.
+ * Anything else (BigInt, function, symbol, `undefined`, NaN, Infinity, Date, class
+ * instance, array hole) throws `Error('invalid claims')`.
+ */
+function assertJsonValue(value: unknown, depth: number): void {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return;
+    throw new Error('invalid claims');
+  }
+  if (typeof value !== 'object' || depth > MAX_CLAIMS_DEPTH) throw new Error('invalid claims');
+  if (Array.isArray(value)) {
+    // Index loop, not for-of over keys: holes read as undefined and are rejected.
+    for (let i = 0; i < value.length; i++) assertJsonValue(value[i], depth + 1);
+    return;
+  }
+  if (!isPlainPrototype(value)) throw new Error('invalid claims');
+  for (const name of Object.keys(value)) {
+    assertJsonValue((value as Record<string, unknown>)[name], depth + 1);
+  }
 }
 
 /**

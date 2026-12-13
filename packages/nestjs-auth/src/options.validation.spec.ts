@@ -246,6 +246,23 @@ describe('client boolean options', () => {
   });
 });
 
+describe('removed and misplaced options', () => {
+  it.each([true, false])(
+    'client rejects allowMissingTokenUse with the migration hint (%s)',
+    value => {
+      expect(() =>
+        assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+      ).toThrow('allowMissingTokenUse was removed; use allowGenericTyp');
+    },
+  );
+
+  it.each([true, false])('issuer rejects allowGenericTyp with the hint (%s)', value => {
+    expect(() => assertAuthModuleOptions({ ...server, allowGenericTyp: value })).toThrow(
+      'allowGenericTyp is an AuthenticationClientModule option',
+    );
+  });
+});
+
 describe('clockToleranceSec', () => {
   it.each([0, 30, 300])('accepts %s', value => {
     expect(() => assertAuthModuleOptions({ ...server, clockToleranceSec: value })).not.toThrow();

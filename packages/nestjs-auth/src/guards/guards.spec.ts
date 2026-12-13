@@ -221,6 +221,28 @@ describe('typ and claim rules', () => {
     expect(await run(guard, bearer(access))).not.toBeInstanceOf(Error);
   });
 
+  it('generic mode rejects token_use id', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    const token = await typed('JWT', { token_use: 'id' });
+    expect(rejected(await run(guard, bearer(token)))).toBe(true);
+  });
+
+  it('generic mode rejects token_use 123', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    const token = await typed('JWT', { token_use: 123 });
+    expect(rejected(await run(guard, bearer(token)))).toBe(true);
+  });
+
+  it('generic mode accepts absent token_use and token_use access', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    for (const extra of [{}, { token_use: 'access' }]) {
+      for (const typ of ['JWT', undefined, 'at+jwt']) {
+        const outcome = await run(guard, bearer(await typed(typ, extra)));
+        expect(outcome).not.toBeInstanceOf(Error);
+      }
+    }
+  });
+
   it('JwtClientAuthGuard with allowGenericTyp still requires sub and exp', async () => {
     const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
     for (const override of [{ sub: undefined }, { exp: undefined }]) {

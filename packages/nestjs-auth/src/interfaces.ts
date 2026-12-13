@@ -65,7 +65,8 @@ export interface AuthClientModuleOptions {
    * Also accept generic JWTs from third-party issuers: header `typ` `JWT` or missing, and
    * `iat` / `jti` optional (still type-checked when present). Default false: only
    * `typ: at+jwt` with `sub`, `exp`, `iat` and `jti` is accepted. Any other `typ`
-   * (such as `refresh+jwt`) is always rejected, and so is a `token_use: 'refresh'` claim.
+   * (such as `refresh+jwt`) is always rejected. In generic mode a `token_use` claim, when
+   * present, must be `'access'` (so `'id'`, `'refresh'` or a non-string value is rejected).
    */
   allowGenericTyp?: boolean;
   /** Expected issuer (`iss` claim). Required, non-empty. */
