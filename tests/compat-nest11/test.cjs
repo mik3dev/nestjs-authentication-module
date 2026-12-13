@@ -18,4 +18,13 @@ nodeTest.test('library sees the consumer Nest 11 (no duplicate Nest)', () => {
   assert.equal(libRequire('@nestjs/core/package.json').version.split('.')[0], '11');
 });
 
+nodeTest.test('library resolves the same @nestjs/core instance as the consumer', () => {
+  const { realpathSync } = require('node:fs');
+  const libRequire = createRequire(require.resolve('@mik3dev/nestjs-auth'));
+  assert.equal(
+    realpathSync(libRequire.resolve('@nestjs/core/package.json')),
+    realpathSync(require.resolve('@nestjs/core/package.json')),
+  );
+});
+
 registerCases(nodeTest, { buildApp, nest, auth, request: require('supertest') });

@@ -10,6 +10,8 @@ strictDepBuilds: true
 allowBuilds:
   '@swc/core': false
 
-# Re-copy injected workspace packages (tests/compat-*) after they build.
+# Re-copy injected workspace packages (tests/compat-*) after they build. pnpm only
+# injects a real copy when the consumer's peers differ from the library's devDeps
+# (true for Nest 11); otherwise it links. scripts/check-dist-imports.mjs covers the gap.
 syncInjectedDepsAfterScripts:
   - build

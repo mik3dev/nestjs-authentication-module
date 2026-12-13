@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as nodeTest from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
 import * as common from '@nestjs/common';
 import * as core from '@nestjs/core';
 import * as auth from '@mik3dev/nestjs-auth';
@@ -19,6 +20,15 @@ nodeTest.test('resolves the ESM build', () => {
 nodeTest.test('library sees the consumer Nest 12 (no duplicate Nest)', () => {
   const libRequire = createRequire(fileURLToPath(resolved));
   assert.equal(libRequire('@nestjs/core/package.json').version.split('.')[0], '12');
+});
+
+nodeTest.test('library resolves the same @nestjs/core instance as the consumer', () => {
+  const libRequire = createRequire(fileURLToPath(resolved));
+  const own = createRequire(import.meta.url);
+  assert.equal(
+    realpathSync(libRequire.resolve('@nestjs/core/package.json')),
+    realpathSync(own.resolve('@nestjs/core/package.json')),
+  );
 });
 
 cases.registerCases(nodeTest, { buildApp: fixture.buildApp, nest: { common, core }, auth, request });
