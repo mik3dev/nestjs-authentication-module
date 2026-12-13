@@ -15,20 +15,23 @@ interface JwksService {
 }
 
 // Mock node-jose to prevent actual PEM conversion
-vi.mock('node-jose', () => ({
-  JWK: {
-    asKey: vi.fn().mockImplementation(() => ({
-      toJSON: vi.fn().mockReturnValue({
-        kid: 'test-key-1',
-        kty: 'RSA',
-        use: 'sig',
-        alg: 'RS256',
-        n: 'test-modulus',
-        e: 'AQAB',
-      }),
-    })),
-  },
-}));
+vi.mock('node-jose', () => {
+  const jose = {
+    JWK: {
+      asKey: vi.fn().mockImplementation(() => ({
+        toJSON: vi.fn().mockReturnValue({
+          kid: 'test-key-1',
+          kty: 'RSA',
+          use: 'sig',
+          alg: 'RS256',
+          n: 'test-modulus',
+          e: 'AQAB',
+        }),
+      })),
+    },
+  };
+  return { default: jose, ...jose };
+});
 
 describe('JwksController', () => {
   let controller: JwksController;
@@ -39,11 +42,15 @@ describe('JwksController', () => {
     // Mock implementation of the JWKS service
     const mockJwksService: JwksService = {
       getSigningKeys: vi.fn().mockImplementation(() => {
-        return Promise.resolve([{
-          kid: 'test-key-1',
-          getPublicKey: () => '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
-          publicKey: '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
-        }]);
+        return Promise.resolve([
+          {
+            kid: 'test-key-1',
+            getPublicKey: () =>
+              '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
+            publicKey:
+              '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----',
+          },
+        ]);
       }),
     };
 
@@ -63,7 +70,7 @@ describe('JwksController', () => {
     controller = module.get<JwksController>(JwksController);
     jwksService = module.get<JwksService>('JWKS_SERVICE');
   });
-  
+
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -81,7 +88,7 @@ describe('JwksController', () => {
       expect(result).toBeDefined();
       expect(result.keys).toBeDefined();
       expect(Array.isArray(result.keys)).toBe(true);
-      
+
       if (result.keys.length > 0) {
         const key = result.keys[0];
         expect(key.kid).toBeDefined();

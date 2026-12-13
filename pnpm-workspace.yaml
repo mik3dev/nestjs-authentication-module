@@ -9,3 +9,7 @@ blockExoticSubdeps: true
 strictDepBuilds: true
 allowBuilds:
   '@swc/core': false
+
+# Re-copy injected workspace packages (tests/compat-*) after they build.
+syncInjectedDepsAfterScripts:
+  - build

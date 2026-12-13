@@ -1,5 +1,6 @@
 import { Controller, Get, Inject, Logger } from '@nestjs/common';
-import * as jose from 'node-jose';
+// Default import: node-jose is CommonJS, its ESM namespace exposes no named `JWK`.
+import jose from 'node-jose';
 
 // Interface for JWKS service
 interface JwksService {
