@@ -125,7 +125,7 @@ describe('RemoteJwks', () => {
     const remote = new RemoteJwks('https://issuer.example/jwks', { now: () => now, fetch });
 
     await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
-    await expect(remote.resolver(header('k1'))).rejects.toThrow();
+    await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
     expect(fetch).toHaveBeenCalledTimes(1);
 
     now += 30_000;
@@ -166,6 +166,43 @@ describe('RemoteJwks', () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('down'));
     const remote = new RemoteJwks('https://issuer.example/jwks', { fetch });
     await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+  });
+
+  describe('maxStaleMs', () => {
+    const HOUR = 3_600_000;
+
+    it('serves stale keys until maxStaleMs, then fails closed', async () => {
+      const { remote, fetch, advance } = await setup();
+      await remote.resolver(header('k1')); // fetchedAt = 0
+      fetch.mockRejectedValue(new Error('blocked'));
+      advance(HOUR - 1);
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+      advance(1);
+      await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+      // Still closed while the endpoint stays blocked, even for the formerly known kid.
+      advance(60_000);
+      await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+    });
+
+    it('restores resolution once a refresh succeeds after expiry', async () => {
+      const { remote, fetch, advance } = await setup();
+      await remote.resolver(header('k1'));
+      fetch.mockRejectedValueOnce(new Error('blocked'));
+      advance(HOUR);
+      await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
+      advance(30_000);
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+    });
+
+    it('resets the stale window on a successful refresh', async () => {
+      const { remote, advance } = await setup();
+      await remote.resolver(header('k1')); // fetchedAt = 0
+      advance(10 * 60_000);
+      await remote.resolver(header('k1')); // SWR refresh succeeds in the background
+      await new Promise(resolve => setTimeout(resolve, 0)); // let the refresh settle
+      advance(HOUR - 1); // past the first fetch's window, inside the second's
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+    });
   });
 
   describe('hostile endpoint', () => {

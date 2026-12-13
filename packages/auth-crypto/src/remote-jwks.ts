@@ -11,6 +11,12 @@ export interface RemoteJwksOptions {
   cooldownMs?: number;
   /** Key set age after which it is refreshed on the next request. Default 10 min. */
   maxAgeMs?: number;
+  /**
+   * Longest a cached key set is served without a successful refresh. Past it the set is dropped
+   * and resolution fails closed until a refresh succeeds, so blocking the endpoint cannot keep a
+   * removed or compromised key valid forever. Default 1 h.
+   */
+  maxStaleMs?: number;
   /** Abort a fetch slower than this. Default 5 s. */
   timeoutMs?: number;
   /** Reject a response body larger than this. Default 64 KiB. */
@@ -63,6 +69,7 @@ export class RemoteJwks {
   private readonly algorithms: readonly SigningAlgorithm[];
   private readonly cooldownMs: number;
   private readonly maxAgeMs: number;
+  private readonly maxStaleMs: number;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly onRefreshError: (error: unknown) => void;
@@ -76,6 +83,7 @@ export class RemoteJwks {
     this.algorithms = options.algorithms ?? SIGNING_ALGORITHMS;
     this.cooldownMs = options.cooldownMs ?? 30_000;
     this.maxAgeMs = options.maxAgeMs ?? 10 * 60_000;
+    this.maxStaleMs = options.maxStaleMs ?? 3_600_000;
     this.timeoutMs = options.timeoutMs ?? 5_000;
     this.maxBytes = options.maxBytes ?? 65_536;
     this.onRefreshError = options.onRefreshError ?? (() => {});
@@ -93,17 +101,27 @@ export class RemoteJwks {
     if (typeof kid !== 'string' || kid === '') {
       throw new TokenError({ cause: { name: 'MissingKid' } });
     }
+    this.expireStaleKeys();
     if (this.fetchedAt !== undefined && this.keys.has(kid)) {
       // Stale-while-revalidate: a known kid never waits on the network.
       if (this.now() - this.fetchedAt >= this.maxAgeMs) void this.refresh().catch(() => {});
     } else {
       await this.refresh();
+      // Nothing cached (cold start, or expired and not yet refreshed): fail closed.
+      if (this.keys.size === 0) throw new Error('JWKS unavailable');
     }
     const key = this.keys.get(kid);
     if (key === undefined) throw new TokenError({ cause: { name: 'UnknownKid' } });
     // A key is only ever used with the alg it was published for.
     if (key.alg !== alg) throw new TokenError({ cause: { name: 'AlgorithmMismatch' } });
     return key.publicKey;
+  }
+
+  private expireStaleKeys(): void {
+    if (this.fetchedAt !== undefined && this.now() - this.fetchedAt >= this.maxStaleMs) {
+      this.keys = new Map();
+      this.fetchedAt = undefined;
+    }
   }
 
   private refresh(): Promise<void> {
