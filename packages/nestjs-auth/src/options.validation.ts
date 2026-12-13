@@ -1,5 +1,6 @@
 import { SIGNING_ALGORITHMS } from '@mik3dev/auth-crypto';
 import type { AuthClientModuleOptions, AuthModuleOptions } from './interfaces';
+import { toSeconds } from './sessions/duration';
 
 /** Upper bound for `clockToleranceSec`: more skew than this hides a broken clock. */
 export const MAX_CLOCK_TOLERANCE_SEC = 300;
@@ -24,11 +25,18 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   };
   const o = asObject(options, fail);
 
+  // A client-only option on the issuer would silently do nothing: say where it belongs.
+  if (Object.hasOwn(o, 'allowGenericTyp')) {
+    fail('allowGenericTyp is an AuthenticationClientModule option');
+  }
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   requireExpiresIn(o, 'accessTokenExpiresIn', fail);
   requireExpiresIn(o, 'refreshTokenExpiresIn', fail);
+  if (o.sessionMaxAge !== undefined) requireExpiresIn(o, 'sessionMaxAge', fail);
+  if (o.refreshTokenStore !== undefined) requireRefreshTokenStore(o.refreshTokenStore, fail);
   optionalClockTolerance(o, fail);
+  if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
 
   if ((o.keys === undefined) === (o.keyStore === undefined)) {
     fail('exactly one of keys or keyStore must be provided');
@@ -46,11 +54,16 @@ export function assertAuthClientModuleOptions(
   };
   const o = asObject(options, fail);
 
+  // Removed option: fail loudly instead of ignoring it, whatever its value.
+  if (Object.hasOwn(o, 'allowMissingTokenUse')) {
+    fail('allowMissingTokenUse was removed; use allowGenericTyp');
+  }
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   optionalClockTolerance(o, fail);
+  if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
   // A string such as "false" is truthy: reject it instead of enabling the weaker rule.
-  optionalBoolean(o, 'allowMissingTokenUse', fail);
+  optionalBoolean(o, 'allowGenericTyp', fail);
   optionalBoolean(o, 'allowInsecureJwksUrl', fail);
   if (o.algorithms !== undefined) requireAlgorithms(o.algorithms, fail);
 
@@ -79,20 +92,16 @@ function requireNonEmptyString(o: Fields, field: string, fail: Fail): void {
   }
 }
 
-/**
- * The exact timespan grammar jose parses (single optional space, no surrounding whitespace),
- * without signs or "ago"/"from now": lifetimes are always in the future. Digit-only strings
- * are rejected on purpose (they meant milliseconds in jsonwebtoken).
- */
-const TIMESPAN =
-  /^(\d+|\d+\.\d+) ?(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)$/i;
-
 function requireExpiresIn(o: Fields, field: string, fail: Fail): void {
   const value = o[field];
-  const match = typeof value === 'string' ? TIMESPAN.exec(value) : null;
-  const valid =
-    (match !== null && Number.parseFloat(match[1]) > 0) ||
-    (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+  let valid = false;
+  if (typeof value === 'string' || typeof value === 'number') {
+    try {
+      valid = toSeconds(value) >= 1;
+    } catch {
+      valid = false;
+    }
+  }
   if (!valid) {
     fail(`${field} must be a positive whole number of seconds or a timespan string like "15m"`);
   }
@@ -135,6 +144,29 @@ function requireKeyStore(store: unknown, fail: Fail): void {
     typeof s.getVerificationKeys !== 'function'
   ) {
     fail('keyStore must expose getActiveSigningKey() and getVerificationKeys()');
+  }
+}
+
+function requireRefreshTokenStore(store: unknown, fail: Fail): void {
+  const s = store as Fields | null;
+  if (
+    typeof s !== 'object' ||
+    s === null ||
+    !['save', 'consume', 'revokeFamily', 'revokeSubject'].every(m => typeof s[m] === 'function')
+  ) {
+    fail('refreshTokenStore must expose save(), consume(), revokeFamily() and revokeSubject()');
+  }
+}
+
+function requireRevocationStore(store: unknown, fail: Fail): void {
+  const s = store as Fields | null;
+  if (
+    typeof s !== 'object' ||
+    s === null ||
+    typeof s.revoke !== 'function' ||
+    typeof s.isRevoked !== 'function'
+  ) {
+    fail('revocationStore must expose revoke() and isRevoked()');
   }
 }
 

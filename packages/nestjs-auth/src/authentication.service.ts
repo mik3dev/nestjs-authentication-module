@@ -1,45 +1,175 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { signJwt, type ExpiresIn, type KeyStore } from '@mik3dev/auth-crypto';
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { signJwt, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
+import { MAX_CLOCK_TOLERANCE_SEC } from './options.validation';
 import type { AuthModuleOptions, JwtPayload } from './interfaces';
-import { TOKEN_USE_CLAIM, type TokenUse } from './verification/claims';
-import { AUTH_KEY_STORE, AUTH_MODULE_OPTIONS } from './tokens';
+import type { TokenRevocationStore } from './sessions/token-revocation-store';
+import { ACCESS_TOKEN_TYP } from './verification/claims';
+import { toSeconds } from './sessions/duration';
+import type { RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
+import {
+  accessTokenClaims,
+  assertSubject,
+  hashRefreshToken,
+  isRefreshTokenShape,
+  newRefreshToken,
+  toSessionData,
+  type IssueSessionOptions,
+  type Session,
+} from './sessions/session';
+import {
+  AUTH_CLOCK,
+  AUTH_KEY_STORE,
+  AUTH_MODULE_OPTIONS,
+  AUTH_REFRESH_TOKEN_STORE,
+  AUTH_REVOCATION_STORE,
+} from './tokens';
 
-/** Claims set by the service from its options; caller values are discarded. */
-const RESERVED_CLAIMS = ['iss', 'aud', 'exp', 'iat', 'nbf', TOKEN_USE_CLAIM] as const;
+/** A family with less than this left cannot issue: a 0 s lifetime would be meaningless. */
+const MIN_FAMILY_REMAINING_MS = 1000;
 
-/** Issues access and refresh tokens, signed by the key store's active key. */
+/** Every refresh failure looks the same, so the endpoint is not an oracle. */
+const unauthorized = () => new UnauthorizedException('Unauthorized');
+
+/**
+ * Issues sessions: a short-lived access token (signed by the key store's active key) plus an
+ * opaque, single-use refresh token that rotates on every refresh. Store and key-store errors
+ * propagate unchanged; only token failures are 401.
+ */
 @Injectable()
 export class AuthenticationService {
+  private readonly logger = new Logger(AuthenticationService.name);
+
   constructor(
-    @Inject(AUTH_KEY_STORE) private readonly store: KeyStore,
+    @Inject(AUTH_KEY_STORE) private readonly keyStore: KeyStore,
     @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
+    @Inject(AUTH_REFRESH_TOKEN_STORE) private readonly refreshTokens: RefreshTokenStore,
+    @Inject(AUTH_CLOCK) private readonly clock: () => number,
+    @Inject(AUTH_REVOCATION_STORE) private readonly revocation?: TokenRevocationStore,
   ) {}
 
-  /** Signs a short-lived access token (`token_use: access`). */
-  signAccessToken(payload: JwtPayload): Promise<string> {
-    return this.sign(payload, 'access', this.options.accessTokenExpiresIn);
+  /** Starts a session (one refresh family) after the app has authenticated `subject`. */
+  async issueSession(subject: string, options: IssueSessionOptions): Promise<Session> {
+    const now = this.clock();
+    const session = toSessionData(subject, options, now);
+    const key = await this.keyStore.getActiveSigningKey();
+    const maxAge = this.options.sessionMaxAge;
+    const familyExpiresAt = maxAge === undefined ? undefined : now + toSeconds(maxAge) * 1000;
+    return this.issue(key, session, randomUUID(), familyExpiresAt, now);
   }
 
-  /** Signs a refresh token (`token_use: refresh`), accepted only by `JwtRefreshGuard`. */
-  signRefreshToken(payload: JwtPayload): Promise<string> {
-    return this.sign(payload, 'refresh', this.options.refreshTokenExpiresIn);
-  }
-
-  private async sign(payload: JwtPayload, use: TokenUse, expiresIn: ExpiresIn): Promise<string> {
-    // Verifiers reject tokens without a usable sub, so never issue one.
-    if (typeof payload?.sub !== 'string' || payload.sub === '') {
-      throw new Error('payload.sub must be a non-empty string');
+  /**
+   * Consumes `refreshToken` and returns a new session in the same family. A replayed token
+   * revokes the whole family. Every token failure is `UnauthorizedException('Unauthorized')`.
+   */
+  async refreshSession(refreshToken: unknown): Promise<Session> {
+    if (!isRefreshTokenShape(refreshToken)) throw unauthorized();
+    // Fetch the key first: a key-store outage must not burn the presented token.
+    const key = await this.keyStore.getActiveSigningKey();
+    const now = this.clock();
+    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), now);
+    if (result.status === 'reused') {
+      await this.refreshTokens.revokeFamily(result.familyId);
+      this.logger.warn('Refresh token reuse detected');
+      throw unauthorized();
     }
-    const claims: Record<string, unknown> = Object.fromEntries(
-      Object.entries(payload).filter(
-        ([name]) => !(RESERVED_CLAIMS as readonly string[]).includes(name),
-      ),
+    if (result.status !== 'ok') throw unauthorized();
+    const { record } = result;
+    // Stores only keep the family deadline; it is enforced here (the token is already burned).
+    // Written as !(>=) so a NaN deadline from a store fails closed.
+    if (
+      record.familyExpiresAt !== undefined &&
+      !(record.familyExpiresAt - now >= MIN_FAMILY_REMAINING_MS)
+    ) {
+      throw unauthorized();
+    }
+    return this.issue(key, record.session, record.familyId, record.familyExpiresAt, now);
+  }
+
+  /** Logout: revokes the token's family. Malformed, unknown or expired tokens are a silent no-op. */
+  async revokeSession(refreshToken: unknown): Promise<void> {
+    if (!isRefreshTokenShape(refreshToken)) return;
+    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), this.clock());
+    if (result.status === 'ok') await this.refreshTokens.revokeFamily(result.record.familyId);
+    else if (result.status === 'reused') await this.refreshTokens.revokeFamily(result.familyId);
+  }
+
+  /** Revokes every current session of `subject` (e.g. after a password change). */
+  async revokeAllSessions(subject: string): Promise<void> {
+    assertSubject(subject);
+    await this.refreshTokens.revokeSubject(subject);
+  }
+
+  /**
+   * Revokes one access token (pass `request.user`) until its `exp` plus the maximum clock tolerance. Needs `revocationStore`.
+   * Refresh tokens are unaffected: end the session with `revokeSession` as well.
+   */
+  async revokeAccessToken(payload: JwtPayload): Promise<void> {
+    if (this.revocation === undefined) throw new Error('revocationStore is not configured');
+    if (typeof payload.jti !== 'string' || payload.jti === '' || !Number.isFinite(payload.exp)) {
+      throw new Error('payload must have jti and exp');
+    }
+    // Guards accept a token until exp + clock tolerance (max 300 s, set per module): keep it denied that long.
+    await this.revocation.revoke(
+      payload.jti,
+      ((payload.exp as number) + MAX_CLOCK_TOLERANCE_SEC) * 1000,
     );
-    const key = await this.store.getActiveSigningKey();
-    return signJwt(
-      key,
-      { ...claims, [TOKEN_USE_CLAIM]: use },
-      { issuer: this.options.issuer, audience: this.options.audience, expiresIn },
-    );
+  }
+
+  /**
+   * Signs the access token, then saves the new refresh token before returning it. Both
+   * lifetimes are capped by the family deadline, which callers keep at least 1 s away.
+   */
+  private async issue(
+    key: ManagedKey,
+    session: SessionData,
+    familyId: string,
+    familyExpiresAt: number | undefined,
+    now: number,
+  ): Promise<Session> {
+    const refreshTtlMs = toSeconds(this.options.refreshTokenExpiresIn) * 1000;
+    const expiresAt = Math.min(now + refreshTtlMs, familyExpiresAt ?? Number.POSITIVE_INFINITY);
+    const accessTtlSec = toSeconds(this.options.accessTokenExpiresIn);
+    const expiresIn =
+      familyExpiresAt === undefined
+        ? accessTtlSec
+        : Math.min(accessTtlSec, Math.floor((familyExpiresAt - now) / 1000));
+    const accessToken = await this.signAccessToken(key, session, expiresIn, now);
+    const refreshToken = newRefreshToken();
+    await this.refreshTokens.save({
+      tokenHash: hashRefreshToken(refreshToken),
+      familyId,
+      expiresAt,
+      ...(familyExpiresAt === undefined ? {} : { familyExpiresAt }),
+      session,
+    });
+    return {
+      accessToken,
+      refreshToken,
+      tokenType: 'Bearer',
+      expiresIn,
+      refreshExpiresIn: Math.floor((expiresAt - now) / 1000),
+    };
+  }
+
+  /**
+   * Header `typ: at+jwt`, a fresh uuid `jti`; `exp` and `Session.expiresIn` share one source.
+   * `iat` comes from the same `now` (AUTH_CLOCK) as `expiresIn`, so a slow store cannot push
+   * `exp` past the family deadline.
+   */
+  private signAccessToken(
+    key: ManagedKey,
+    session: SessionData,
+    expiresIn: number,
+    now: number,
+  ): Promise<string> {
+    return signJwt(key, accessTokenClaims(session), {
+      issuer: this.options.issuer,
+      audience: this.options.audience,
+      expiresIn,
+      typ: ACCESS_TOKEN_TYP,
+      jwtId: randomUUID(),
+      issuedAt: Math.floor(now / 1000),
+    });
   }
 }

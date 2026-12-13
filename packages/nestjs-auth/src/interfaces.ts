@@ -1,5 +1,7 @@
 import type { InjectionToken, ModuleMetadata, OptionalFactoryDependency } from '@nestjs/common';
 import type { ExpiresIn, KeyInput, KeyStore, SigningAlgorithm } from '@mik3dev/auth-crypto';
+import type { RefreshTokenStore } from './sessions/refresh-token-store';
+import type { TokenRevocationStore } from './sessions/token-revocation-store';
 
 /**
  * Options for the issuer module (signs and validates tokens).
@@ -19,8 +21,28 @@ export interface AuthModuleOptions {
   audience: string;
   /** Access token lifetime: whole seconds, or a timespan such as "15m". */
   accessTokenExpiresIn: ExpiresIn;
-  /** Refresh token lifetime: whole seconds, or a timespan such as "7d". */
+  /**
+   * Refresh token lifetime: whole seconds, or a timespan such as "7d". Sliding: each rotation
+   * issues a successor that lives this long, capped by `sessionMaxAge`.
+   */
   refreshTokenExpiresIn: ExpiresIn;
+  /**
+   * Absolute cap on a session (refresh family) from `issueSession`, across rotations: whole
+   * seconds or a timespan such as "30d". Default: no cap. It also caps the access token
+   * lifetime (`exp` never passes the session deadline), and a refresh with less than 1 s left
+   * to the deadline is 401.
+   */
+  sessionMaxAge?: ExpiresIn;
+  /**
+   * Where refresh tokens (their SHA-256 hashes) and session data are kept. Default: an
+   * in-memory store, which is per process and lost on restart (a warning is logged at boot).
+   */
+  refreshTokenStore?: RefreshTokenStore;
+  /**
+   * Optional denylist of revoked access tokens, checked by `jti` on every request. Without it,
+   * an access token stays valid until `exp`. Use a shared store in clustered deployments.
+   */
+  revocationStore?: TokenRevocationStore;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
 }
@@ -42,16 +64,24 @@ export interface AuthClientModuleOptions {
   /** Accepted algorithms. Default: every allow-listed algorithm. Non-empty subset of `SIGNING_ALGORITHMS`. */
   algorithms?: SigningAlgorithm[];
   /**
-   * Accept tokens without a `token_use` claim (third-party issuers). Default
-   * false: only `token_use: access` is accepted. Refresh tokens are always rejected.
+   * Also accept generic JWTs from third-party issuers: header `typ` `JWT` or missing, and
+   * `iat` / `jti` optional (still type-checked when present). Default false: only
+   * `typ: at+jwt` with `sub`, `exp`, `iat` and `jti` is accepted. Any other `typ`
+   * (such as `refresh+jwt`) is always rejected. In generic mode a `token_use` claim, when
+   * present, must be `'access'` (so `'id'`, `'refresh'` or a non-string value is rejected).
    */
-  allowMissingTokenUse?: boolean;
+  allowGenericTyp?: boolean;
   /** Expected issuer (`iss` claim). Required, non-empty. */
   issuer: string;
   /** Expected audience (`aud` claim). Required, non-empty. */
   audience: string;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
+  /**
+   * Optional denylist of revoked access tokens, checked by `jti`. Tokens without a `jti`
+   * (generic mode only) skip the check. Must see revocations made by the issuer.
+   */
+  revocationStore?: TokenRevocationStore;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- factory arguments are whatever `inject` resolves; same convention as Nest's own async options */
@@ -88,6 +118,14 @@ export interface JwtPayload {
   aud?: string | string[];
   /** Not before timestamp */
   nbf?: number;
+  /** Authentication methods references (RFC 8176) */
+  amr?: string[];
+  /** Time of the user's authentication (seconds since epoch) */
+  auth_time?: number;
+  /** Space-delimited OAuth scopes */
+  scope?: string;
+  /** Roles of the subject */
+  roles?: string[];
   /** Additional custom claims can be added as needed */
   [key: string]: unknown;
 }

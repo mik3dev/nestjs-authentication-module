@@ -5,7 +5,8 @@
 JWT authentication for NestJS services: an **issuer** module that signs and validates tokens and publishes a JWKS, and a **resource-server** module that only validates them.
 
 - Ed25519 by default (also ES256, ES384, PS256, RS256), built on [jose](https://github.com/panva/jose) through [`@mik3dev/auth-crypto`](../auth-crypto)
-- Access and refresh tokens, kept apart by a `token_use` claim
+- Sessions: short-lived `at+jwt` access tokens plus opaque, single-use refresh tokens with rotation and reuse detection
+- Logout, `revokeAllSessions` and optional access-token revocation by `jti`
 - Key rotation without downtime: a `next` key is published before it signs
 - `/.well-known/jwks.json` endpoint (cacheable)
 - Remote JWKS validation with a flood-resistant key cache, timeouts and a size cap
@@ -36,7 +37,7 @@ Breaking changes since `1.0.0-alpha.0`:
 - `privateKey` / `publicKey` options are gone. Use `keys: [{ privateKey }]` (issuer) or `keys: [{ publicKey }]` (client), or `keyStore` on the issuer.
 - The default algorithm is `Ed25519`, not RS256. RS256 keys keep working; pass them in `keys` (the algorithm is inferred).
 - The `kid` is now the RFC 7638 thumbprint of the public key, not `auth-key-1`. Keys are matched by `kid`, so a resource server still on the old release cannot validate tokens from the new issuer. Upgrade resource servers first.
-- Passport strategies are removed (`JwtStrategy`, `RefreshStrategy`, `JwtClientStrategy`). Use the guards (`JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard`). `@nestjs/jwt`, `@nestjs/passport`, `passport`, `passport-jwt` and `jwks-rsa` are no longer dependencies. Remove them unless your app uses them.
+- Passport strategies are removed (`JwtStrategy`, `RefreshStrategy`, `JwtClientStrategy`). Use the guards (`JwtAuthGuard`, `JwtClientAuthGuard`). `@nestjs/jwt`, `@nestjs/passport`, `passport`, `passport-jwt` and `jwks-rsa` are no longer dependencies. Remove them unless your app uses them.
 - A remote JWKS requires a `kid` in the token header.
 - The issuer and client modules can now be imported in the same app.
 - An issuer key passed as a JWK that already carries a `kid` now uses that `kid`, not the thumbprint. Remove the `kid` member (or set `kid` explicitly) to keep thumbprint kids.
@@ -46,8 +47,17 @@ Breaking changes since `0.x`:
 
 - `accessTokenExpiresIn` and `refreshTokenExpiresIn` are required.
 - Options are validated at boot (see [Validation](#validation)).
-- Tokens must carry `sub` and `exp`. Access and refresh tokens are no longer interchangeable. Tokens issued by 0.x carry no `token_use` and are rejected everywhere (re-login needed).
+- Tokens must carry `sub` and `exp`. Tokens issued by 0.x (no `typ`, no `jti`) are rejected by default (re-login needed); see the phase 2 notes below for `allowGenericTyp`.
 - `jwksUrl` must be `https` (or set `allowInsecureJwksUrl` for local development).
+
+Breaking changes since phase 2 (sessions and tokens):
+
+- `token_use` is removed. Access tokens are told apart by the JOSE header `typ: at+jwt`, and `token_use` is a reserved claim callers cannot set.
+- `signAccessToken` and `signRefreshToken` are removed. Use `issueSession` / `refreshSession` (see [Sessions](#sessions)).
+- `JwtRefreshGuard` is removed. Refresh tokens are opaque strings handled by `refreshSession`, not JWTs.
+- `allowMissingTokenUse` is replaced by `allowGenericTyp` (see [Resource server](#resource-server)). The removed option now fails boot with `allowMissingTokenUse was removed; use allowGenericTyp`, and `allowGenericTyp` on the issuer fails boot with `allowGenericTyp is an AuthenticationClientModule option`. Both fail even when the key is present with value `undefined`.
+- Refresh tokens are stored (as SHA-256 hashes): the issuer now needs a `refreshTokenStore` outside single-process setups.
+- Tokens issued by earlier alphas (no `typ`, no `jti`) are rejected by default: re-login needed. A client with `allowGenericTyp: true` still accepts typ-less tokens (`typ` `JWT` or missing), unless they carry a `token_use` other than `access`.
 
 ## Issuer (auth service)
 
@@ -70,7 +80,7 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 export class AppModule {}
 ```
 
-Both modules are **global**: register each once per application (a second registration of the same module fails boot), normally in the root module, and `JwtAuthGuard`, `JwtRefreshGuard`, `JwtClientAuthGuard` and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
+Both modules are **global**: register each once per application (a second registration of the same module fails boot), normally in the root module, and `JwtAuthGuard`, `JwtClientAuthGuard` and `AuthenticationService` work in every feature module without importing the auth module again (as the Passport strategies of the old release did).
 
 With configuration from DI (the factory runs once):
 
@@ -90,36 +100,36 @@ AuthenticationModule.registerAsync({
 });
 ```
 
-### Issuing and refreshing tokens
+### Sessions
+
+After your app authenticates a user, `issueSession` returns an access token (`typ: at+jwt`, fresh `jti`) and an opaque refresh token. `refreshSession` consumes a refresh token and returns a new pair; `revokeSession` is logout.
 
 ```typescript
-import { Controller, Get, Post, UseGuards } from '@nestjs/common';
-import {
-  AuthenticationService,
-  GetUser,
-  JwtAuthGuard,
-  JwtRefreshGuard,
-  type JwtPayload,
-} from '@mik3dev/nestjs-auth';
+import { Body, Controller, Get, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { AuthenticationService, GetUser, JwtAuthGuard, type JwtPayload } from '@mik3dev/nestjs-auth';
 
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthenticationService) {}
 
   @Post('login')
-  async login() {
-    const userId = '42'; // after verifying the user's credentials
-    return {
-      access_token: await this.auth.signAccessToken({ sub: userId }),
-      refresh_token: await this.auth.signRefreshToken({ sub: userId }),
-    };
+  async login(/* @Body() credentials */) {
+    const user = { id: '42' }; // after verifying the user's credentials
+    return this.auth.issueSession(user.id, { amr: ['pwd'] });
+    // { accessToken, refreshToken, tokenType: 'Bearer', expiresIn, refreshExpiresIn }
   }
 
   // Body: { "refresh_token": "<token>" }
   @Post('refresh')
-  @UseGuards(JwtRefreshGuard)
-  async refresh(@GetUser('sub') sub: string) {
-    return { access_token: await this.auth.signAccessToken({ sub }) };
+  @HttpCode(200)
+  refresh(@Body('refresh_token') refreshToken: string) {
+    return this.auth.refreshSession(refreshToken); // 401 on any token failure
+  }
+
+  @Post('logout')
+  @HttpCode(204)
+  async logout(@Body('refresh_token') refreshToken: string) {
+    await this.auth.revokeSession(refreshToken); // unknown or malformed token: silent no-op
   }
 
   @Get('me')
@@ -130,7 +140,43 @@ export class AuthController {
 }
 ```
 
-`signAccessToken` / `signRefreshToken` set `iss`, `aud`, `iat`, `exp` and `token_use` themselves; values for those claims in your payload are ignored.
+`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those, for `nbf` and for `token_use` (reserved, never set) are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
+
+Access tokens use RFC 9068's `typ: at+jwt` and `jti`, but not its full claim profile (no `client_id`).
+
+- **Refresh tokens** are 32 random bytes in base64url (43 chars), single-use, and sliding: each refresh issues a successor that lives `refreshTokenExpiresIn`, capped by `sessionMaxAge` (absolute cap on the whole session, default none). The access token lifetime is also capped by the remaining `sessionMaxAge`, so no access token outlives the session deadline. A refresh with less than 1 s left to the deadline is a 401. Rate-limit the refresh endpoint (the library does not).
+- **Session data is frozen at login** (`amr`, `auth_time`, `scope`, `roles`, `claims`). A refresh re-issues the same data. After a role or password change call `revokeAllSessions(subject)` so users log in again.
+- **Strict reuse detection.** Presenting an already-used refresh token revokes the whole session (family) and logs `Refresh token reuse detected` (warn). Two concurrent refreshes with the same token therefore log the user out: the client must serialize refreshes.
+- **Failures.** Every token failure in `refreshSession` (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`) is the same `401 Unauthorized`. Store and key-store errors propagate unchanged (not 401). The signing key is fetched before the token is consumed, so a key-store outage does not burn it; any later failure burns it and the user must log in again.
+- `revokeAllSessions(subject)` revokes the sessions that exist at call time; a later login is unaffected.
+
+#### Logout window and access-token revocation
+
+`revokeSession` and `revokeAllSessions` end refresh tokens only. **Access tokens stay valid until `exp`** (keep `accessTokenExpiresIn` short). To cut that window, configure a `revocationStore` and call `revokeAccessToken`:
+
+```typescript
+import { AuthenticationModule, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
+
+AuthenticationModule.register({
+  /* ... */
+  revocationStore: new MemoryTokenRevocationStore(),
+});
+
+// in a logout handler behind JwtAuthGuard
+await this.auth.revokeAccessToken(user); // user = request.user (needs jti and a finite exp)
+await this.auth.revokeSession(refreshToken);
+```
+
+The `jti` stays denied until `exp` + 300 s, which covers any `clockToleranceSec`. The guards check the store on every request; if the store throws, the request is a 401 and `Revocation check failed` is logged at warn (at most once every 30 s). Pass the same store (or one that sees the issuer's revocations) to `AuthenticationClientModule` for resource servers.
+
+#### Stores
+
+Both are ports you can implement (Redis, SQL):
+
+- `RefreshTokenStore`: `save`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored. `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
+- `TokenRevocationStore`: `revoke(jti, expiresAt)`, `isRevoked(jti, now)`.
+
+`refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. Both stores prune at most once per 60 s (amortized, driven by the clock passed to `consume` / `isRevoked`). A used refresh token leaves a slim marker (family, subject, expiries, use time; no session data) until the later of its expiry and 5 minutes after use. So the memory refresh store holds about refresh TTL ÷ refresh interval markers per active session (e.g. 30 d at a 15 min refresh ≈ 2,900 small markers per user); use a shared store for long TTLs or many users. A revoked session leaves a small tombstone until the family's latest token expiry, or 5 minutes after its latest use if that is later (it covers a successor still being saved). That in-flight grace is a fixed 5 minutes: a successor save stalled longer than that after the consume, on a revoked family, is stored live. Only a family revoked directly on the store, with no known use, keeps its tombstone until a save (or restart). Use a shared store in production.
 
 ### Keys, `keyStore` and rotation
 
@@ -164,7 +210,7 @@ AuthenticationModule.register({ keyStore, issuer, audience, accessTokenExpiresIn
 await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
 ```
 
-Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Set `gracePeriodMs` to at least the longest token lifetime you want to survive a rotation. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. `gracePeriodMs` should be at least `refreshTokenExpiresIn` (grace = longest token TTL); this is not enforced.
+Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
 
 ## Resource server
 
@@ -186,7 +232,7 @@ AuthenticationClientModule.register({
 orders(@GetUser('sub') userId: string) {}
 ```
 
-The resource server accepts only `token_use: access`. To also accept tokens from a third-party issuer that does not set `token_use`, pass `allowMissingTokenUse: true`; refresh tokens are rejected either way. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
+By default the resource server accepts only tokens with header `typ: at+jwt` and the claims `sub`, `exp`, `iat` and `jti`. Any other `typ` is rejected. To also accept tokens from a third-party issuer, pass `allowGenericTyp: true`: `typ` may then be `at+jwt`, `JWT` or missing, and `iat` / `jti` are optional (type-checked when present; the revocation check is skipped for tokens without `jti`). Generic mode also requires a present `token_use` to be `access`: `'id'`, `'refresh'` or anything else is rejected, and an absent `token_use` passes. So an ID token without `token_use` but with a matching `aud` is still accepted: configure `audience` so ID tokens cannot match. `iss`, `aud`, `sub`, `exp` and the signature are always checked.
 
 #### Remote JWKS behaviour
 
@@ -201,7 +247,7 @@ The resource server accepts only `token_use: access`. To also accept tokens from
     keys: [{ publicKey: providerKeyPem, alg: 'RS256', kid: '<provider kid>' }],
     issuer: 'https://login.microsoftonline.com/<tenant>/v2.0',
     audience: '<app id>',
-    allowMissingTokenUse: true,
+    allowGenericTyp: true,
   });
   ```
 
@@ -222,9 +268,10 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - `privateKey` and `publicKey` of one entry do not match
 - a resource server's `keys` include a `privateKey` (it only verifies)
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
-- an `expiresIn` is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
+- `refreshTokenStore` or `revocationStore` does not expose the port methods
+- an `expiresIn` (including `sessionMaxAge` when set) is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
 - `jwksUrl` is not `https` (`allowInsecureJwksUrl: true` allows `http` only, never `file:` or `data:`)
-- `allowMissingTokenUse` or `allowInsecureJwksUrl` is set to anything but `true` / `false` (the string `"false"` fails boot instead of enabling the weaker rule)
+- `allowGenericTyp` or `allowInsecureJwksUrl` is set to anything but `true` / `false` (the string `"false"` fails boot instead of enabling the weaker rule)
 
 Error messages name the offending option and never include key material.
 
@@ -234,10 +281,10 @@ Error messages name the offending option and never include key material.
 |---|---|
 | `AuthenticationModule.register(options)` / `.registerAsync(asyncOptions)` | Issuer module |
 | `AuthenticationClientModule.register(options)` / `.registerAsync(asyncOptions)` | Resource-server module |
-| `AuthenticationService` | `signAccessToken(payload)`, `signRefreshToken(payload)` → `Promise<string>` |
+| `AuthenticationService` | `issueSession`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
+| `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions` | Session stores and types |
 | `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS` | Re-exported from `@mik3dev/auth-crypto` |
 | `JwtAuthGuard` | Issuer routes, `Authorization: Bearer <access token>` |
-| `JwtRefreshGuard` | Refresh route, body field `refresh_token` |
 | `JwtClientAuthGuard` | Resource-server routes |
 | `@GetUser(property?)` | The validated payload, or one of its claims; `undefined` without a guard |
 | `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300` |
@@ -251,7 +298,10 @@ Error messages name the offending option and never include key material.
 | `issuer` | `string` | `iss` claim |
 | `audience` | `string` | `aud` claim; use one per service |
 | `accessTokenExpiresIn` | `string \| number` | e.g. `'15m'` or seconds |
-| `refreshTokenExpiresIn` | `string \| number` | e.g. `'7d'` or seconds |
+| `refreshTokenExpiresIn` | `string \| number` | Sliding lifetime of each refresh token, e.g. `'7d'` |
+| `sessionMaxAge` | `string \| number?` | Absolute cap on a session across rotations. Default none |
+| `refreshTokenStore` | `RefreshTokenStore?` | Default: in-memory (warns at boot) |
+| `revocationStore` | `TokenRevocationStore?` | Enables `revokeAccessToken` and the `jti` check |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
 
 ### `AuthClientModuleOptions`
@@ -262,16 +312,18 @@ Error messages name the offending option and never include key material.
 | `jwksUrl` | `string?` | https JWKS URL |
 | `allowInsecureJwksUrl` | `boolean?` | Allow `http` JWKS; local development only. Must be a boolean |
 | `algorithms` | `SigningAlgorithm[]?` | Accepted algorithms. Default: the whole allow-list |
-| `allowMissingTokenUse` | `boolean?` | Accept tokens without `token_use` (third-party issuers). Must be a boolean |
+| `allowGenericTyp` | `boolean?` | Accept `typ` `at+jwt` / `JWT` / missing and optional `iat` / `jti` (third-party issuers). Must be a boolean |
+| `revocationStore` | `TokenRevocationStore?` | `jti` denylist; must see the issuer's revocations |
 | `issuer` | `string` | Expected `iss` |
 | `audience` | `string` | Expected `aud` |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
 
 ## Known limitations (planned)
 
-- Refresh tokens are stateless JWTs: no rotation, revocation or logout yet (phase 3, opaque rotating tokens).
+- `MemoryRefreshTokenStore` and `MemoryTokenRevocationStore` are single-process; use shared stores when running several instances.
+- Access tokens are valid until `exp` unless you use `revocationStore` + `revokeAccessToken`.
 - `MemoryKeyStore` is not shared across instances and does not survive restarts. It has no emergency revoke: to drop a compromised key, restart (which invalidates every token) or use `StaticKeyStore` and remove the key.
-- The `typ` header check (`at+jwt`) and per-token audience are planned for phase 3.
+- Per-token audience is not supported yet.
 - The modules are always global; there is no `isGlobal: false` option.
 - `@GetUser()` supports HTTP contexts only.
 - Register each module once per application. Validating tokens from several issuers with several `AuthenticationClientModule` registrations is not supported yet (named registrations planned for phase 4).

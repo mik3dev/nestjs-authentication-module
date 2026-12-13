@@ -45,6 +45,13 @@ const claims = await verifyJwt(token, keyStoreResolver(store), {
 });
 ```
 
+`signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative safe integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing; `expiresIn` must then be whole seconds, a positive safe integer, not a timespan string). `verifyJwt` takes an optional `typ: TypRule` (`{ values, allowMissing? }`): the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. Without `typ` there is no check.
+
+```typescript
+const at = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: '15m', typ: 'at+jwt', jwtId: crypto.randomUUID() });
+await verifyJwt(at, resolver, { issuer, audience, algorithms: SIGNING_ALGORITHMS, typ: { values: ['at+jwt'] } });
+```
+
 `verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. Failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the resolver itself fails (a key store throws), the cause name is `KeyResolutionError`; a `RemoteJwks` with no usable cached set gives `JwksUnavailable`. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
 
 ## Remote JWKS

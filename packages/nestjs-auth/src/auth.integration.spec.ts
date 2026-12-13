@@ -1,8 +1,10 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  Body,
   Controller,
   Get,
+  HttpCode,
   Logger,
   Module,
   Post,
@@ -15,8 +17,9 @@ import request from 'supertest';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
-import { JwtAuthGuard, JwtClientAuthGuard, JwtRefreshGuard } from './guards';
+import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
 import { GetUser } from './decorators';
+import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
@@ -42,12 +45,29 @@ class IssuerController {
     return { hasUser: user !== undefined };
   }
 
+  @Post('login')
+  login() {
+    return this.auth.issueSession('u1', { amr: ['pwd'] });
+  }
+
   @Post('refresh')
-  @UseGuards(JwtRefreshGuard)
-  async refresh(@GetUser('sub') sub: string) {
-    return { access_token: await this.auth.signAccessToken({ sub }) };
+  refresh(@Body('refresh_token') refreshToken: unknown) {
+    return this.auth.refreshSession(refreshToken);
+  }
+
+  @Post('logout')
+  @HttpCode(204)
+  logout(@Body('refresh_token') refreshToken: unknown) {
+    return this.auth.revokeSession(refreshToken);
   }
 }
+
+/** An access token from a fresh session. */
+const accessToken = async (
+  auth: AuthenticationService,
+  sub: string,
+  claims?: Record<string, unknown>,
+) => (await auth.issueSession(sub, { amr: ['pwd'], claims })).accessToken;
 
 @Controller()
 class ResourceController {
@@ -86,16 +106,17 @@ describe('issuer application', () => {
   afterAll(() => app.close());
 
   it('accepts an access token and injects the user', async () => {
-    const token = await auth.signAccessToken({ sub: 'u1', role: 'admin' });
+    const token = await accessToken(auth, 'u1', { role: 'admin' });
     const res = await request(app.getHttpServer())
       .get('/me')
       .auth(token, { type: 'bearer' })
       .expect(200);
-    expect(res.body).toMatchObject({ sub: 'u1', role: 'admin', token_use: 'access' });
+    expect(res.body).toMatchObject({ sub: 'u1', role: 'admin' });
+    expect(res.body).not.toHaveProperty('token_use');
   });
 
   it('GetUser(property) returns one claim', async () => {
-    const token = await auth.signAccessToken({ sub: 'u1' });
+    const token = await accessToken(auth, 'u1');
     const res = await request(app.getHttpServer())
       .get('/me/sub')
       .auth(token, { type: 'bearer' })
@@ -108,30 +129,61 @@ describe('issuer application', () => {
     expect(res.body).toEqual({ hasUser: false });
   });
 
-  it('rejects a refresh token on an access route', async () => {
-    const token = await auth.signRefreshToken({ sub: 'u1' });
-    await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(401);
+  it('refresh token as Bearer → 401', async () => {
+    const { refreshToken } = await auth.issueSession('u1', { amr: ['pwd'] });
+    await request(app.getHttpServer())
+      .get('/me')
+      .auth(refreshToken, { type: 'bearer' })
+      .expect(401);
   });
 
-  it('exchanges a refresh token from the refresh_token body field', async () => {
-    const token = await auth.signRefreshToken({ sub: 'u1' });
-    const res = await request(app.getHttpServer())
+  it('login → refresh → use new access token', async () => {
+    const server = app.getHttpServer();
+    const login = await request(server).post('/login').expect(201);
+    expect(login.body).toMatchObject({ tokenType: 'Bearer', expiresIn: 900 });
+    const refreshed = await request(server)
       .post('/refresh')
-      .send({ refresh_token: token })
+      .send({ refresh_token: login.body.refreshToken })
       .expect(201);
-    expect(typeof res.body.access_token).toBe('string');
+    expect(refreshed.body.refreshToken).not.toBe(login.body.refreshToken);
+    const me = await request(server)
+      .get('/me')
+      .auth(refreshed.body.accessToken, { type: 'bearer' })
+      .expect(200);
+    expect(me.body).toMatchObject({ sub: 'u1', amr: ['pwd'] });
+    // The rotated-away token is spent.
+    await request(server)
+      .post('/refresh')
+      .send({ refresh_token: login.body.refreshToken })
+      .expect(401);
   });
 
-  it('rejects an access token on the refresh route', async () => {
-    const token = await auth.signAccessToken({ sub: 'u1' });
+  it('access token passed to refreshSession → 401', async () => {
+    const token = await accessToken(auth, 'u1');
     await request(app.getHttpServer()).post('/refresh').send({ refresh_token: token }).expect(401);
+    await expect(auth.refreshSession(token)).rejects.toThrow('Unauthorized');
+  });
+
+  it('logout then refresh → 401', async () => {
+    const server = app.getHttpServer();
+    const login = await request(server).post('/login').expect(201);
+    await request(server)
+      .post('/logout')
+      .send({ refresh_token: login.body.refreshToken })
+      .expect(204);
+    await request(server)
+      .post('/refresh')
+      .send({ refresh_token: login.body.refreshToken })
+      .expect(401);
+    // Logout of garbage is a silent no-op, not an oracle.
+    await request(server).post('/logout').send({ refresh_token: 'nope' }).expect(204);
   });
 
   it.each([
     ['wrong issuer', { iss: 'evil' }],
     ['wrong audience', { aud: 'other-api' }],
   ])('rejects a token with %s', async (_, opts) => {
-    const token = await foreignSigner({ token_use: 'access', ...opts });
+    const token = await foreignSigner(opts);
     await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(401);
   });
 
@@ -176,7 +228,7 @@ describe('resource server validating via the issuer JWKS', () => {
   });
 
   it('accepts an access token issued by the issuer', async () => {
-    const token = await auth.signAccessToken({ sub: 'u1' });
+    const token = await accessToken(auth, 'u1');
     const res = await request(resource.getHttpServer())
       .get('/orders')
       .auth(token, { type: 'bearer' })
@@ -185,7 +237,7 @@ describe('resource server validating via the issuer JWKS', () => {
   });
 
   it('rejects a refresh token', async () => {
-    const token = await auth.signRefreshToken({ sub: 'u1' });
+    const { refreshToken: token } = await auth.issueSession('u1', { amr: ['pwd'] });
     await request(resource.getHttpServer())
       .get('/orders')
       .auth(token, { type: 'bearer' })
@@ -193,7 +245,7 @@ describe('resource server validating via the issuer JWKS', () => {
   });
 
   it('rejects a token without exp', async () => {
-    const token = await foreignSigner({ token_use: 'access', exp: undefined });
+    const token = await foreignSigner({ exp: undefined });
     await request(resource.getHttpServer())
       .get('/orders')
       .auth(token, { type: 'bearer' })
@@ -202,9 +254,7 @@ describe('resource server validating via the issuer JWKS', () => {
 
   it('rejects tokens with unknown kid without breaking valid ones', async () => {
     const junk = await Promise.all(
-      Array.from({ length: 10 }, (_, i) =>
-        foreignSigner({ sub: 'x', token_use: 'access' }, { kid: `random-${i}` }),
-      ),
+      Array.from({ length: 10 }, (_, i) => foreignSigner({ sub: 'x' }, { kid: `random-${i}` })),
     );
     for (const token of junk) {
       await request(resource.getHttpServer())
@@ -212,7 +262,7 @@ describe('resource server validating via the issuer JWKS', () => {
         .auth(token, { type: 'bearer' })
         .expect(401);
     }
-    const valid = await auth.signAccessToken({ sub: 'u1' });
+    const valid = await accessToken(auth, 'u1');
     await request(resource.getHttpServer())
       .get('/orders')
       .auth(valid, { type: 'bearer' })
@@ -297,13 +347,13 @@ describe('key rotation end to end', () => {
   };
 
   it('rotates without downtime: the client accepts the new key with no new JWKS fetch', async () => {
-    const tokenA = await auth.signAccessToken({ sub: 'a' });
+    const tokenA = await accessToken(auth, 'a');
     await get(resource, '/orders', tokenA).expect(200);
     const fetchedBefore = jwksHits();
     expect(fetchedBefore).toBe(1);
 
     await store.rotate();
-    const tokenB = await auth.signAccessToken({ sub: 'b' });
+    const tokenB = await accessToken(auth, 'b');
     expect(tokenB.split('.')[0]).not.toBe(tokenA.split('.')[0]); // different kid
 
     const res = await get(resource, '/orders', tokenB).expect(200);
@@ -314,7 +364,7 @@ describe('key rotation end to end', () => {
   });
 
   it('after gracePeriodMs, token A is rejected by the issuer guard and its kid leaves the JWKS', async () => {
-    const tokenA = await auth.signAccessToken({ sub: 'a' });
+    const tokenA = await accessToken(auth, 'a');
     const kidA = JSON.parse(Buffer.from(tokenA.split('.')[0], 'base64url').toString()).kid;
     await store.rotate();
     expect(await kids()).toContain(kidA);
@@ -323,12 +373,12 @@ describe('key rotation end to end', () => {
     clock += GRACE_MS + 1;
     await get(issuer, '/me', tokenA).expect(401);
     expect(await kids()).not.toContain(kidA);
-    const fresh = await auth.signAccessToken({ sub: 'a' });
+    const fresh = await accessToken(auth, 'a');
     await get(issuer, '/me', fresh).expect(200);
   });
 });
 
-describe('token_use separation across guards', () => {
+describe('typ separation across guards', () => {
   @Module({
     imports: [AuthenticationModule.register(serverOptions)],
     controllers: [IssuerController],
@@ -349,9 +399,10 @@ describe('token_use separation across guards', () => {
     await issuer.close();
   });
 
-  it('the client guard rejects a refresh token and the refresh guard rejects an access token', async () => {
-    const refresh = await auth.signRefreshToken({ sub: 'u1' });
-    const access = await auth.signAccessToken({ sub: 'u1' });
+  it('the client guard rejects a refresh token and refreshSession rejects an access token', async () => {
+    const { accessToken: access, refreshToken: refresh } = await auth.issueSession('u1', {
+      amr: ['pwd'],
+    });
     await get(resource, '/orders', refresh).expect(401);
     await get(resource, '/orders', access).expect(200);
     await request(issuer.getHttpServer())
@@ -362,6 +413,24 @@ describe('token_use separation across guards', () => {
       .post('/refresh')
       .send({ refresh_token: refresh })
       .expect(201);
+  });
+
+  it('refresh token sent as Bearer is 401 on issuer and client routes', async () => {
+    const { refreshToken: refresh } = await auth.issueSession('u1', { amr: ['pwd'] });
+    await get(issuer, '/me', refresh).expect(401);
+    await get(resource, '/orders', refresh).expect(401);
+  });
+
+  it('access token from issueSession has header typ at+jwt and a uuid jti', async () => {
+    const token = await accessToken(auth, 'u1');
+    const [h, p] = token
+      .split('.')
+      .slice(0, 2)
+      .map(part => JSON.parse(Buffer.from(part, 'base64url').toString()));
+    expect(h.typ).toBe('at+jwt');
+    expect(p.jti).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const res = await get(issuer, '/me', token).expect(200);
+    expect(res.body.jti).toBe(p.jti);
   });
 });
 
@@ -424,15 +493,15 @@ describe('ES256 and RS256 issuers', () => {
   });
 
   it('a client restricted to ES256 accepts ES256 and rejects RS256', async () => {
-    const esToken = await es.app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
-    const rsToken = await rs.app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+    const esToken = await accessToken(es.app.get(AuthenticationService), 'u1');
+    const rsToken = await accessToken(rs.app.get(AuthenticationService), 'u1');
     await get(clientEs, '/orders', esToken).expect(200);
     await get(clientEs, '/orders', rsToken).expect(401);
   });
 
   it('a client allowing both algorithms accepts tokens from both issuers', async () => {
-    const esToken = await es.app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
-    const rsToken = await rs.app.get(AuthenticationService).signAccessToken({ sub: 'u2' });
+    const esToken = await accessToken(es.app.get(AuthenticationService), 'u1');
+    const rsToken = await accessToken(rs.app.get(AuthenticationService), 'u2');
     await get(clientBoth, '/orders', esToken).expect(200);
     await get(clientBoth, '/orders', rsToken).expect(200);
   });
@@ -467,7 +536,7 @@ describe('guarded controller in a feature module that does not import the auth m
     const app = await start(AppModule);
     try {
       await request(app.getHttpServer()).get('/feature').expect(401);
-      const token = await app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const token = await accessToken(app.get(AuthenticationService), 'u1');
       const res = await get(app, '/feature', token).expect(200);
       expect(res.body).toEqual({ sub: 'u1' });
     } finally {
@@ -481,7 +550,7 @@ describe('guarded controller in a feature module that does not import the auth m
     const app = await start(AppModule);
     try {
       await request(app.getHttpServer()).get('/feature').expect(401);
-      const token = await signRaw(claims({ token_use: 'access' }));
+      const token = await signRaw(claims());
       const res = await get(app, '/feature', token).expect(200);
       expect(res.body).toEqual({ sub: 'u1' });
     } finally {
@@ -530,12 +599,64 @@ describe('unreachable jwksUrl', () => {
     // Port 1 on loopback refuses connections.
     const app = await start(clientModule('http://127.0.0.1:1/.well-known/jwks.json'));
     try {
-      const token = await signRaw(claims({ token_use: 'access' }));
+      const token = await signRaw(claims());
       await get(app, '/orders', token).expect(401);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('JWKS refresh failed'));
     } finally {
       warn.mockRestore();
       await app.close();
     }
+  });
+});
+
+describe('access-token revocation end to end', () => {
+  @Controller()
+  class RevokeController {
+    constructor(private readonly auth: AuthenticationService) {}
+
+    @Get('me')
+    @UseGuards(JwtAuthGuard)
+    me(@GetUser() user: JwtPayload) {
+      return { sub: user.sub };
+    }
+
+    @Post('logout-access')
+    @HttpCode(204)
+    @UseGuards(JwtAuthGuard)
+    logout(@GetUser() user: JwtPayload) {
+      return this.auth.revokeAccessToken(user);
+    }
+  }
+
+  @Module({
+    imports: [
+      AuthenticationModule.register({
+        ...serverOptions,
+        revocationStore: new MemoryTokenRevocationStore(),
+      }),
+    ],
+    controllers: [RevokeController],
+  })
+  class RevokeApp {}
+
+  let app: INestApplication;
+  beforeAll(async () => {
+    app = await start(RevokeApp);
+  });
+  afterAll(() => app.close());
+
+  it('revokeAccessToken(request.user) → same token 401 on next request; a fresh issueSession token still 200', async () => {
+    const auth = app.get(AuthenticationService);
+    const token = await accessToken(auth, 'u1');
+    const other = await accessToken(auth, 'u1');
+    const server = app.getHttpServer();
+    await request(server).get('/me').auth(token, { type: 'bearer' }).expect(200);
+    await request(server).post('/logout-access').auth(token, { type: 'bearer' }).expect(204);
+    await request(server).get('/me').auth(token, { type: 'bearer' }).expect(401);
+    await request(server).get('/me').auth(other, { type: 'bearer' }).expect(200);
+    await request(server)
+      .get('/me')
+      .auth(await accessToken(auth, 'u1'), { type: 'bearer' })
+      .expect(200);
   });
 });

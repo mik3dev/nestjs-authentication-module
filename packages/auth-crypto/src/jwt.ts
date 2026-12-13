@@ -11,6 +11,22 @@ export interface SignOptions {
   issuer: string;
   audience: string;
   expiresIn: ExpiresIn;
+  /** JOSE header `typ`; defaults to 'JWT'. */
+  typ?: string;
+  /** Sets the `jti` claim. */
+  jwtId?: string;
+  /**
+   * `iat` in epoch seconds (a non-negative safe integer); `exp` becomes `issuedAt + expiresIn`,
+   * and `expiresIn` must then be whole seconds (a positive safe integer, not a timespan string).
+   * Omitted, both follow the wall clock at signing time.
+   */
+  issuedAt?: number;
+}
+
+export interface TypRule {
+  values: readonly string[];
+  /** Accept a token without a `typ` header. Default false. */
+  allowMissing?: boolean;
 }
 
 export interface JwsHeaderLike {
@@ -25,6 +41,20 @@ export interface VerifyOptions {
   audience: string;
   algorithms: readonly SigningAlgorithm[];
   clockToleranceSec?: number;
+  /** Undefined means no typ check. */
+  typ?: TypRule;
+}
+
+/** `iat`/`exp` from `issuedAt`; both inputs must be safe integers (no timespan parsing here). */
+function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
+  const { issuedAt, expiresIn } = options;
+  if (!(typeof issuedAt === 'number' && Number.isSafeInteger(issuedAt) && issuedAt >= 0)) {
+    throw new Error('issuedAt must be a non-negative integer');
+  }
+  if (!(typeof expiresIn === 'number' && Number.isSafeInteger(expiresIn) && expiresIn > 0)) {
+    throw new Error('expiresIn must be whole seconds when issuedAt is set');
+  }
+  return { iat: issuedAt, exp: issuedAt + expiresIn };
 }
 
 export async function signJwt(
@@ -33,17 +63,19 @@ export async function signJwt(
   options: SignOptions,
 ): Promise<string> {
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
+  const anchored = options.issuedAt === undefined ? undefined : anchoredTimes(options);
   // jose reads a bare number as an absolute epoch time, so seconds-from-now becomes a timespan.
   const expiresIn =
     typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
   // Caller claims go first; the registered claims set below always win.
-  return new SignJWT({ ...claims })
-    .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: 'JWT' })
+  const jwt = new SignJWT({ ...claims })
+    .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: options.typ ?? 'JWT' })
     .setIssuer(options.issuer)
-    .setAudience(options.audience)
-    .setIssuedAt()
-    .setExpirationTime(expiresIn)
-    .sign(key.privateKey);
+    .setAudience(options.audience);
+  if (anchored === undefined) jwt.setIssuedAt().setExpirationTime(expiresIn);
+  else jwt.setIssuedAt(anchored.iat).setExpirationTime(anchored.exp);
+  if (options.jwtId !== undefined) jwt.setJti(options.jwtId);
+  return jwt.sign(key.privateKey);
 }
 
 /** Binds the header alg to the resolved key's alg, so a key can never be used with another alg. */
@@ -90,13 +122,32 @@ function sanitizeCause(error: unknown): Record<string, string> {
   return out;
 }
 
+/** Lowercases and strips one leading `application/` (RFC 7515 4.1.9). */
+function normalizeTyp(value: string): string {
+  const lower = value.toLowerCase();
+  return lower.startsWith('application/') ? lower.slice('application/'.length) : lower;
+}
+
+/** Only an absent `typ` counts as missing; a present non-string `typ` is a mismatch. */
+function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
+  const { typ } = header;
+  let ok: boolean;
+  if (typ === undefined) ok = rule.allowMissing === true;
+  else if (typeof typ !== 'string') ok = false;
+  else {
+    const actual = normalizeTyp(typ);
+    ok = rule.values.some(v => normalizeTyp(v) === actual);
+  }
+  if (!ok) throw new TokenError({ cause: { name: 'TypMismatch' } });
+}
+
 export async function verifyJwt(
   token: string,
   resolver: KeyResolver,
   options: VerifyOptions,
 ): Promise<Record<string, unknown>> {
   try {
-    const { payload } = await jwtVerify(
+    const { payload, protectedHeader } = await jwtVerify(
       token,
       async header => {
         if (!isSigningAlgorithm(header.alg)) throw new TokenError();
@@ -116,6 +167,7 @@ export async function verifyJwt(
         clockTolerance: options.clockToleranceSec ?? 0,
       },
     );
+    if (options.typ) assertTyp(protectedHeader, options.typ);
     return payload as Record<string, unknown>;
   } catch (cause) {
     // A TokenError from the resolver already carries a sanitized cause; keep it readable.

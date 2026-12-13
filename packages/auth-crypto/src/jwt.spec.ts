@@ -66,6 +66,51 @@ describe('signJwt', () => {
     expect(p.exp - p.iat).toBe(900);
   });
 
+  it.each([90, 1, 7 * 86_400])(
+    'signJwt: issuedAt sets iat exactly and exp = issuedAt + expiresIn (%s s)',
+    async expiresIn => {
+      const key = await keyFor('Ed25519');
+      // Far from the wall clock, so a Date.now()-based iat/exp cannot pass by accident.
+      const issuedAt = 1_000_000_000;
+      const token = await signJwt(
+        key,
+        { sub: 'u1', iat: 5, exp: 6 },
+        { issuer: ISS, audience: AUD, expiresIn, issuedAt },
+      );
+      const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+      expect(p.iat).toBe(issuedAt);
+      expect(p.exp).toBe(issuedAt + expiresIn);
+    },
+  );
+
+  it.each([Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY, 1e300, 2 ** 53])(
+    'signJwt: an invalid issuedAt (%s) throws a plain Error without the value',
+    async issuedAt => {
+      const key = await keyFor('Ed25519');
+      const run = signJwt(
+        key,
+        { sub: 'u1' },
+        { issuer: ISS, audience: AUD, expiresIn: 60, issuedAt },
+      );
+      await expect(run).rejects.toThrow(new Error('issuedAt must be a non-negative integer'));
+    },
+  );
+
+  it.each(['15m', '60', 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])(
+    'signJwt: with issuedAt, expiresIn (%s) must be a positive safe integer of seconds',
+    async expiresIn => {
+      const key = await keyFor('Ed25519');
+      const run = signJwt(
+        key,
+        { sub: 'u1' },
+        { issuer: ISS, audience: AUD, expiresIn, issuedAt: 1_000_000_000 },
+      );
+      await expect(run).rejects.toThrow(
+        new Error('expiresIn must be whole seconds when issuedAt is set'),
+      );
+    },
+  );
+
   it('signJwt: refuses a key without privateKey', async () => {
     const key = await importKey({ publicKey: ed25519Pem().publicKey });
     await expect(sign(key)).rejects.toThrow(/private key/);
@@ -269,5 +314,85 @@ describe('resolvers', () => {
     await expect(
       verifyJwt(token, resolver, { issuer: ISS, audience: AUD, algorithms: ['Ed25519'] }),
     ).resolves.toBeDefined();
+  });
+});
+
+describe('typ', () => {
+  const typToken = async (key: ManagedKey, typ: unknown) => {
+    const header: Record<string, unknown> = { alg: key.alg, kid: key.kid };
+    if (typ !== undefined) header.typ = typ;
+    return new SignJWT({ sub: 'u1' })
+      .setProtectedHeader(header as { alg: string })
+      .setIssuer(ISS)
+      .setAudience(AUD)
+      .setExpirationTime('60s')
+      .sign(key.privateKey!);
+  };
+  const verifyTyp = (key: ManagedKey, token: string, typ?: VerifyOptions['typ']) =>
+    verifyJwt(token, localKeyResolver([key]), opts(key, { typ }));
+
+  it('signJwt: typ and jwtId options set the header typ and the jti claim', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await signJwt(
+      key,
+      { sub: 'u1' },
+      { issuer: ISS, audience: AUD, expiresIn: 60, typ: 'at+jwt', jwtId: 'id-1' },
+    );
+    expect(decodeProtectedHeader(token).typ).toBe('at+jwt');
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    expect(payload.jti).toBe('id-1');
+  });
+
+  it('verifyJwt: typ rule accepts listed values case-insensitively and with application/ prefix', async () => {
+    const key = await keyFor('Ed25519');
+    for (const typ of ['at+jwt', 'AT+JWT', 'application/at+jwt']) {
+      const out = await verifyTyp(key, await typToken(key, typ), { values: ['at+jwt'] });
+      expect(out.sub).toBe('u1');
+    }
+  });
+
+  it('verifyJwt: typ rule rejects other values, padding and a missing typ unless allowMissing', async () => {
+    const key = await keyFor('Ed25519');
+    for (const typ of ['JWT', 'at+jwt ', undefined]) {
+      const err = await verifyTyp(key, await typToken(key, typ), { values: ['at+jwt'] }).catch(
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(TokenError);
+      expect((err as TokenError).cause).toEqual({ name: 'TypMismatch' });
+    }
+    const out = await verifyTyp(key, await typToken(key, undefined), {
+      values: ['at+jwt'],
+      allowMissing: true,
+    });
+    expect(out.sub).toBe('u1');
+  });
+
+  it('verifyJwt: a present non-string typ is a mismatch even with allowMissing', async () => {
+    const key = await keyFor('Ed25519');
+    for (const typ of [123, {}, null, ['at+jwt']]) {
+      const err = await verifyTyp(key, await typToken(key, typ), {
+        values: ['at+jwt', 'JWT'],
+        allowMissing: true,
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TokenError);
+      expect((err as TokenError).cause).toEqual({ name: 'TypMismatch' });
+    }
+  });
+
+  it('verifyJwt: typ is checked only after the signature', async () => {
+    const key = await keyFor('Ed25519');
+    const [h, p, sig] = (await typToken(key, 'JWT')).split('.');
+    const bad = Buffer.from(sig, 'base64url');
+    bad[0] ^= 0xff;
+    const forged = [h, p, bad.toString('base64url')].join('.');
+    const err = await verifyTyp(key, forged, { values: ['at+jwt'] }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenError);
+    expect((err as TokenError).cause).not.toEqual({ name: 'TypMismatch' });
+  });
+
+  it('verifyJwt: no typ option means no typ check', async () => {
+    const key = await keyFor('Ed25519');
+    const out = await verifyTyp(key, await typToken(key, 'whatever'));
+    expect(out.sub).toBe('u1');
   });
 });

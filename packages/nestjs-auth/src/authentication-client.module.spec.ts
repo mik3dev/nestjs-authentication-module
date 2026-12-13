@@ -93,7 +93,7 @@ describe('AuthenticationClientModule', () => {
         allowInsecureJwksUrl: true,
       }),
     );
-    const token = await signRaw(claims({ token_use: 'access' }));
+    const token = await signRaw(claims());
     await expect(
       module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
     ).rejects.toBeInstanceOf(UnauthorizedException);
@@ -127,7 +127,7 @@ describe('AuthenticationClientModule', () => {
   });
 
   it.each([
-    ['allowMissingTokenUse', 'false'],
+    ['allowGenericTyp', 'false'],
     ['allowInsecureJwksUrl', 'true'],
   ])('%s: %j fails boot (register and registerAsync)', async (field, value) => {
     const options = { ...jwksOptions, [field]: value };
@@ -148,7 +148,7 @@ describe('AuthenticationClientModule', () => {
         allowInsecureJwksUrl: true,
       }),
     );
-    const token = await signRaw(claims({ token_use: 'access' }));
+    const token = await signRaw(claims());
     await expect(
       module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
     ).rejects.toBeInstanceOf(UnauthorizedException);

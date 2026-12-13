@@ -9,12 +9,14 @@ import {
   type KeyInput,
   type KeyResolver,
   type ManagedKey,
+  type TypRule,
 } from '@mik3dev/auth-crypto';
 import type { AuthClientModuleAsyncOptions, AuthClientModuleOptions } from './interfaces';
 import { assertAuthClientModuleOptions } from './options.validation';
 import { JwtClientAuthGuard } from './guards';
 import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
+import { ACCESS_TOKEN_TYP, type ClaimRule } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
 import { assertSingleRegistration } from './single-registration';
 import { AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER } from './tokens';
@@ -43,8 +45,13 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
   } else {
     resolver = localKeyResolver(await importPublicKeys(o.keys as KeyInput[], logger));
   }
-  // Third-party issuers may omit token_use; refresh tokens are never accepted.
-  const rule = o.allowMissingTokenUse === true ? 'not-refresh' : 'access';
+  // Third-party issuers may send typ JWT or none, and may omit iat / jti. Any other typ
+  // (refresh+jwt among them) is rejected in both modes.
+  const generic = o.allowGenericTyp === true;
+  const typ: TypRule = generic
+    ? { values: [ACCESS_TOKEN_TYP, 'jwt'], allowMissing: true }
+    : { values: [ACCESS_TOKEN_TYP] };
+  const rule: ClaimRule = generic ? 'generic' : 'strict';
   return new TokenVerifier(
     resolver,
     {
@@ -52,10 +59,12 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
       audience: o.audience,
       algorithms,
       clockToleranceSec: o.clockToleranceSec,
+      typ,
     },
     rule,
     fromBearerHeader,
     logger,
+    o.revocationStore,
   );
 }
 

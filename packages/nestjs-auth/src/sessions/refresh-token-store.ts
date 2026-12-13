@@ -1,0 +1,205 @@
+/** What a refresh token's session carries across rotations. */
+export interface SessionData {
+  subject: string;
+  amr: string[];
+  /** Original authentication time, epoch seconds. */
+  authTimeSec: number;
+  scope?: string;
+  roles?: string[];
+  claims: Record<string, unknown>;
+}
+
+/** One stored refresh token. Only the hash of the token is stored, never the token. Times are epoch ms. */
+export interface RefreshTokenRecord {
+  tokenHash: string;
+  familyId: string;
+  /** Epoch ms; the token is invalid at and after this instant. */
+  expiresAt: number;
+  /**
+   * Absolute deadline of the whole family (epoch ms, from `sessionMaxAge`); undefined = no cap.
+   * Stores only keep it; the service enforces it.
+   */
+  familyExpiresAt?: number;
+  session: SessionData;
+}
+
+export type ConsumeResult =
+  | { status: 'ok'; record: RefreshTokenRecord }
+  /** The token was already consumed: a replay. The caller should revoke `familyId`. */
+  | { status: 'reused'; familyId: string }
+  | { status: 'invalid' };
+
+/**
+ * Persistence port for rotating refresh tokens. All times are epoch milliseconds.
+ */
+export interface RefreshTokenStore {
+  /** Stores a record. Saving into an already revoked family yields a token that consumes as `invalid`. */
+  save(record: RefreshTokenRecord): Promise<void>;
+  /**
+   * Marks `tokenHash` consumed and returns it. MUST be atomic per `tokenHash`: of any number of
+   * concurrent calls for one hash, exactly one gets `ok` and the others get `reused`.
+   * Unknown, expired (`now >= expiresAt`) and revoked-family tokens are `invalid`.
+   */
+  consume(tokenHash: string, now: number): Promise<ConsumeResult>;
+  /** Revokes every token of the family, consumed ones included, and any saved into it later. */
+  revokeFamily(familyId: string): Promise<void>;
+  /**
+   * Revokes the families that exist at call time for `subject`. Families created afterwards
+   * (a later login) are not affected.
+   */
+  revokeSubject(subject: string): Promise<void>;
+}
+
+/**
+ * What is kept of a consumed token: enough to detect reuse and to revoke its family (by id or by
+ * subject), but no session data. The map key is the hash, so there is no tokenHash copy.
+ */
+interface ConsumedMarker {
+  readonly familyId: string;
+  readonly subject: string;
+  readonly expiresAt: number;
+  readonly familyExpiresAt?: number;
+  /** `now` of the latest consume of this token (ok or reused). */
+  readonly consumedAt: number;
+}
+
+/** A live (unconsumed) token keeps its full record; a consumed one becomes a marker. */
+type Entry = RefreshTokenRecord | ConsumedMarker;
+
+function isMarker(entry: Entry): entry is ConsumedMarker {
+  return !('session' in entry);
+}
+
+function toMarker(record: RefreshTokenRecord, consumedAt: number): ConsumedMarker {
+  const { familyId, expiresAt, familyExpiresAt } = record;
+  const base = { familyId, subject: record.session.subject, expiresAt, consumedAt };
+  return familyExpiresAt === undefined ? base : { ...base, familyExpiresAt };
+}
+
+/** How long after a consume a successor may still be in flight (consumed, not yet saved). */
+const IN_FLIGHT_GRACE_MS = 5 * 60_000;
+
+/** Expired entries are swept at most once per this interval, on consume (save has no clock). */
+const PRUNE_INTERVAL_MS = 60_000;
+
+/**
+ * A live record can be dropped once expired. A marker is kept for the in-flight grace after its
+ * latest consume too, so revokeSubject still finds the family of a successor in flight.
+ */
+function keptUntil(entry: Entry): number {
+  return isMarker(entry)
+    ? Math.max(entry.expiresAt, entry.consumedAt + IN_FLIGHT_GRACE_MS)
+    : entry.expiresAt;
+}
+
+/**
+ * In-memory refresh token store.
+ * ponytail: atomic only within one process (consume does all its reads and writes before its
+ * first await). Multiple instances need a store with an atomic compare-and-set on the hash.
+ */
+export class MemoryRefreshTokenStore implements RefreshTokenStore {
+  private readonly tokens = new Map<string, Entry>();
+  /**
+   * familyId -> revoked until (epoch ms). Rule: the tombstone must outlive every token the family
+   * can still produce. It covers the latest expiry (and familyExpiresAt) of the records known at
+   * revoke time, and save() extends it for each successor that arrives later (sliding expiry).
+   * A family revoked with no unconsumed record may have a successor in flight: its tombstone also
+   * covers the latest consume of the family plus IN_FLIGHT_GRACE_MS (save() has no clock, so the
+   * consume time is the only one known). Only a family revoked with no known consume at all (direct
+   * store use, no records) is PENDING (Infinity) until its first save narrows it; such a tombstone
+   * for a family that never saves stays until the process ends.
+   * Limit: a successor saved more than IN_FLIGHT_GRACE_MS after its predecessor's consume, into a
+   * revoked family whose tombstone has been pruned, is stored live.
+   */
+  private readonly revokedFamilies = new Map<string, number>();
+  private lastPruneAt = Number.NEGATIVE_INFINITY;
+  /** Number of prune passes run; read by tests only. */
+  private pruneRuns = 0;
+
+  async save(record: RefreshTokenRecord): Promise<void> {
+    const until = this.revokedFamilies.get(record.familyId);
+    if (until !== undefined) {
+      // Revoked family (logout racing a refresh): never store a usable successor, and keep the
+      // tombstone alive past everything the successor could have lived.
+      const known = until === Number.POSITIVE_INFINITY ? 0 : until;
+      this.revokedFamilies.set(
+        record.familyId,
+        Math.max(known, record.expiresAt, record.familyExpiresAt ?? 0),
+      );
+      return;
+    }
+    // Re-saving an existing hash must not reset its consumed state.
+    if (this.tokens.has(record.tokenHash)) return;
+    this.tokens.set(record.tokenHash, structuredClone(record));
+  }
+
+  async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
+    // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
+    if (!Number.isFinite(now)) return { status: 'invalid' };
+    this.prune(now);
+    const entry = this.tokens.get(tokenHash);
+    // Expiry is checked per entry: a prune may not have run since the token expired.
+    if (entry === undefined || now >= entry.expiresAt) return { status: 'invalid' };
+    if (this.revokedFamilies.has(entry.familyId)) return { status: 'invalid' };
+    if (isMarker(entry)) {
+      this.tokens.set(tokenHash, { ...entry, consumedAt: Math.max(entry.consumedAt, now) });
+      return { status: 'reused', familyId: entry.familyId };
+    }
+    this.tokens.set(tokenHash, toMarker(entry, now));
+    return { status: 'ok', record: structuredClone(entry) };
+  }
+
+  async revokeFamily(familyId: string): Promise<void> {
+    this.markRevoked(familyId);
+  }
+
+  async revokeSubject(subject: string): Promise<void> {
+    const familyIds = new Set<string>();
+    for (const entry of this.tokens.values()) {
+      const entrySubject = isMarker(entry) ? entry.subject : entry.session.subject;
+      if (entrySubject === subject) familyIds.add(entry.familyId);
+    }
+    for (const familyId of familyIds) this.markRevoked(familyId);
+  }
+
+  private markRevoked(familyId: string): void {
+    const existing = this.revokedFamilies.get(familyId);
+    let until = existing ?? Number.NEGATIVE_INFINITY;
+    let hasLive = false;
+    let lastConsumeAt: number | undefined;
+    for (const entry of this.tokens.values()) {
+      if (entry.familyId !== familyId) continue;
+      if (isMarker(entry)) {
+        lastConsumeAt = Math.max(lastConsumeAt ?? entry.consumedAt, entry.consumedAt);
+      } else {
+        hasLive = true;
+      }
+      until = Math.max(until, entry.expiresAt, entry.familyExpiresAt ?? 0);
+    }
+    // No unconsumed record means a successor may be in flight (consumed, not yet saved): its
+    // expiry is unknown, so cover the in-flight grace after the latest consume (see
+    // revokedFamilies); with no known consume, stay pending until save() narrows it.
+    if (existing === undefined && !hasLive) {
+      until =
+        lastConsumeAt === undefined
+          ? Number.POSITIVE_INFINITY
+          : Math.max(until, lastConsumeAt + IN_FLIGHT_GRACE_MS);
+    }
+    this.revokedFamilies.set(familyId, until);
+  }
+
+  private prune(now: number): void {
+    // A non-finite now would drop everything (Infinity) or freeze the schedule via lastPruneAt.
+    if (!Number.isFinite(now) || now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
+    this.lastPruneAt = now;
+    this.pruneRuns += 1;
+    // ponytail: amortized full scan, O(tokens + tombstones) at most once per PRUNE_INTERVAL_MS;
+    // switch to an expiry heap if it shows up in profiles.
+    for (const [hash, entry] of this.tokens) {
+      if (keptUntil(entry) <= now) this.tokens.delete(hash);
+    }
+    for (const [familyId, until] of this.revokedFamilies) {
+      if (until <= now) this.revokedFamilies.delete(familyId);
+    }
+  }
+}

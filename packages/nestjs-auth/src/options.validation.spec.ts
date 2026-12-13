@@ -61,7 +61,7 @@ describe('assertAuthModuleOptions', () => {
     );
   });
 
-  it.each(['900', '-1h', '500ms', '15 parsecs', '0s', '15  m', ' 15m', '15m '])(
+  it.each(['900', '-1h', '500ms', '15 parsecs', '0s', '0.5s', '15  m', ' 15m', '15m '])(
     'rejects expiresIn %j (not a positive timespan jose parses)',
     value => {
       expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).toThrow(
@@ -212,11 +212,11 @@ describe('assertAuthClientModuleOptions', () => {
 describe('client boolean options', () => {
   const remote = { issuer: 'i', audience: 'a', jwksUrl };
 
-  it.each(['false', 'true', 1, null])('allowMissingTokenUse: %j fails', value => {
+  it.each(['false', 'true', 1, null])('allowGenericTyp must be boolean: %j fails', value => {
     const err = captureError(() =>
-      assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+      assertAuthClientModuleOptions({ ...client, allowGenericTyp: value }),
     );
-    expect(err.message).toMatch(/allowMissingTokenUse must be a boolean/);
+    expect(err.message).toMatch(/allowGenericTyp must be a boolean/);
     expect(err.message).not.toContain(JSON.stringify(value));
   });
 
@@ -238,11 +238,28 @@ describe('client boolean options', () => {
 
   it.each([undefined, true, false])('accepts %s for both', value => {
     expect(() =>
-      assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+      assertAuthClientModuleOptions({ ...client, allowGenericTyp: value }),
     ).not.toThrow();
     expect(() =>
       assertAuthClientModuleOptions({ ...remote, allowInsecureJwksUrl: value }),
     ).not.toThrow();
+  });
+});
+
+describe('removed and misplaced options', () => {
+  it.each([true, false])(
+    'client rejects allowMissingTokenUse with the migration hint (%s)',
+    value => {
+      expect(() =>
+        assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+      ).toThrow('allowMissingTokenUse was removed; use allowGenericTyp');
+    },
+  );
+
+  it.each([true, false])('issuer rejects allowGenericTyp with the hint (%s)', value => {
+    expect(() => assertAuthModuleOptions({ ...server, allowGenericTyp: value })).toThrow(
+      'allowGenericTyp is an AuthenticationClientModule option',
+    );
   });
 });
 
@@ -275,3 +292,26 @@ function captureError(fn: () => void): Error {
   }
   throw new Error('expected function to throw');
 }
+
+describe('revocationStore', () => {
+  const ok = { revoke: () => Promise.resolve(), isRevoked: () => Promise.resolve(false) };
+
+  it('revocationStore shape is validated on both modules', () => {
+    expect(() => assertAuthModuleOptions({ ...server, revocationStore: ok })).not.toThrow();
+    expect(() => assertAuthClientModuleOptions({ ...client, revocationStore: ok })).not.toThrow();
+    for (const bad of [
+      {},
+      null,
+      'store',
+      { revoke: () => undefined },
+      { isRevoked: () => false },
+    ]) {
+      expect(() => assertAuthModuleOptions({ ...server, revocationStore: bad })).toThrow(
+        'revocationStore',
+      );
+      expect(() => assertAuthClientModuleOptions({ ...client, revocationStore: bad })).toThrow(
+        'revocationStore',
+      );
+    }
+  });
+});
