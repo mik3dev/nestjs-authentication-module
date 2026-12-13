@@ -1,0 +1,195 @@
+# Revamp design — `@mik3dev/nestjs-auth`
+
+- **Date:** 2026-12-13
+- **Status:** Approved (direction). Implementation plan per phase pending.
+- **Supersedes:** `nestjs-authentication-module@0.1.2-0`
+
+## 1. Goals
+
+Turn the current JWT helper module into a robust, security-first, open-source authentication toolkit for NestJS:
+
+- Token issuance and validation with modern, agile cryptography (Ed25519 default, post-quantum opt-in).
+- Pluggable key management with rotation and envelope encryption.
+- Password helpers (hashing, policy, generation) — no user management.
+- Extensible to other authentication methods (OTP, passkeys, OAuth) without breaking the core.
+
+### Non-goals (v1)
+
+- User storage, ORMs, database schemas, login controllers. The consuming app owns users.
+- Session cookies / server-side sessions framework.
+- Authorization beyond simple `@Roles()` / `@Scopes()` guards (no policy engine).
+
+## 2. Decisions
+
+| Topic | Decision |
+|---|---|
+| Repo layout | pnpm monorepo, small opt-in packages |
+| Package name | `@mik3dev/nestjs-auth` (+ `@mik3dev/auth-*` framework-agnostic packages) |
+| Nest compatibility | peer `^11 \|\| ^12` (Nest 12 is ESM-only) |
+| Output | dual ESM + CJS (`tsdown`), `exports` map, `.d.ts` / `.d.cts` |
+| Node | dev on 24 LTS (`.nvmrc`); `engines: >=22.12` (require(esm)); CI matrix 22 / 24 / 26 |
+| TypeScript | 6.x, `module: nodenext`, strict |
+| JOSE library | `jose` 6.x (replaces abandoned `node-jose`) |
+| Default signing alg | EdDSA (Ed25519) |
+| Package manager | pnpm with supply-chain hardening (see §8) |
+| License | MIT |
+
+## 3. Packages
+
+```
+packages/
+  auth-crypto/     @mik3dev/auth-crypto     no Nest deps
+  auth-password/   @mik3dev/auth-password   no Nest deps
+  nestjs-auth/     @mik3dev/nestjs-auth     Nest integration (depends on the two above)
+examples/
+  auth-server/     Nest app issuing tokens
+  resource-api/    Nest app validating via JWKS
+```
+
+Framework-agnostic packages keep crypto and password code testable in isolation and reusable outside Nest.
+
+## 4. `@mik3dev/auth-crypto`
+
+### 4.1 Algorithms
+
+Allow-list only; anything else rejected at boot and at verification.
+
+| Tier | Algorithms | Notes |
+|---|---|---|
+| Default | `EdDSA` (Ed25519) | small tokens, fast, no parameter pitfalls |
+| Compatibility | `ES256`, `ES384`, `RS256`/`PS256` | RSA modulus ≥ 3072 enforced; < 2048 refused |
+| Post-quantum (opt-in) | `ML-DSA-65` (RFC 9964) | ~3.3 KB signature, ~4.5 KB token; warn on cookie transport |
+| Future | PQ/T composite (ML-DSA + Ed25519) | waits for `draft-ietf-jose-pq-composite-sigs` to become RFC |
+
+Never: `none`, `HS*` when asymmetric keys are configured, algorithm taken from token header without allow-list check.
+
+### 4.2 Key store
+
+```ts
+interface KeyStore {
+  getActiveSigningKey(): Promise<ManagedKey>;
+  getVerificationKeys(): Promise<ManagedKey[]>; // active + retiring
+  rotate(opts?: RotateOptions): Promise<ManagedKey>;
+}
+```
+
+- Key states: `active` (signs + verifies) → `retiring` (verifies only, grace = max token TTL) → `revoked`.
+- Every key has `kid` (RFC 7638 thumbprint) and `alg`; `kid` always in JWS header.
+- Adapters v1: file / env (PEM or JWK). Later: AWS KMS, GCP KMS, HashiCorp Vault (separate packages).
+- Boot validation: key type matches `alg`, minimum sizes, private/public pair match.
+
+### 4.3 Envelope encryption
+
+For private keys at rest, peppers and other secrets:
+
+- Data encrypted with AES-256-GCM under a random DEK.
+- DEK wrapped by a KEK. KEK wrap modes: `aes-kw` (symmetric master key) or **hybrid X25519 + ML-KEM-768** (post-quantum, mitigates harvest-now-decrypt-later).
+- Versioned ciphertext format (`v1.<mode>.<kid>.<…>`) so modes can change without migration pain.
+
+### 4.4 Hygiene
+
+- Secrets never logged or included in error messages.
+- `crypto.timingSafeEqual` for all secret comparisons.
+- Uses native `node:crypto` / WebCrypto where available.
+
+## 5. `@mik3dev/auth-password`
+
+- `hash()` / `verify()` with **Argon2id**. Defaults ≥ OWASP minimum (m=19 MiB, t=2, p=1), configurable. Native `crypto.argon2` (Node ≥ 24.8) when available, optional peer `argon2` fallback.
+- `needsRehash(hash)` for transparent parameter upgrades on login.
+- Optional **pepper** (HMAC-SHA-256 with secret from key store, versioned).
+- `verifyDummy()` — constant-cost path when the user does not exist (anti-enumeration).
+- Policy per NIST SP 800-63B: length min 8 (recommend 15), max ≥ 64, no composition rules; optional breached-password check (HIBP k-anonymity, pluggable).
+- `generatePassword()` / `generatePassphrase()` using `crypto.randomInt` (no modulo bias).
+
+## 6. `@mik3dev/nestjs-auth`
+
+### 6.1 Modules
+
+- `AuthModule.forRoot / forRootAsync` (issuer). Single options provider; factory runs once.
+- `AuthClientModule.forRoot / forRootAsync` (resource server, validates via local keys or remote JWKS).
+- Options validated at boot (fail fast).
+
+### 6.2 Tokens
+
+- **Access token:** JWT, header `typ: at+jwt` (RFC 9068), claims `iss`, `aud`, `sub`, `iat`, `nbf`, `exp`, `jti`, optional `scope`, `roles`, **`amr`** (RFC 8176), `auth_time`. Short TTL (default 15 min). `clockTolerance` option.
+- **Refresh token:** opaque random (256 bit), stored hashed via `RefreshTokenStore` interface. Rotation on every use, **reuse detection** revokes the whole token family. Logout = revoke family.
+- Access token rejected if `typ` ≠ `at+jwt` → refresh/access confusion impossible.
+- Optional access-token revocation via `jti` deny-list (`TokenRevocationStore`).
+
+### 6.3 Issuance API (extension point)
+
+```ts
+authService.issueSession(subject, {
+  amr: ['pwd'],          // method(s) used: pwd, otp, hwk, fed, mfa…
+  scope, roles, claims,
+}): Promise<{ accessToken; refreshToken; expiresIn }>;
+```
+
+Every authentication method — password today, OTP/passkey/OAuth later — ends by calling `issueSession`. The core never needs to know how the user proved identity; `amr` records it, enabling step-up checks (`@RequireAmr('mfa')`).
+
+### 6.4 Nest surface
+
+- `/.well-known/jwks.json` controller (optional, configurable path), publishes active + retiring keys, cache headers.
+- Guards: global `AuthGuard` + `@Public()`, `@Roles()`, `@Scopes()`, `@RequireAmr()`.
+- Extractors: `Authorization: Bearer` (default), cookie (`httpOnly`), custom.
+- `@CurrentUser()` works in HTTP, GraphQL, WebSocket and RPC contexts.
+- Hook `validateUser(payload)` for app-side checks (banned user, token version).
+- Unique Passport strategy names (no `'jwt'` collision) — or drop Passport in favour of a native guard on `jose` (decide in phase 2; leaning native for fewer deps).
+
+## 7. Testing & quality
+
+- Unit tests per package, coverage threshold ≥ 80 % enforced.
+- E2E with real Nest apps (examples): sign → verify via JWKS, key rotation without downtime, refresh rotation + reuse detection, refresh-as-access rejected, alg-confusion rejected.
+- Test vectors for each algorithm; property tests for password generator.
+
+## 8. Supply chain & release
+
+`pnpm-workspace.yaml`:
+
+```yaml
+minimumReleaseAge: 10080        # 7 days
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+strictDepBuilds: true
+# explicit allow-list of packages permitted to run install scripts
+```
+
+- `packageManager` pinned; CI uses `pnpm/action-setup` (Node 25+ ships no corepack).
+- CI on every PR: lint, typecheck, test + coverage, build, `pnpm audit`, CodeQL. Renovate respecting release age.
+- Releases: Changesets; publish via npm Trusted Publishing (OIDC) with provenance; no stored npm token.
+- Docs: README per package, TypeDoc, `SECURITY.md` (disclosure policy), `CONTRIBUTING.md`, `CHANGELOG.md`, `CODE_OF_CONDUCT.md`.
+
+## 9. Delivery phases (v1)
+
+Each phase = own branch + PR, human-reviewed. No pushes to `main`.
+
+1. **Foundations** — pnpm monorepo, Node 24, TS 6, ESLint 10, tsdown dual build, CI matrix, MIT, rename. Port existing behaviour unchanged.
+2. **Crypto core** — `auth-crypto`: `jose`, algorithm allow-list, `KeyStore` + file/env adapter, rotation, JWKS. Remove fallback fake JWK.
+3. **Tokens** — `typ` separation, opaque refresh with rotation + reuse detection, revocation, `issueSession` + `amr`, boot validation, single async factory.
+4. **Nest DX** — global guard, `@Public`, `@Roles`, `@Scopes`, `@RequireAmr`, cookie extractor, multi-context `@CurrentUser`.
+5. **Passwords** — `auth-password` package.
+6. **Envelope encryption** — AES-GCM + hybrid ML-KEM KEK wrap; ML-DSA-65 opt-in signing.
+7. **Open-source polish** — e2e, examples, docs, Trusted Publishing, `v1.0.0`.
+
+## 10. Roadmap (post-v1, not implemented yet)
+
+Each lands as its own package built on `issueSession` + `amr`; core stays unchanged.
+
+| Feature | Package (tentative) | `amr` | Notes |
+|---|---|---|---|
+| TOTP 2FA + recovery codes | `@mik3dev/auth-otp` | `otp`, `mfa` | RFC 6238; secrets encrypted via envelope; recovery codes hashed |
+| Email OTP / one-time code | `@mik3dev/auth-otp` | `otp` (`email`) | 6–8 digit code, short TTL, hashed at rest, attempt limit, rate limit per identity + IP; `Mailer` port (app provides transport) |
+| Magic link (optional) | `@mik3dev/auth-otp` | `otp` | single-use signed token, same store |
+| Passkeys (WebAuthn) | `@mik3dev/auth-passkey` | `hwk`, `user` | registration + authentication ceremonies, `CredentialStore` port, likely built on `@simplewebauthn/server`; discoverable credentials, passwordless and as 2nd factor |
+| OAuth 2.0 / OIDC login | `@mik3dev/nestjs-auth-oauth` | `fed` | Google first, then GitHub, Microsoft, Apple, generic OIDC; Authorization Code + PKCE, `state` + `nonce`, ID token validation; likely on `openid-client`; account-linking hook left to app |
+| KMS adapters | `@mik3dev/auth-kms-aws`, `-gcp`, `-vault` | — | implement `KeyStore` |
+| PQ/T composite signatures | `auth-crypto` | — | once IETF draft is an RFC and `jose` supports it |
+| DPoP (sender-constrained tokens) | `nestjs-auth` | — | RFC 9449, optional |
+
+Shared requirements for all methods: rate limiting hooks, audit events (`auth.login.succeeded`, `auth.refresh.reused`, …) via an event emitter port, no secrets in logs.
+
+## 11. Open questions
+
+- Native guard on `jose` vs keep Passport (phase 2/4).
+- Redis adapter for refresh/revocation stores in v1 or roadmap.
+- Migration guide from `nestjs-authentication-module@0.x` (likely brief: few users).
