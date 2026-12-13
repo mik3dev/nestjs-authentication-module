@@ -11,6 +11,16 @@ export interface SignOptions {
   issuer: string;
   audience: string;
   expiresIn: ExpiresIn;
+  /** JOSE header `typ`; defaults to 'JWT'. */
+  typ?: string;
+  /** Sets the `jti` claim. */
+  jwtId?: string;
+}
+
+export interface TypRule {
+  values: readonly string[];
+  /** Accept a token without a `typ` header. Default false. */
+  allowMissing?: boolean;
 }
 
 export interface JwsHeaderLike {
@@ -25,6 +35,8 @@ export interface VerifyOptions {
   audience: string;
   algorithms: readonly SigningAlgorithm[];
   clockToleranceSec?: number;
+  /** Undefined means no typ check. */
+  typ?: TypRule;
 }
 
 export async function signJwt(
@@ -37,13 +49,14 @@ export async function signJwt(
   const expiresIn =
     typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
   // Caller claims go first; the registered claims set below always win.
-  return new SignJWT({ ...claims })
-    .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: 'JWT' })
+  const jwt = new SignJWT({ ...claims })
+    .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: options.typ ?? 'JWT' })
     .setIssuer(options.issuer)
     .setAudience(options.audience)
     .setIssuedAt()
-    .setExpirationTime(expiresIn)
-    .sign(key.privateKey);
+    .setExpirationTime(expiresIn);
+  if (options.jwtId !== undefined) jwt.setJti(options.jwtId);
+  return jwt.sign(key.privateKey);
 }
 
 /** Binds the header alg to the resolved key's alg, so a key can never be used with another alg. */
@@ -90,13 +103,29 @@ function sanitizeCause(error: unknown): Record<string, string> {
   return out;
 }
 
+/** Lowercases and strips one leading `application/` (RFC 7515 4.1.9); non-strings count as missing. */
+function normalizeTyp(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lower = value.toLowerCase();
+  return lower.startsWith('application/') ? lower.slice('application/'.length) : lower;
+}
+
+function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
+  const actual = normalizeTyp(header.typ);
+  const ok =
+    actual === undefined
+      ? rule.allowMissing === true
+      : rule.values.some(v => normalizeTyp(v) === actual);
+  if (!ok) throw new TokenError({ cause: { name: 'TypMismatch' } });
+}
+
 export async function verifyJwt(
   token: string,
   resolver: KeyResolver,
   options: VerifyOptions,
 ): Promise<Record<string, unknown>> {
   try {
-    const { payload } = await jwtVerify(
+    const { payload, protectedHeader } = await jwtVerify(
       token,
       async header => {
         if (!isSigningAlgorithm(header.alg)) throw new TokenError();
@@ -116,6 +145,7 @@ export async function verifyJwt(
         clockTolerance: options.clockToleranceSec ?? 0,
       },
     );
+    if (options.typ) assertTyp(protectedHeader, options.typ);
     return payload as Record<string, unknown>;
   } catch (cause) {
     // A TokenError from the resolver already carries a sanitized cause; keep it readable.

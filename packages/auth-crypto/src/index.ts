@@ -29,6 +29,7 @@ export {
   type JwsHeaderLike,
   type KeyResolver,
   type SignOptions,
+  type TypRule,
   type VerifyOptions,
 } from './jwt';
 export { toPublicJwks } from './jwks';
