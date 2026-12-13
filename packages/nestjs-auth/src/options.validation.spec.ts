@@ -1,40 +1,68 @@
-import { generateKeyPairSync } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
-import {
-  assertAuthClientModuleOptions,
-  assertAuthModuleOptions,
-  MIN_RSA_MODULUS_LENGTH,
-} from './options.validation';
+import { assertAuthClientModuleOptions, assertAuthModuleOptions } from './options.validation';
 
-function rsaPair(modulusLength = 2048) {
-  return generateKeyPairSync('rsa', {
-    modulusLength,
-    publicKeyEncoding: { type: 'spki', format: 'pem' },
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-  });
-}
-
-const pair = rsaPair();
-const otherPair = rsaPair();
+// Shape checks only: key contents are imported (and rejected) at boot by auth-crypto.
+const key = { privateKey: 'pem placeholder, parsed later by importKey' };
+const store = {
+  getActiveSigningKey: (): Promise<never> => Promise.reject(new Error('unused')),
+  getVerificationKeys: (): Promise<never[]> => Promise.resolve([]),
+};
 
 const server = {
-  privateKey: pair.privateKey,
-  publicKey: pair.publicKey,
+  keys: [key],
   issuer: 'auth-service',
   audience: 'orders-api',
   accessTokenExpiresIn: '15m',
   refreshTokenExpiresIn: '7d',
 };
 
-const client = { publicKey: pair.publicKey, issuer: 'auth-service', audience: 'orders-api' };
+const client = {
+  keys: [{ publicKey: 'pem placeholder' }],
+  issuer: 'auth-service',
+  audience: 'orders-api',
+};
+const jwksUrl = 'https://auth.example.com/.well-known/jwks.json';
 
 describe('assertAuthModuleOptions', () => {
-  it('accepts valid options', () => {
+  it('accepts keys', () => {
     expect(() => assertAuthModuleOptions(server)).not.toThrow();
   });
 
-  it.each(['900', '-1h', '500ms', '15 parsecs'])(
-    'rejects expiresIn %j (not a positive timespan in seconds or more)',
+  it('accepts a keyStore', () => {
+    expect(() =>
+      assertAuthModuleOptions({ ...server, keys: undefined, keyStore: store }),
+    ).not.toThrow();
+  });
+
+  it('issuer: requires exactly one of keys or keyStore', () => {
+    expect(() => assertAuthModuleOptions({ ...server, keys: undefined })).toThrow(
+      /exactly one of keys or keyStore/,
+    );
+    expect(() => assertAuthModuleOptions({ ...server, keyStore: store })).toThrow(
+      /exactly one of keys or keyStore/,
+    );
+  });
+
+  it.each([[[]], ['pem'], [{}], [[null]], [['pem']]])(
+    'issuer: keys must be a non-empty array of key objects (%j)',
+    keys => {
+      expect(() => assertAuthModuleOptions({ ...server, keys })).toThrow('keys');
+    },
+  );
+
+  it.each([
+    ['null', null],
+    ['an object without methods', {}],
+    ['a store without getVerificationKeys', { getActiveSigningKey: (): undefined => undefined }],
+    ['a store with a non-function member', { ...store, getVerificationKeys: 'x' }],
+  ])('issuer: keyStore must expose getActiveSigningKey and getVerificationKeys (%s)', (_, s) => {
+    expect(() => assertAuthModuleOptions({ ...server, keys: undefined, keyStore: s })).toThrow(
+      'keyStore',
+    );
+  });
+
+  it.each(['900', '-1h', '500ms', '15 parsecs', '0s', '15  m', ' 15m', '15m '])(
+    'rejects expiresIn %j (not a positive timespan jose parses)',
     value => {
       expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).toThrow(
         'accessTokenExpiresIn',
@@ -42,11 +70,17 @@ describe('assertAuthModuleOptions', () => {
     },
   );
 
-  it.each(['15m', '7d', '1 hour', '30s'])('accepts expiresIn %j', value => {
+  it('expiresIn: rejects "15  m" (double space), which jose does not parse', () => {
+    expect(() => assertAuthModuleOptions({ ...server, refreshTokenExpiresIn: '15  m' })).toThrow(
+      'refreshTokenExpiresIn',
+    );
+  });
+
+  it.each(['15m', '7d', '1 hour', '30s', '1.5h', '2 Days'])('accepts expiresIn %j', value => {
     expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).not.toThrow();
   });
 
-  it('accepts numeric expiresIn', () => {
+  it('accepts numeric expiresIn in whole seconds', () => {
     expect(() =>
       assertAuthModuleOptions({
         ...server,
@@ -55,6 +89,15 @@ describe('assertAuthModuleOptions', () => {
       }),
     ).not.toThrow();
   });
+
+  it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 1e21])(
+    'rejects numeric expiresIn %s',
+    value => {
+      expect(() => assertAuthModuleOptions({ ...server, accessTokenExpiresIn: value })).toThrow(
+        'accessTokenExpiresIn',
+      );
+    },
+  );
 
   it.each([null, undefined, 'x', 42])('rejects non-object options (%s)', value => {
     expect(() => assertAuthModuleOptions(value)).toThrow(/options/);
@@ -73,74 +116,64 @@ describe('assertAuthModuleOptions', () => {
   it.each(['accessTokenExpiresIn', 'refreshTokenExpiresIn'])('requires %s', field => {
     expect(() => assertAuthModuleOptions({ ...server, [field]: undefined })).toThrow(field);
     expect(() => assertAuthModuleOptions({ ...server, [field]: '' })).toThrow(field);
-    expect(() => assertAuthModuleOptions({ ...server, [field]: 0 })).toThrow(field);
   });
 
-  it('rejects an unparsable private key without echoing it', () => {
-    const err = captureError(() => assertAuthModuleOptions({ ...server, privateKey: 'not-a-key' }));
-    expect(err.message).toContain('privateKey');
-    expect(err.message).not.toContain('not-a-key');
-  });
-
-  it('rejects a PEM with literal \\n escapes with a hint', () => {
-    const escaped = pair.privateKey.replace(/\n/g, '\\n');
-    expect(() => assertAuthModuleOptions({ ...server, privateKey: escaped })).toThrow(
-      /privateKey.*newline/i,
+  it('never echoes option values in the error', () => {
+    const secret = '-----BEGIN PRIVATE KEY-----secret';
+    const err = captureError(() =>
+      assertAuthModuleOptions({ ...server, keyStore: secret, issuer: secret }),
     );
-  });
-
-  it('rejects an unparsable public key', () => {
-    expect(() => assertAuthModuleOptions({ ...server, publicKey: 'nope' })).toThrow('publicKey');
-  });
-
-  it(`rejects RSA keys shorter than ${MIN_RSA_MODULUS_LENGTH} bits`, () => {
-    const weak = rsaPair(1024);
-    expect(() =>
-      assertAuthModuleOptions({
-        ...server,
-        privateKey: weak.privateKey,
-        publicKey: weak.publicKey,
-      }),
-    ).toThrow(/2048/);
-  });
-
-  it('rejects non-RSA keys', () => {
-    const ec = generateKeyPairSync('ec', {
-      namedCurve: 'P-256',
-      publicKeyEncoding: { type: 'spki', format: 'pem' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
-    expect(() =>
-      assertAuthModuleOptions({ ...server, privateKey: ec.privateKey, publicKey: ec.publicKey }),
-    ).toThrow(/RSA/);
-  });
-
-  it('rejects a public key that does not match the private key', () => {
-    expect(() => assertAuthModuleOptions({ ...server, publicKey: otherPair.publicKey })).toThrow(
-      /does not match/,
-    );
+    expect(err.message).not.toContain('secret');
   });
 });
 
 describe('assertAuthClientModuleOptions', () => {
-  it('accepts a public key', () => {
+  it('accepts public keys', () => {
     expect(() => assertAuthClientModuleOptions(client)).not.toThrow();
   });
 
   it('accepts an https jwksUrl', () => {
     expect(() =>
-      assertAuthClientModuleOptions({
-        issuer: 'i',
-        audience: 'a',
-        jwksUrl: 'https://auth.example.com/.well-known/jwks.json',
-      }),
+      assertAuthClientModuleOptions({ issuer: 'i', audience: 'a', jwksUrl }),
     ).not.toThrow();
   });
 
-  it('requires publicKey or jwksUrl', () => {
+  it('client: requires exactly one of keys or jwksUrl', () => {
     expect(() => assertAuthClientModuleOptions({ issuer: 'i', audience: 'a' })).toThrow(
-      /publicKey or jwksUrl/,
+      /exactly one of keys or jwksUrl/,
     );
+    expect(() => assertAuthClientModuleOptions({ ...client, jwksUrl })).toThrow(
+      /exactly one of keys or jwksUrl/,
+    );
+  });
+
+  it.each([[[]], [{}], [[null]]])('client: keys must be a non-empty array (%j)', keys => {
+    expect(() => assertAuthClientModuleOptions({ ...client, keys })).toThrow('keys');
+  });
+
+  it('client: keys must not carry a privateKey', () => {
+    expect(() =>
+      assertAuthClientModuleOptions({ ...client, keys: [{ privateKey: 'pem' }] }),
+    ).toThrow(/privateKey/);
+  });
+
+  it.each([
+    ['HS256', ['HS256']],
+    ['empty', []],
+    ['EdDSA', ['Ed25519', 'EdDSA']],
+    ['none', ['none']],
+    ['not an array', 'RS256'],
+  ])(
+    'client: algorithms must be a non-empty subset of SIGNING_ALGORITHMS (%s)',
+    (_, algorithms) => {
+      expect(() => assertAuthClientModuleOptions({ ...client, algorithms })).toThrow('algorithms');
+    },
+  );
+
+  it('accepts a subset of SIGNING_ALGORITHMS', () => {
+    expect(() =>
+      assertAuthClientModuleOptions({ ...client, algorithms: ['ES256', 'Ed25519'] }),
+    ).not.toThrow();
   });
 
   it.each(['issuer', 'audience'])('rejects empty %s', field => {
@@ -155,17 +188,32 @@ describe('assertAuthClientModuleOptions', () => {
     ).not.toThrow();
   });
 
-  it('rejects a malformed jwksUrl', () => {
+  it.each(['not a url', 42])('rejects a malformed jwksUrl (%j)', value => {
     expect(() =>
-      assertAuthClientModuleOptions({ issuer: 'i', audience: 'a', jwksUrl: 'not a url' }),
+      assertAuthClientModuleOptions({ issuer: 'i', audience: 'a', jwksUrl: value }),
     ).toThrow('jwksUrl');
   });
+});
 
-  it('rejects a weak public key', () => {
+describe('clockToleranceSec', () => {
+  it.each([0, 30, 300])('accepts %s', value => {
+    expect(() => assertAuthModuleOptions({ ...server, clockToleranceSec: value })).not.toThrow();
     expect(() =>
-      assertAuthClientModuleOptions({ ...client, publicKey: rsaPair(1024).publicKey }),
-    ).toThrow(/2048/);
+      assertAuthClientModuleOptions({ ...client, clockToleranceSec: value }),
+    ).not.toThrow();
   });
+
+  it.each([-1, 301, Number.NaN, Number.POSITIVE_INFINITY, '30'])(
+    'clockToleranceSec must be a finite number in [0, 300] (%s)',
+    value => {
+      expect(() => assertAuthModuleOptions({ ...server, clockToleranceSec: value })).toThrow(
+        'clockToleranceSec',
+      );
+      expect(() => assertAuthClientModuleOptions({ ...client, clockToleranceSec: value })).toThrow(
+        'clockToleranceSec',
+      );
+    },
+  );
 });
 
 function captureError(fn: () => void): Error {

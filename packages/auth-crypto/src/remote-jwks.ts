@@ -61,7 +61,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Resolves verification keys for a JWT from a remote JWKS.
  *
- * Unlike jwks-rsa's per-kid cache + rate limiter (where unknown kids burn the fetch budget and
+ * Unlike a per-kid cache + rate limiter (where unknown kids burn the fetch budget and
  * lock out valid tokens), the whole key set is cached and the network is hit at most once per
  * cooldown, whatever kids attackers send. Header checks run before any fetch. The endpoint is
  * treated as hostile: fetches time out, the body is size-capped, redirects are refused, and

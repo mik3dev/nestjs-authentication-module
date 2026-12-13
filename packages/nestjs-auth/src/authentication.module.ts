@@ -1,19 +1,49 @@
-import { DynamicModule, Module, Provider } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { PassportModule } from '@nestjs/passport';
+import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
+import {
+  keyStoreResolver,
+  SIGNING_ALGORITHMS,
+  StaticKeyStore,
+  type KeyInput,
+  type KeyStore,
+  type VerifyOptions,
+} from '@mik3dev/auth-crypto';
 import type { AuthModuleAsyncOptions, AuthModuleOptions } from './interfaces';
 import { assertAuthModuleOptions } from './options.validation';
 import { AuthenticationService } from './authentication.service';
-import { JwtStrategy, RefreshStrategy } from './strategies';
 import { JwtAuthGuard, JwtRefreshGuard } from './guards';
 import { JwksController } from './jwks.controller';
-import { createJwksService } from './jwks.service';
-import { AUTH_MODULE_OPTIONS, JWKS_SERVICE } from './tokens';
+import { fromBearerHeader, fromBodyField } from './verification/extractors';
+import { logKeyWarnings } from './verification/key-warnings';
+import { TokenVerifier } from './verification/token-verifier';
+import {
+  ACCESS_TOKEN_VERIFIER,
+  AUTH_KEY_STORE,
+  AUTH_MODULE_OPTIONS,
+  REFRESH_TOKEN_VERIFIER,
+} from './tokens';
+
+/** Imports the configured keys (rejecting bad ones at boot) and surfaces their warnings. */
+async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
+  const store = options.keyStore ?? (await StaticKeyStore.create(options.keys as KeyInput[]));
+  logKeyWarnings(new Logger(AuthenticationModule.name), await store.getVerificationKeys());
+  return store;
+}
+
+function verifyOptions(o: AuthModuleOptions): VerifyOptions {
+  // Every allow-listed alg: keyStoreResolver binds the header alg to the resolved key's own
+  // alg, so a key is never usable with another alg, and a rotation to a new alg just works.
+  return {
+    issuer: o.issuer,
+    audience: o.audience,
+    algorithms: SIGNING_ALGORITHMS,
+    clockToleranceSec: o.clockToleranceSec,
+  };
+}
 
 /** Issuer module: signs tokens, validates them and publishes the JWKS. */
 @Module({})
 export class AuthenticationModule {
-  /** Registers the module with static options (validated immediately). */
+  /** Registers the module with static options (shape validated immediately, keys at boot). */
   static register(options: AuthModuleOptions): DynamicModule {
     assertAuthModuleOptions(options);
     return AuthenticationModule.build({ provide: AUTH_MODULE_OPTIONS, useValue: options }, []);
@@ -39,40 +69,36 @@ export class AuthenticationModule {
     optionsProvider: Provider,
     imports: NonNullable<AuthModuleAsyncOptions['imports']>,
   ): DynamicModule {
-    const fromOptions = <T>(factory: (o: AuthModuleOptions) => T) => ({
-      useFactory: factory,
-      inject: [AUTH_MODULE_OPTIONS],
+    const verifier = (rule: 'access' | 'refresh', extract: typeof fromBearerHeader) => ({
+      useFactory: (store: KeyStore, o: AuthModuleOptions) =>
+        new TokenVerifier(keyStoreResolver(store), verifyOptions(o), rule, extract),
+      inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS],
     });
 
     return {
       module: AuthenticationModule,
-      imports: [PassportModule, ...imports],
+      imports,
       controllers: [JwksController],
       providers: [
         optionsProvider,
+        { provide: AUTH_KEY_STORE, useFactory: createKeyStore, inject: [AUTH_MODULE_OPTIONS] },
+        { provide: ACCESS_TOKEN_VERIFIER, ...verifier('access', fromBearerHeader) },
         {
-          provide: JwtService,
-          ...fromOptions(
-            o =>
-              new JwtService({
-                privateKey: o.privateKey,
-                publicKey: o.publicKey,
-                signOptions: { algorithm: 'RS256', issuer: o.issuer, audience: o.audience },
-              }),
-          ),
+          provide: REFRESH_TOKEN_VERIFIER,
+          ...verifier('refresh', fromBodyField('refresh_token')),
         },
-        { provide: JWKS_SERVICE, ...fromOptions(createJwksService) },
-        {
-          provide: AuthenticationService,
-          useFactory: (jwt: JwtService, o: AuthModuleOptions) => new AuthenticationService(jwt, o),
-          inject: [JwtService, AUTH_MODULE_OPTIONS],
-        },
-        { provide: JwtStrategy, ...fromOptions(o => new JwtStrategy(o)) },
-        { provide: RefreshStrategy, ...fromOptions(o => new RefreshStrategy(o)) },
+        AuthenticationService,
         JwtAuthGuard,
         JwtRefreshGuard,
       ],
-      exports: [AuthenticationService, JwtAuthGuard, JwtRefreshGuard],
+      // The verifier tokens are exported so the guards resolve in importing modules' controllers.
+      exports: [
+        AuthenticationService,
+        JwtAuthGuard,
+        JwtRefreshGuard,
+        ACCESS_TOKEN_VERIFIER,
+        REFRESH_TOKEN_VERIFIER,
+      ],
     };
   }
 }

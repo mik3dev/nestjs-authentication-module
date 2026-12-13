@@ -2,5 +2,11 @@
 export const AUTH_MODULE_OPTIONS = 'AUTH_MODULE_OPTIONS';
 /** DI token for the validated resource-server options. */
 export const AUTH_CLIENT_OPTIONS = 'AUTH_CLIENT_OPTIONS';
-/** DI token for the service listing the keys published in the JWKS. */
-export const JWKS_SERVICE = 'JWKS_SERVICE';
+/** DI token for the issuer's `KeyStore` (signing key + keys published in the JWKS). */
+export const AUTH_KEY_STORE = 'AUTH_KEY_STORE';
+/** DI token for the issuer's access-token verifier (`JwtAuthGuard`). */
+export const ACCESS_TOKEN_VERIFIER = 'ACCESS_TOKEN_VERIFIER';
+/** DI token for the issuer's refresh-token verifier (`JwtRefreshGuard`). */
+export const REFRESH_TOKEN_VERIFIER = 'REFRESH_TOKEN_VERIFIER';
+/** DI token for the resource server's access-token verifier (`JwtClientAuthGuard`). */
+export const CLIENT_TOKEN_VERIFIER = 'CLIENT_TOKEN_VERIFIER';

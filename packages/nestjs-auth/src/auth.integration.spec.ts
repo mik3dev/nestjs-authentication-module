@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Controller, Get, Module, Post, UseGuards, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
@@ -10,6 +9,7 @@ import { JwtAuthGuard, JwtClientAuthGuard, JwtRefreshGuard } from './guards';
 import { GetUser } from './decorators';
 import type { JwtPayload } from './interfaces';
 import { serverOptions } from './__fixtures__/keys';
+import { claims, signRaw } from './__fixtures__/tokens';
 
 @Controller()
 class IssuerController {
@@ -56,13 +56,9 @@ async function start(module: object, listen = false): Promise<INestApplication> 
   return app;
 }
 
-const foreignSigner = (claims: object, opts: object = {}) =>
-  new JwtService({ privateKey: serverOptions.privateKey }).signAsync(claims, {
-    algorithm: 'RS256',
-    issuer: 'test-issuer',
-    audience: 'test-audience',
-    ...opts,
-  });
+/** A token signed by the issuer's key but not issued by AuthenticationService. */
+const foreignSigner = (overrides: Record<string, unknown>, header?: Record<string, unknown>) =>
+  signRaw(claims(overrides), { header });
 
 describe('issuer application', () => {
   @Module({
@@ -122,13 +118,10 @@ describe('issuer application', () => {
   });
 
   it.each([
-    ['wrong issuer', { issuer: 'evil' }],
-    ['wrong audience', { audience: 'other-api' }],
+    ['wrong issuer', { iss: 'evil' }],
+    ['wrong audience', { aud: 'other-api' }],
   ])('rejects a token with %s', async (_, opts) => {
-    const token = await foreignSigner(
-      { sub: 'u1', token_use: 'access' },
-      { expiresIn: '5m', ...opts },
-    );
+    const token = await foreignSigner({ token_use: 'access', ...opts });
     await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(401);
   });
 
@@ -140,8 +133,7 @@ describe('issuer application', () => {
 });
 
 describe('resource server validating via the issuer JWKS', () => {
-  // Passport strategies are process-global and both modules register 'jwt'
-  // (renamed in phase 2), so the issuer here only signs and serves the JWKS.
+  // The issuer only signs and serves the JWKS here; one app with both modules is in guards.spec.
   @Module({ imports: [AuthenticationModule.register(serverOptions)] })
   class IssuerApp {}
 
@@ -191,7 +183,7 @@ describe('resource server validating via the issuer JWKS', () => {
   });
 
   it('rejects a token without exp', async () => {
-    const token = await foreignSigner({ sub: 'u1' });
+    const token = await foreignSigner({ token_use: 'access', exp: undefined });
     await request(resource.getHttpServer())
       .get('/orders')
       .auth(token, { type: 'bearer' })
@@ -201,7 +193,7 @@ describe('resource server validating via the issuer JWKS', () => {
   it('rejects tokens with unknown kid without breaking valid ones', async () => {
     const junk = await Promise.all(
       Array.from({ length: 10 }, (_, i) =>
-        foreignSigner({ sub: 'x' }, { expiresIn: '5m', keyid: `random-${i}` }),
+        foreignSigner({ sub: 'x', token_use: 'access' }, { kid: `random-${i}` }),
       ),
     );
     for (const token of junk) {

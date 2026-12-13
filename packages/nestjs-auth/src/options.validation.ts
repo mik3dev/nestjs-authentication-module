@@ -1,10 +1,11 @@
-import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
+import { SIGNING_ALGORITHMS } from '@mik3dev/auth-crypto';
 import type { AuthClientModuleOptions, AuthModuleOptions } from './interfaces';
 
-/** Minimum accepted RSA modulus length, in bits. */
-export const MIN_RSA_MODULUS_LENGTH = 2048;
+/** Upper bound for `clockToleranceSec`: more skew than this hides a broken clock. */
+export const MAX_CLOCK_TOLERANCE_SEC = 300;
 
 type Fields = Record<string, unknown>;
+type Fail = (message: string) => never;
 
 class InvalidOptionsError extends Error {
   constructor(module: string, message: string) {
@@ -14,11 +15,11 @@ class InvalidOptionsError extends Error {
 }
 
 /**
- * Validates issuer options at boot. Throws with the name of the offending
- * option; never includes key material in the message.
+ * Validates the shape of issuer options. Throws with the name of the offending option and
+ * never echoes values. Key contents are imported, and rejected, at boot by auth-crypto.
  */
 export function assertAuthModuleOptions(options: unknown): asserts options is AuthModuleOptions {
-  const fail = (message: string): never => {
+  const fail: Fail = message => {
     throw new InvalidOptionsError('AuthenticationModule', message);
   };
   const o = asObject(options, fail);
@@ -27,44 +28,48 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   requireNonEmptyString(o, 'audience', fail);
   requireExpiresIn(o, 'accessTokenExpiresIn', fail);
   requireExpiresIn(o, 'refreshTokenExpiresIn', fail);
+  optionalClockTolerance(o, fail);
 
-  const privateKey = parseKey(o, 'privateKey', createPrivateKey, fail);
-  const publicKey = parseKey(o, 'publicKey', createPublicKey, fail);
-  requireStrongRsa(privateKey, 'privateKey', fail);
-  requireStrongRsa(publicKey, 'publicKey', fail);
-
-  const derived = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
-  const given = publicKey.export({ type: 'spki', format: 'der' });
-  if (!derived.equals(given)) fail('publicKey does not match privateKey');
+  if ((o.keys === undefined) === (o.keyStore === undefined)) {
+    fail('exactly one of keys or keyStore must be provided');
+  }
+  if (o.keys !== undefined) requireKeyList(o.keys, fail);
+  if (o.keyStore !== undefined) requireKeyStore(o.keyStore, fail);
 }
 
-/** Validates resource-server (client) options at boot. */
+/** Validates the shape of resource-server (client) options. */
 export function assertAuthClientModuleOptions(
   options: unknown,
 ): asserts options is AuthClientModuleOptions {
-  const fail = (message: string): never => {
+  const fail: Fail = message => {
     throw new InvalidOptionsError('AuthenticationClientModule', message);
   };
   const o = asObject(options, fail);
 
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
+  optionalClockTolerance(o, fail);
+  if (o.algorithms !== undefined) requireAlgorithms(o.algorithms, fail);
 
-  if (o.publicKey === undefined && o.jwksUrl === undefined) {
-    fail('either publicKey or jwksUrl must be provided');
+  if ((o.keys === undefined) === (o.jwksUrl === undefined)) {
+    fail('exactly one of keys or jwksUrl must be provided');
   }
-  if (o.publicKey !== undefined) {
-    requireStrongRsa(parseKey(o, 'publicKey', createPublicKey, fail), 'publicKey', fail);
+  if (o.keys !== undefined) {
+    requireKeyList(o.keys, fail);
+    // A resource server only verifies; holding the signing key would let it mint tokens.
+    if ((o.keys as Fields[]).some(k => k.privateKey !== undefined)) {
+      fail('keys must be public keys only (privateKey is not allowed on a resource server)');
+    }
   }
   if (o.jwksUrl !== undefined) requireJwksUrl(o, fail);
 }
 
-function asObject(options: unknown, fail: (m: string) => never): Fields {
+function asObject(options: unknown, fail: Fail): Fields {
   if (typeof options !== 'object' || options === null) fail('options must be an object');
   return options as Fields;
 }
 
-function requireNonEmptyString(o: Fields, field: string, fail: (m: string) => never): void {
+function requireNonEmptyString(o: Fields, field: string, fail: Fail): void {
   const value = o[field];
   if (typeof value !== 'string' || value.trim() === '') {
     fail(`${field} must be a non-empty string`);
@@ -72,55 +77,75 @@ function requireNonEmptyString(o: Fields, field: string, fail: (m: string) => ne
 }
 
 /**
- * Timespans jsonwebtoken (vercel/ms) reads as at least one second. Digit-only
- * strings are milliseconds there ("900" = 0.9 s), so they are rejected, as are
- * negative values and ms units.
+ * The exact timespan grammar jose parses (single optional space, no surrounding whitespace),
+ * without signs or "ago"/"from now": lifetimes are always in the future. Digit-only strings
+ * are rejected on purpose (they meant milliseconds in jsonwebtoken).
  */
 const TIMESPAN =
-  /^\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|y|yrs?|years?)$/i;
+  /^(\d+|\d+\.\d+) ?(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)$/i;
 
-function requireExpiresIn(o: Fields, field: string, fail: (m: string) => never): void {
+function requireExpiresIn(o: Fields, field: string, fail: Fail): void {
   const value = o[field];
+  const match = typeof value === 'string' ? TIMESPAN.exec(value) : null;
   const valid =
-    (typeof value === 'string' && TIMESPAN.test(value.trim())) ||
-    (typeof value === 'number' && Number.isFinite(value) && value > 0);
-  if (!valid) fail(`${field} must be a positive number of seconds or a timespan string like "15m"`);
-}
-
-function parseKey(
-  o: Fields,
-  field: string,
-  parse: (key: string) => KeyObject,
-  fail: (m: string) => never,
-): KeyObject {
-  const value = o[field];
-  if (typeof value !== 'string' || value.trim() === '') fail(`${field} must be a PEM string`);
-  const pem = value as string;
-  if (pem.includes('\\n') && !pem.includes('\n')) {
-    fail(`${field} contains literal "\\n" sequences; replace them with real newlines`);
-  }
-  try {
-    return parse(pem);
-  } catch {
-    return fail(`${field} is not a valid PEM key`);
+    (match !== null && Number.parseFloat(match[1]) > 0) ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+  if (!valid) {
+    fail(`${field} must be a positive whole number of seconds or a timespan string like "15m"`);
   }
 }
 
-function requireStrongRsa(key: KeyObject, field: string, fail: (m: string) => never): void {
-  if (key.asymmetricKeyType !== 'rsa') fail(`${field} must be an RSA key (RS256)`);
-  const bits = key.asymmetricKeyDetails?.modulusLength ?? 0;
-  if (bits < MIN_RSA_MODULUS_LENGTH) {
-    fail(`${field} RSA modulus is ${bits} bits; at least ${MIN_RSA_MODULUS_LENGTH} required`);
+function optionalClockTolerance(o: Fields, fail: Fail): void {
+  const value = o.clockToleranceSec;
+  if (value === undefined) return;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > MAX_CLOCK_TOLERANCE_SEC
+  ) {
+    fail(`clockToleranceSec must be a finite number between 0 and ${MAX_CLOCK_TOLERANCE_SEC}`);
   }
 }
 
-function requireJwksUrl(o: Fields, fail: (m: string) => never): void {
-  let url: URL;
-  try {
-    url = new URL(String(o.jwksUrl));
-  } catch {
-    return fail('jwksUrl must be a valid URL');
+function requireKeyList(keys: unknown, fail: Fail): void {
+  if (
+    !Array.isArray(keys) ||
+    keys.length === 0 ||
+    !keys.every(k => typeof k === 'object' && k !== null)
+  ) {
+    fail('keys must be a non-empty array of key objects');
   }
+}
+
+function requireKeyStore(store: unknown, fail: Fail): void {
+  const s = store as Fields | null;
+  if (
+    typeof s !== 'object' ||
+    s === null ||
+    typeof s.getActiveSigningKey !== 'function' ||
+    typeof s.getVerificationKeys !== 'function'
+  ) {
+    fail('keyStore must expose getActiveSigningKey() and getVerificationKeys()');
+  }
+}
+
+function requireAlgorithms(algorithms: unknown, fail: Fail): void {
+  const allowed: readonly unknown[] = SIGNING_ALGORITHMS;
+  if (
+    !Array.isArray(algorithms) ||
+    algorithms.length === 0 ||
+    !algorithms.every(a => allowed.includes(a))
+  ) {
+    fail(`algorithms must be a non-empty subset of ${SIGNING_ALGORITHMS.join(', ')}`);
+  }
+}
+
+function requireJwksUrl(o: Fields, fail: Fail): void {
+  if (typeof o.jwksUrl !== 'string' || !URL.canParse(o.jwksUrl)) {
+    fail('jwksUrl must be a valid URL');
+  }
+  const url = new URL(o.jwksUrl as string);
   if (url.protocol !== 'https:' && o.allowInsecureJwksUrl !== true) {
     fail('jwksUrl must use https (set allowInsecureJwksUrl: true only for local development)');
   }

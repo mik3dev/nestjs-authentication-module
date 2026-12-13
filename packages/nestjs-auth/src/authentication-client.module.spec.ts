@@ -1,26 +1,31 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { Injectable, Module } from '@nestjs/common';
+import { Injectable, Logger, Module, UnauthorizedException } from '@nestjs/common';
+import { KeyError } from '@mik3dev/auth-crypto';
 import { AuthenticationClientModule } from './authentication-client.module';
-import { JwtClientStrategy } from './strategies/jwt-client.strategy';
 import { JwtClientAuthGuard } from './guards';
-import { clientOptions } from './__fixtures__/keys';
+import { clientOptions, rsaPair, testPair } from './__fixtures__/keys';
+import { bearer, claims, signRaw } from './__fixtures__/tokens';
 
 const jwksOptions = {
   jwksUrl: 'https://auth.example.com/.well-known/jwks.json',
   issuer: 'test-issuer',
   audience: 'test-audience',
 };
+const context = (req: object) => ({ switchToHttp: () => ({ getRequest: () => req }) }) as never;
+const compile = (dynamicModule: object) =>
+  Test.createTestingModule({ imports: [dynamicModule as never] }).compile();
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('AuthenticationClientModule', () => {
   it.each([
-    ['publicKey', clientOptions],
+    ['keys', clientOptions],
     ['jwksUrl', jwksOptions],
-  ])('register with %s provides strategy and guard', async (_, options) => {
-    const module = await Test.createTestingModule({
-      imports: [AuthenticationClientModule.register(options)],
-    }).compile();
-    expect(module.get(JwtClientStrategy)).toBeInstanceOf(JwtClientStrategy);
+  ])('register with %s provides the guard', async (_, options) => {
+    const module = await compile(AuthenticationClientModule.register(options));
     expect(module.get(JwtClientAuthGuard)).toBeInstanceOf(JwtClientAuthGuard);
   });
 
@@ -28,6 +33,57 @@ describe('AuthenticationClientModule', () => {
     expect(() =>
       AuthenticationClientModule.register({ ...jwksOptions, jwksUrl: 'http://x/jwks' }),
     ).toThrow(/https/);
+  });
+
+  it('boot fails for an invalid key in keys (KeyError surfaced at boot)', async () => {
+    const boot = compile(
+      AuthenticationClientModule.register({ ...clientOptions, keys: [{ publicKey: 'nope' }] }),
+    );
+    await expect(boot).rejects.toBeInstanceOf(KeyError);
+  });
+
+  it('boot fails for duplicate kids in keys', async () => {
+    const jwk = JSON.stringify(
+      (await import('node:crypto')).createPublicKey(testPair.publicKey).export({ format: 'jwk' }),
+    );
+    await expect(
+      compile(
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          // Same key twice, as PEM and as JWK: the thumbprints collide.
+          keys: [{ publicKey: testPair.publicKey }, { publicKey: jwk }],
+        }),
+      ),
+    ).rejects.toThrow(/duplicate kid/);
+  });
+
+  it('boot logs a warning for RSA 2048', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await compile(
+      AuthenticationClientModule.register({
+        ...clientOptions,
+        keys: [{ publicKey: rsaPair(2048).publicKey }],
+      }),
+    );
+    expect(warn.mock.calls.map(args => String(args[0]))).toEqual([
+      expect.stringMatching(/RSA modulus is 2048 bits/),
+    ]);
+  });
+
+  it('an unreachable JWKS fails closed (401) without logging the token', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const module = await compile(
+      AuthenticationClientModule.register({
+        ...jwksOptions,
+        jwksUrl: 'http://127.0.0.1:1/.well-known/jwks.json',
+        allowInsecureJwksUrl: true,
+      }),
+    );
+    const token = await signRaw(claims({ token_use: 'access' }));
+    await expect(
+      module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
   });
 
   it('registerAsync calls the factory once and injects typed dependencies', async () => {
@@ -44,29 +100,25 @@ describe('AuthenticationClientModule', () => {
       ...jwksOptions,
       jwksUrl: config.get(),
     }));
-    const module = await Test.createTestingModule({
-      imports: [
-        AuthenticationClientModule.registerAsync({
-          imports: [ConfigModule],
-          inject: [ConfigService],
-          useFactory,
-        }),
-      ],
-    }).compile();
+    const module = await compile(
+      AuthenticationClientModule.registerAsync({
+        imports: [ConfigModule],
+        inject: [ConfigService],
+        useFactory,
+      }),
+    );
 
     expect(useFactory).toHaveBeenCalledTimes(1);
-    expect(module.get(JwtClientStrategy)).toBeInstanceOf(JwtClientStrategy);
+    expect(module.get(JwtClientAuthGuard)).toBeInstanceOf(JwtClientAuthGuard);
   });
 
   it('registerAsync fails boot on invalid options', async () => {
     await expect(
-      Test.createTestingModule({
-        imports: [
-          AuthenticationClientModule.registerAsync({
-            useFactory: () => ({ ...jwksOptions, issuer: '' }),
-          }),
-        ],
-      }).compile(),
+      compile(
+        AuthenticationClientModule.registerAsync({
+          useFactory: () => ({ ...jwksOptions, issuer: '' }),
+        }),
+      ),
     ).rejects.toThrow('issuer');
   });
 });

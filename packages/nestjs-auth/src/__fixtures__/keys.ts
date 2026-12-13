@@ -1,8 +1,21 @@
 import { generateKeyPairSync } from 'node:crypto';
 import type { AuthClientModuleOptions, AuthModuleOptions } from '../interfaces';
 
-/** Test-only RSA key pair, generated per run. Never commit key material. */
-export function rsaPair(modulusLength = 2048): { publicKey: string; privateKey: string } {
+/** Test-only key pairs, generated per run. Never commit or print key material. */
+export interface PemPair {
+  publicKey: string;
+  privateKey: string;
+}
+
+export function ed25519Pair(): PemPair {
+  return generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+}
+
+/** RSA pair for the RS256 cases. */
+export function rsaPair(modulusLength = 2048): PemPair {
   return generateKeyPairSync('rsa', {
     modulusLength,
     publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -10,10 +23,10 @@ export function rsaPair(modulusLength = 2048): { publicKey: string; privateKey: 
   });
 }
 
-export const testPair = rsaPair();
+export const testPair = ed25519Pair();
 
 export const serverOptions: AuthModuleOptions = {
-  ...testPair,
+  keys: [{ privateKey: testPair.privateKey }],
   issuer: 'test-issuer',
   audience: 'test-audience',
   accessTokenExpiresIn: '15m',
@@ -21,7 +34,7 @@ export const serverOptions: AuthModuleOptions = {
 };
 
 export const clientOptions: AuthClientModuleOptions = {
-  publicKey: testPair.publicKey,
+  keys: [{ publicKey: testPair.publicKey }],
   issuer: 'test-issuer',
   audience: 'test-audience',
 };

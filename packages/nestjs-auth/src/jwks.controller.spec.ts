@@ -1,54 +1,73 @@
-import { createPublicKey } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
+import { InternalServerErrorException, Logger } from '@nestjs/common';
+import { KeyError, MemoryKeyStore, type KeyStore } from '@mik3dev/auth-crypto';
 import { JwksController } from './jwks.controller';
-import type { JwksService } from './jwks.service';
-import { testPair } from './__fixtures__/keys';
 
-const service = (
-  publicKey: string,
-): JwksService & { getSigningKeys: ReturnType<typeof vi.fn> } => ({
-  getSigningKeys: vi.fn(() => Promise.resolve([{ kid: 'k1', publicKey }])),
-});
+const PUBLIC_MEMBERS = new Set(['kty', 'crv', 'x', 'y', 'n', 'e', 'kid', 'alg', 'use']);
 
 describe('JwksController', () => {
-  it('publishes the configured RSA key as a JWK', async () => {
-    const { keys } = await new JwksController(service(testPair.publicKey)).getJwks();
-    const expected = createPublicKey(testPair.publicKey).export({ format: 'jwk' });
+  it('jwks lists next + active + retiring kids, public members only', async () => {
+    const store = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+    await store.rotate(); // first active becomes retiring
+    const expected = (await store.getVerificationKeys()).map(k => k.kid);
+    expect(expected).toHaveLength(3);
 
-    expect(keys).toHaveLength(1);
-    expect(keys[0]).toEqual({
-      kty: 'RSA',
-      n: expected.n,
-      e: expected.e,
-      kid: 'k1',
-      use: 'sig',
-      alg: 'RS256',
-    });
+    const { keys } = await new JwksController(store).getJwks();
+
+    expect(keys.map(k => k.kid)).toEqual(expected);
+    for (const jwk of keys) {
+      expect(Object.keys(jwk).every(m => PUBLIC_MEMBERS.has(m))).toBe(true);
+      expect(jwk).not.toHaveProperty('d');
+      expect(jwk).toMatchObject({ kty: 'OKP', crv: 'Ed25519', alg: 'Ed25519', use: 'sig' });
+    }
   });
 
-  it('never publishes private components, even if given a private key', async () => {
-    const { keys } = await new JwksController(service(testPair.privateKey)).getJwks();
-    expect(Object.keys(keys[0]).sort()).toEqual(['alg', 'e', 'kid', 'kty', 'n', 'use']);
+  it('jwks reflects rotate() without restart', async () => {
+    const store = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+    const controller = new JwksController(store);
+    const before = (await controller.getJwks()).keys.map(k => k.kid);
+
+    await store.rotate();
+    const after = (await controller.getJwks()).keys.map(k => k.kid);
+
+    expect(after).not.toEqual(before);
+    expect(after).toHaveLength(3);
+    expect(after).toEqual(expect.arrayContaining(before));
   });
 
-  it('computes the JWKS once', async () => {
-    const jwks = service(testPair.publicKey);
-    const controller = new JwksController(jwks);
-    await controller.getJwks();
-    await controller.getJwks();
-    expect(jwks.getSigningKeys).toHaveBeenCalledTimes(1);
+  it('jwks errors are logged without key material and return 500', async () => {
+    const secret = '-----BEGIN PRIVATE KEY----- leaked';
+    const store: KeyStore = {
+      getActiveSigningKey: () => Promise.reject(new Error(secret)),
+      getVerificationKeys: () => Promise.reject(new Error(secret)),
+    };
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const failure: unknown = await new JwksController(store).getJwks().catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(InternalServerErrorException);
+      expect((failure as InternalServerErrorException).getStatus()).toBe(500);
+      expect((failure as Error).cause).toBeUndefined();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(error.mock.calls)).not.toContain('PRIVATE KEY');
+    } finally {
+      error.mockRestore();
+    }
   });
 
-  it('fails instead of serving a fake key when conversion fails', async () => {
-    await expect(new JwksController(service('not-a-pem')).getJwks()).rejects.toThrow(/JWKS/);
-  });
-
-  it('retries after a failure', async () => {
-    const jwks = service(testPair.publicKey);
-    jwks.getSigningKeys.mockRejectedValueOnce(new Error('boom'));
-    const controller = new JwksController(jwks);
-    await expect(controller.getJwks()).rejects.toThrow();
-    await expect(controller.getJwks()).resolves.toHaveProperty('keys');
+  it('logs the message of a KeyError (never key material by construction)', async () => {
+    const store: KeyStore = {
+      getActiveSigningKey: () => Promise.reject(new KeyError('no active key')),
+      getVerificationKeys: () => Promise.reject(new KeyError('no active key')),
+    };
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(new JwksController(store).getJwks()).rejects.toBeInstanceOf(
+        InternalServerErrorException,
+      );
+      expect(error).toHaveBeenCalledWith('Error generating JWKS: KeyError: no active key');
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('is cacheable by clients', () => {

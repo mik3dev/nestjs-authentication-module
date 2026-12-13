@@ -1,39 +1,43 @@
 import type { InjectionToken, ModuleMetadata, OptionalFactoryDependency } from '@nestjs/common';
-import type { JwtSignOptions } from '@nestjs/jwt';
-
-/** Token lifetime: seconds, or a timespan string such as "15m" or "7d". */
-export type ExpiresIn = NonNullable<JwtSignOptions['expiresIn']>;
+import type { ExpiresIn, KeyInput, KeyStore, SigningAlgorithm } from '@mik3dev/auth-crypto';
 
 /**
  * Options for the issuer module (signs and validates tokens).
- * Validated at boot: see `assertAuthModuleOptions`.
+ * Shape validated at registration (`assertAuthModuleOptions`); keys are imported at boot.
  */
 export interface AuthModuleOptions {
-  /** RSA private key (PEM, >= 2048 bits) used to sign tokens. */
-  privateKey: string;
-  /** RSA public key (PEM) matching `privateKey`; published at `/.well-known/jwks.json`. */
-  publicKey: string;
+  /**
+   * Static keys (PEM or JWK JSON). Exactly one must be `active` and carry a `privateKey`;
+   * `next` / `retiring` keys are published and accepted. Exactly one of `keys` / `keyStore`.
+   */
+  keys?: KeyInput[];
+  /** A key store (for example `MemoryKeyStore`, or a KMS adapter). Exactly one of `keys` / `keyStore`. */
+  keyStore?: KeyStore;
   /** Issuer (`iss` claim). Required, non-empty. */
   issuer: string;
   /** Audience (`aud` claim). Required, non-empty; use a unique value per service. */
   audience: string;
-  /** Access token lifetime. */
+  /** Access token lifetime: whole seconds, or a timespan such as "15m". */
   accessTokenExpiresIn: ExpiresIn;
-  /** Refresh token lifetime. */
+  /** Refresh token lifetime: whole seconds, or a timespan such as "7d". */
   refreshTokenExpiresIn: ExpiresIn;
+  /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
+  clockToleranceSec?: number;
 }
 
 /**
  * Options for the resource-server module (validates tokens only).
- * Validated at boot: see `assertAuthClientModuleOptions`.
+ * Shape validated at registration (`assertAuthClientModuleOptions`); keys are imported at boot.
  */
 export interface AuthClientModuleOptions {
-  /** RSA public key (PEM, >= 2048 bits). Alternative to `jwksUrl`. */
-  publicKey?: string;
-  /** JWKS endpoint URL (https). Alternative to `publicKey`. */
+  /** Public keys (PEM or JWK JSON) of the issuer. Exactly one of `keys` / `jwksUrl`. */
+  keys?: KeyInput[];
+  /** JWKS endpoint URL (https). Tokens must carry a `kid`. Exactly one of `keys` / `jwksUrl`. */
   jwksUrl?: string;
   /** Allow a non-https `jwksUrl`. Local development only. */
   allowInsecureJwksUrl?: boolean;
+  /** Accepted algorithms. Default: every allow-listed algorithm. Non-empty subset of `SIGNING_ALGORITHMS`. */
+  algorithms?: SigningAlgorithm[];
   /**
    * Accept tokens without a `token_use` claim (third-party issuers). Default
    * false: only `token_use: access` is accepted. Refresh tokens are always rejected.
@@ -43,6 +47,8 @@ export interface AuthClientModuleOptions {
   issuer: string;
   /** Expected audience (`aud` claim). Required, non-empty. */
   audience: string;
+  /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
+  clockToleranceSec?: number;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- factory arguments are whatever `inject` resolves; same convention as Nest's own async options */
