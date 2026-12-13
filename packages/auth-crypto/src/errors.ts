@@ -5,3 +5,11 @@ export class KeyError extends Error {
     this.name = 'KeyError';
   }
 }
+
+/** Any token rejection. Generic message on purpose; the jose error is kept as `cause`. */
+export class TokenError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super('Invalid token', options);
+    this.name = 'TokenError';
+  }
+}

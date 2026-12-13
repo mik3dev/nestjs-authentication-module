@@ -1,0 +1,206 @@
+import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { decodeProtectedHeader, SignJWT } from 'jose';
+import { describe, expect, it } from 'vitest';
+import { SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
+import { TokenError } from './errors';
+import { signJwt, keyStoreResolver, localKeyResolver, verifyJwt, type VerifyOptions } from './jwt';
+import { importKey, type ManagedKey } from './keys';
+import { MemoryKeyStore } from './key-store';
+import { ecPem, ed25519Pem, rsaPem, type PemPair } from './__fixtures__/keys';
+
+const ISS = 'https://issuer.test';
+const AUD = 'api';
+
+function pemFor(alg: SigningAlgorithm): PemPair {
+  if (alg === 'Ed25519') return ed25519Pem();
+  if (alg === 'ES256') return ecPem('P-256');
+  if (alg === 'ES384') return ecPem('P-384');
+  return rsaPem(2048);
+}
+
+async function keyFor(alg: SigningAlgorithm): Promise<ManagedKey> {
+  return importKey({ privateKey: pemFor(alg).privateKey, alg });
+}
+
+function opts(key: ManagedKey, extra: Partial<VerifyOptions> = {}): VerifyOptions {
+  return { issuer: ISS, audience: AUD, algorithms: [key.alg], ...extra };
+}
+
+const sign = (key: ManagedKey, claims: Record<string, unknown> = { sub: 'u1' }, expiresIn: number | string = 60) =>
+  signJwt(key, claims, { issuer: ISS, audience: AUD, expiresIn });
+
+/** Independent token builder (does not use signJwt). */
+async function rawToken(
+  key: ManagedKey,
+  claims: Record<string, unknown>,
+  build: (jwt: SignJWT) => SignJWT = jwt => jwt,
+): Promise<string> {
+  const jwt = new SignJWT(claims).setProtectedHeader({ alg: key.alg, kid: key.kid });
+  return build(jwt).sign(key.privateKey!);
+}
+
+const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+
+describe('signJwt', () => {
+  it('signJwt: header is { alg, kid, typ: JWT }; iss, aud, iat, exp set; number expiresIn means seconds from now', async () => {
+    const key = await keyFor('Ed25519');
+    const before = Math.floor(Date.now() / 1000);
+    const token = await sign(key, { sub: 'u1', iss: 'evil', aud: 'evil', exp: 1 }, 90);
+    expect(decodeProtectedHeader(token)).toEqual({ alg: 'Ed25519', kid: key.kid, typ: 'JWT' });
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    expect(payload.sub).toBe('u1');
+    expect(payload.iss).toBe(ISS);
+    expect(payload.aud).toBe(AUD);
+    expect(payload.iat).toBeGreaterThanOrEqual(before);
+    expect(payload.exp - payload.iat).toBe(90);
+  });
+
+  it('signJwt: accepts a jose timespan string', async () => {
+    const key = await keyFor('ES256');
+    const token = await sign(key, { sub: 'u1' }, '15m');
+    const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    expect(p.exp - p.iat).toBe(900);
+  });
+
+  it('signJwt: refuses a key without privateKey', async () => {
+    const key = await importKey({ publicKey: ed25519Pem().publicKey });
+    await expect(sign(key)).rejects.toThrow(/private key/);
+  });
+});
+
+describe('verifyJwt', () => {
+  it.each(SIGNING_ALGORITHMS)('verifyJwt: round-trips for %s', async alg => {
+    const key = await keyFor(alg);
+    const token = await sign(key);
+    const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
+    expect(payload.sub).toBe('u1');
+    expect(payload.iss).toBe(ISS);
+  });
+
+  it('verifyJwt: requires sub and exp', async () => {
+    const key = await keyFor('Ed25519');
+    const resolver = localKeyResolver([key]);
+    const base = (jwt: SignJWT) => jwt.setIssuer(ISS).setAudience(AUD);
+    const noSub = await rawToken(key, {}, jwt => base(jwt).setExpirationTime('1m'));
+    const noExp = await rawToken(key, { sub: 'u1' }, base);
+    await expect(verifyJwt(noSub, resolver, opts(key))).rejects.toBeInstanceOf(TokenError);
+    await expect(verifyJwt(noExp, resolver, opts(key))).rejects.toBeInstanceOf(TokenError);
+    const ok = await rawToken(key, { sub: 'u1' }, jwt => base(jwt).setExpirationTime('1m'));
+    await expect(verifyJwt(ok, resolver, opts(key))).resolves.toBeDefined();
+  });
+
+  it('verifyJwt: rejects wrong iss, wrong aud, expired, nbf in the future; clockToleranceSec widens the window', async () => {
+    const key = await keyFor('Ed25519');
+    const resolver = localKeyResolver([key]);
+    const now = Math.floor(Date.now() / 1000);
+    const good = (jwt: SignJWT) => jwt.setIssuer(ISS).setAudience(AUD).setExpirationTime(now + 60);
+
+    const wrongIss = await rawToken(key, { sub: 'u' }, jwt => good(jwt).setIssuer('other'));
+    const wrongAud = await rawToken(key, { sub: 'u' }, jwt => good(jwt).setAudience('other'));
+    const expired = await rawToken(key, { sub: 'u' }, jwt => good(jwt).setExpirationTime(now - 30));
+    const future = await rawToken(key, { sub: 'u' }, jwt => good(jwt).setNotBefore(now + 30));
+
+    for (const t of [wrongIss, wrongAud, expired, future]) {
+      await expect(verifyJwt(t, resolver, opts(key))).rejects.toBeInstanceOf(TokenError);
+    }
+    const tolerant = opts(key, { clockToleranceSec: 60 });
+    await expect(verifyJwt(expired, resolver, tolerant)).resolves.toBeDefined();
+    await expect(verifyJwt(future, resolver, tolerant)).resolves.toBeDefined();
+    await expect(verifyJwt(wrongIss, resolver, tolerant)).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('verifyJwt: TokenError has a generic message, name, and the jose error as cause', async () => {
+    const key = await keyFor('Ed25519');
+    const err = await verifyJwt('garbage', localKeyResolver([key]), opts(key)).catch(e => e);
+    expect(err).toBeInstanceOf(TokenError);
+    expect(err.name).toBe('TokenError');
+    expect(err.message).toBe('Invalid token');
+    expect(err.cause).toBeInstanceOf(Error);
+  });
+});
+
+describe('verifyJwt algorithm confusion', () => {
+  const claims = () => ({
+    sub: 'u1',
+    iss: ISS,
+    aud: AUD,
+    exp: Math.floor(Date.now() / 1000) + 60,
+  });
+
+  it('verifyJwt: rejects alg none', async () => {
+    const key = await keyFor('RS256');
+    const token = `${b64({ alg: 'none', kid: key.kid, typ: 'JWT' })}.${b64(claims())}.`;
+    await expect(
+      verifyJwt(token, localKeyResolver([key]), opts(key, { algorithms: SIGNING_ALGORITHMS })),
+    ).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('verifyJwt: rejects HS256 signed with the RSA public PEM as secret', async () => {
+    const { publicKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const key = await importKey({ publicKey });
+    const head = b64({ alg: 'HS256', kid: key.kid, typ: 'JWT' });
+    const body = b64(claims());
+    const sig = createHmac('sha256', publicKey).update(`${head}.${body}`).digest('base64url');
+    await expect(
+      verifyJwt(`${head}.${body}.${sig}`, localKeyResolver([key]), opts(key, { algorithms: SIGNING_ALGORITHMS })),
+    ).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it("verifyJwt: rejects a header alg that differs from the resolved key's alg", async () => {
+    const key = await keyFor('Ed25519');
+    // Even with ES256 allowed, the Ed25519 kid must not be used for an ES256 header.
+    const token = `${b64({ alg: 'ES256', kid: key.kid, typ: 'JWT' })}.${b64(claims())}.${Buffer.alloc(64).toString('base64url')}`;
+    await expect(
+      verifyJwt(token, localKeyResolver([key]), opts(key, { algorithms: ['Ed25519', 'ES256'] })),
+    ).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('verifyJwt: rejects an alg outside options.algorithms', async () => {
+    const key = await keyFor('ES256');
+    const token = await sign(key);
+    await expect(
+      verifyJwt(token, localKeyResolver([key]), opts(key, { algorithms: ['Ed25519'] })),
+    ).rejects.toBeInstanceOf(TokenError);
+  });
+});
+
+describe('resolvers', () => {
+  it('localKeyResolver: unknown kid -> TokenError', async () => {
+    const key = await keyFor('Ed25519');
+    await expect(localKeyResolver([key])({ alg: 'Ed25519', kid: 'nope' })).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('localKeyResolver: no kid with a single key -> that key', async () => {
+    const key = await keyFor('Ed25519');
+    await expect(localKeyResolver([key])({ alg: 'Ed25519' })).resolves.toBe(key.publicKey);
+  });
+
+  it('localKeyResolver: no kid with several keys -> TokenError', async () => {
+    const a = await keyFor('Ed25519');
+    const b = await keyFor('ES256');
+    await expect(localKeyResolver([a, b])({ alg: 'Ed25519' })).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('localKeyResolver: alg mismatch -> TokenError', async () => {
+    const key = await keyFor('Ed25519');
+    await expect(localKeyResolver([key])({ alg: 'ES256', kid: key.kid })).rejects.toBeInstanceOf(TokenError);
+    await expect(localKeyResolver([key])({ kid: key.kid })).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('keyStoreResolver: sees keys added by MemoryKeyStore.rotate() without rebuilding', async () => {
+    const store = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+    const resolver = keyStoreResolver(store);
+    const first = await store.getActiveSigningKey();
+    await resolver({ alg: first.alg, kid: first.kid });
+    const next = await store.rotate();
+    await expect(resolver({ alg: next.alg, kid: next.kid })).resolves.toBe(next.publicKey);
+    const token = await sign(await store.getActiveSigningKey());
+    await expect(
+      verifyJwt(token, resolver, { issuer: ISS, audience: AUD, algorithms: ['Ed25519'] }),
+    ).resolves.toBeDefined();
+  });
+});

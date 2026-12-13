@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { toPublicJwks } from './jwks';
+import { importKey } from './keys';
+import { ecPem, ed25519Pem, rsaPem } from './__fixtures__/keys';
+
+describe('toPublicJwks', () => {
+  it('toPublicJwks: one JWK per key, only public members, kid/alg/use present', async () => {
+    const keys = await Promise.all([
+      importKey({ privateKey: ed25519Pem().privateKey }),
+      importKey({ privateKey: ecPem('P-256').privateKey }),
+      importKey({ privateKey: rsaPem(2048).privateKey, alg: 'PS256' }),
+    ]);
+    const { keys: jwks } = toPublicJwks(keys);
+    expect(jwks).toHaveLength(3);
+    jwks.forEach((jwk, i) => {
+      expect(jwk.kid).toBe(keys[i].kid);
+      expect(jwk.alg).toBe(keys[i].alg);
+      expect(jwk.use).toBe('sig');
+      for (const priv of ['d', 'p', 'q', 'dp', 'dq', 'qi']) expect(jwk).not.toHaveProperty(priv);
+    });
+  });
+
+  it('toPublicJwks: returns copies so callers cannot mutate key state', async () => {
+    const key = await importKey({ privateKey: ed25519Pem().privateKey });
+    const [copy] = toPublicJwks([key]).keys;
+    expect(copy).not.toBe(key.publicJwk);
+    (copy as { kid: string }).kid = 'tampered';
+    expect(key.publicJwk.kid).toBe(key.kid);
+  });
+});

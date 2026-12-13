@@ -6,7 +6,7 @@ export {
   type KeyStatus,
   type SigningAlgorithm,
 } from './algorithms';
-export { KeyError } from './errors';
+export { KeyError, TokenError } from './errors';
 export { importKey, type KeyInput, type ManagedKey, type PublicJwk } from './keys';
 export {
   MemoryKeyStore,
@@ -14,3 +14,15 @@ export {
   type KeyStore,
   type MemoryKeyStoreOptions,
 } from './key-store';
+export {
+  keyStoreResolver,
+  localKeyResolver,
+  signJwt,
+  verifyJwt,
+  type ExpiresIn,
+  type JwsHeaderLike,
+  type KeyResolver,
+  type SignOptions,
+  type VerifyOptions,
+} from './jwt';
+export { toPublicJwks } from './jwks';
