@@ -1,6 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import { isSigningAlgorithm, SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
-import { TokenError } from './errors';
+import { KeyError, TokenError } from './errors';
 import { importKey } from './keys';
 import type { JwsHeaderLike, KeyResolver } from './jwt';
 
@@ -45,6 +45,15 @@ function fetchFailure(message: string, cause?: unknown): Error {
   return new Error(message, { cause: { name: typeof name === 'string' ? name : 'Error' } });
 }
 
+/** NaN and non-positive values would silently disable the limit they configure. */
+function positive(name: string, value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new KeyError(`${name} must be a finite number greater than 0`);
+  }
+  return value;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -80,12 +89,22 @@ export class RemoteJwks {
     private readonly url: string,
     options: RemoteJwksOptions = {},
   ) {
-    this.algorithms = options.algorithms ?? SIGNING_ALGORITHMS;
-    this.cooldownMs = options.cooldownMs ?? 30_000;
-    this.maxAgeMs = options.maxAgeMs ?? 10 * 60_000;
-    this.maxStaleMs = options.maxStaleMs ?? 3_600_000;
-    this.timeoutMs = options.timeoutMs ?? 5_000;
-    this.maxBytes = options.maxBytes ?? 65_536;
+    if (!URL.canParse(url)) throw new KeyError('url must be a valid URL');
+    const algorithms = options.algorithms ?? SIGNING_ALGORITHMS;
+    if (
+      !Array.isArray(algorithms) ||
+      algorithms.length === 0 ||
+      !algorithms.every(isSigningAlgorithm)
+    ) {
+      throw new KeyError('algorithms must be a non-empty list of allowed signing algorithms');
+    }
+    this.algorithms = algorithms;
+    this.cooldownMs = positive('cooldownMs', options.cooldownMs, 30_000);
+    this.maxAgeMs = positive('maxAgeMs', options.maxAgeMs, 10 * 60_000);
+    this.maxStaleMs = positive('maxStaleMs', options.maxStaleMs, 3_600_000);
+    this.timeoutMs = positive('timeoutMs', options.timeoutMs, 5_000);
+    this.maxBytes = positive('maxBytes', options.maxBytes, 65_536);
+    if (this.maxStaleMs < this.maxAgeMs) throw new KeyError('maxStaleMs must be >= maxAgeMs');
     this.onRefreshError = options.onRefreshError ?? (() => {});
     this.now = options.now ?? Date.now;
     this.doFetch = options.fetch ?? globalThis.fetch;

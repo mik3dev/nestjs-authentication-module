@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ed25519Pem, rsaPem } from './__fixtures__/keys';
 import { importKey } from './keys';
 import { signJwt, verifyJwt } from './jwt';
-import { TokenError } from './errors';
+import { KeyError, TokenError } from './errors';
 import { RemoteJwks, type RemoteJwksOptions } from './remote-jwks';
 
 type PublicJwkJson = Record<string, unknown>;
@@ -203,6 +203,62 @@ describe('RemoteJwks', () => {
       advance(HOUR - 1); // past the first fetch's window, inside the second's
       await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
     });
+  });
+
+  describe('option validation', () => {
+    const URL_OK = 'https://issuer.example/jwks';
+    const build = (options: RemoteJwksOptions) => () => new RemoteJwks(URL_OK, options);
+
+    it.each(['cooldownMs', 'maxAgeMs', 'maxStaleMs', 'timeoutMs', 'maxBytes'] as const)(
+      'rejects NaN, Infinity, 0 and negative %s, naming only the option',
+      name => {
+        for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+          const attempt = build({ [name]: bad });
+          expect(attempt).toThrow(KeyError);
+          expect(attempt).toThrow(new RegExp(`^${name} must`));
+          expect(attempt).not.toThrow(/NaN|Infinity|-1/);
+        }
+      },
+    );
+
+    it('rejects maxStaleMs below maxAgeMs', () => {
+      expect(build({ maxAgeMs: 10_000, maxStaleMs: 9_999 })).toThrow(KeyError);
+      expect(build({ maxAgeMs: 10_000, maxStaleMs: 10_000 })).not.toThrow();
+      // The default maxAgeMs (10 min) also bounds a lone maxStaleMs.
+      expect(build({ maxStaleMs: 1_000 })).toThrow('maxStaleMs must be >= maxAgeMs');
+    });
+
+    it('rejects empty or unknown algorithms', () => {
+      expect(build({ algorithms: [] })).toThrow(KeyError);
+      expect(build({ algorithms: ['HS256' as never] })).toThrow(KeyError);
+      expect(build({ algorithms: ['ES256', 'none' as never] })).toThrow(KeyError);
+      expect(build({ algorithms: 'ES256' as never })).toThrow(KeyError);
+    });
+
+    it('rejects an invalid url without echoing it', () => {
+      const attempt = () => new RemoteJwks('not a url with SECRET', {});
+      expect(attempt).toThrow(KeyError);
+      expect(attempt).not.toThrow(/SECRET/);
+    });
+  });
+
+  it('fails closed when a refresh started before the deadline settles after it', async () => {
+    const HOUR = 3_600_000;
+    const { remote, fetch, advance } = await setup();
+    await remote.resolver(header('k1')); // fetchedAt = 0
+    let failLate!: (error: Error) => void;
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((_, reject) => {
+          failLate = reject;
+        }),
+    );
+    advance(HOUR - 1);
+    await expect(remote.resolver(header('k1'))).resolves.toBeDefined(); // starts the refresh
+    advance(1);
+    failLate(new Error('blocked'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await expect(remote.resolver(header('k1'))).rejects.toThrow('JWKS unavailable');
   });
 
   describe('hostile endpoint', () => {
