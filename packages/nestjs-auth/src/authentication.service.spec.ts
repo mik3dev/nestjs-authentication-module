@@ -1,83 +1,49 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Test, TestingModule } from '@nestjs/testing';
+import { describe, it, expect } from 'vitest';
 import { JwtService } from '@nestjs/jwt';
 import { AuthenticationService } from './authentication.service';
-import { AuthModuleOptions } from './interfaces';
+import { serverOptions } from './__fixtures__/keys';
+
+const jwt = new JwtService({ publicKey: serverOptions.publicKey });
+const service = new AuthenticationService(
+  new JwtService({ privateKey: serverOptions.privateKey }),
+  serverOptions,
+);
+const decode = (token: string) =>
+  jwt.verify<Record<string, unknown>>(token, { algorithms: ['RS256'], publicKey: serverOptions.publicKey });
 
 describe('AuthenticationService', () => {
-  let service: AuthenticationService;
-  let jwtService: JwtService;
-
-  const mockOptions: AuthModuleOptions = {
-    privateKey: 'test-private-key',
-    publicKey: 'test-public-key',
-    issuer: 'test-issuer',
-    audience: 'test-audience',
-    accessTokenExpiresIn: '15m',
-    refreshTokenExpiresIn: '7d',
-  };
-  
-  const mockJwtService = {
-    signAsync: vi.fn().mockImplementation(() => Promise.resolve('test-token')),
-  };
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        AuthenticationService,
-        {
-          provide: JwtService,
-          useValue: mockJwtService,
-        },
-        {
-          provide: 'AUTH_MODULE_OPTIONS',
-          useValue: mockOptions,
-        },
-      ],
-    }).compile();
-
-    service = module.get<AuthenticationService>(AuthenticationService);
-    jwtService = module.get<JwtService>(JwtService);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
-  describe('signAccessToken', () => {
-    it('should call signAsync with correct parameters', async () => {
-      // Use the correct JwtPayload typing to maintain type safety
-      const payload = { sub: '123', username: 'testuser' };
-      
-      await service.signAccessToken(payload);
-      
-      expect(jwtService.signAsync).toHaveBeenCalledWith(
-        payload,
-        {
-          expiresIn: mockOptions.accessTokenExpiresIn,
-          algorithm: 'RS256',
-          issuer: mockOptions.issuer,
-          audience: mockOptions.audience,
-        },
-      );
+  it('signs an access token with iss, aud, exp and token_use=access', async () => {
+    const claims = decode(await service.signAccessToken({ sub: 'u1', role: 'admin' }));
+    expect(claims).toMatchObject({
+      sub: 'u1',
+      role: 'admin',
+      iss: 'test-issuer',
+      aud: 'test-audience',
+      token_use: 'access',
     });
+    expect((claims.exp as number) - (claims.iat as number)).toBe(15 * 60);
   });
 
-  describe('signRefreshToken', () => {
-    it('should call signAsync with correct parameters', async () => {
-      const payload = { sub: '123', username: 'testuser' };
-      
-      await service.signRefreshToken(payload);
-      
-      expect(jwtService.signAsync).toHaveBeenCalledWith(
-        payload,
-        {
-          expiresIn: mockOptions.refreshTokenExpiresIn,
-          algorithm: 'RS256',
-          issuer: mockOptions.issuer,
-          audience: mockOptions.audience,
-        },
-      );
-    });
+  it('signs a refresh token with its own lifetime and token_use=refresh', async () => {
+    const claims = decode(await service.signRefreshToken({ sub: 'u1' }));
+    expect(claims.token_use).toBe('refresh');
+    expect((claims.exp as number) - (claims.iat as number)).toBe(7 * 24 * 3600);
+  });
+
+  it('ignores caller-supplied registered claims and token_use', async () => {
+    const claims = decode(
+      await service.signAccessToken({
+        sub: 'u1',
+        exp: 9999999999,
+        iat: 1,
+        nbf: 1,
+        iss: 'evil',
+        aud: 'other',
+        token_use: 'refresh',
+      }),
+    );
+    expect(claims).toMatchObject({ iss: 'test-issuer', aud: 'test-audience', token_use: 'access' });
+    expect(claims.exp).not.toBe(9999999999);
+    expect(claims.nbf).toBeUndefined();
   });
 });

@@ -7,6 +7,8 @@ import { rsaPair, serverOptions, clientOptions } from '../__fixtures__/keys';
 import { bearer, rejected, runStrategy } from '../__fixtures__/passport';
 
 type SignOpts = { expiresIn?: string | null; issuer?: string; audience?: string; privateKey?: string };
+const access = { token_use: 'access' };
+const refresh = { token_use: 'refresh' };
 
 /** Signs a test token; `expiresIn: null` omits `exp`. */
 function sign(payload: object, opts: SignOpts = {}): Promise<string> {
@@ -29,27 +31,31 @@ describe.each(accessCases)('%s', (_, create) => {
   const check = async (token: string) => runStrategy(strategy, bearer(token));
 
   it('accepts a valid token and exposes the payload as user', async () => {
-    const outcome = await check(await sign({ sub: 'u1', role: 'admin' }));
+    const outcome = await check(await sign({ ...access, sub: 'u1', role: 'admin' }));
     expect(outcome).toEqual({ user: expect.objectContaining({ sub: 'u1', role: 'admin' }) });
   });
 
   it('rejects a token without sub', async () => {
-    expect(rejected(await check(await sign({ role: 'admin' })))).toBe(true);
+    expect(rejected(await check(await sign({ ...access, role: 'admin' })))).toBe(true);
   });
 
   it('rejects a token without exp', async () => {
-    expect(rejected(await check(await sign({ sub: 'u1' }, { expiresIn: null })))).toBe(true);
+    expect(rejected(await check(await sign({ ...access, sub: 'u1' }, { expiresIn: null })))).toBe(true);
+  });
+
+  it('rejects a refresh token used as access token', async () => {
+    expect(rejected(await check(await sign({ ...refresh, sub: 'u1' })))).toBe(true);
   });
 
   it.each([
     ['issuer', { issuer: 'evil' }],
     ['audience', { audience: 'other-api' }],
   ])('rejects a token with the wrong %s', async (__, opts) => {
-    expect(rejected(await check(await sign({ sub: 'u1' }, opts)))).toBe(true);
+    expect(rejected(await check(await sign({ ...access, sub: 'u1' }, opts)))).toBe(true);
   });
 
   it('rejects a token signed by another key', async () => {
-    const token = await sign({ sub: 'u1' }, { privateKey: rsaPair().privateKey });
+    const token = await sign({ ...access, sub: 'u1' }, { privateKey: rsaPair().privateKey });
     expect(rejected(await check(token))).toBe(true);
   });
 
@@ -63,11 +69,32 @@ describe('RefreshStrategy', () => {
   const check = (token: string) => runStrategy(strategy, { headers: {}, body: { refresh_token: token } });
 
   it('reads the token from the refresh_token body field', async () => {
-    expect(await check(await sign({ sub: 'u1' }))).toEqual({ user: expect.objectContaining({ sub: 'u1' }) });
+    expect(await check(await sign({ ...refresh, sub: 'u1' }))).toEqual({
+      user: expect.objectContaining({ sub: 'u1' }),
+    });
   });
 
   it('rejects a token without exp', async () => {
-    expect(rejected(await check(await sign({ sub: 'u1' }, { expiresIn: null })))).toBe(true);
+    expect(rejected(await check(await sign({ ...refresh, sub: 'u1' }, { expiresIn: null })))).toBe(true);
+  });
+
+  it.each([
+    ['an access token', access],
+    ['a token without token_use', {}],
+  ])('rejects %s', async (_, use) => {
+    expect(rejected(await check(await sign({ ...use, sub: 'u1' })))).toBe(true);
+  });
+});
+
+describe('token_use rules', () => {
+  it('JwtStrategy (own issuer) requires token_use=access', async () => {
+    const outcome = await runStrategy(new JwtStrategy(serverOptions), bearer(await sign({ sub: 'u1' })));
+    expect(rejected(outcome)).toBe(true);
+  });
+
+  it('JwtClientStrategy accepts third-party tokens without token_use', async () => {
+    const outcome = await runStrategy(new JwtClientStrategy(clientOptions), bearer(await sign({ sub: 'u1' })));
+    expect(outcome).toEqual({ user: expect.objectContaining({ sub: 'u1' }) });
   });
 });
 

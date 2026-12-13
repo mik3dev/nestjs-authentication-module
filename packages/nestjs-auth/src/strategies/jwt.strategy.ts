@@ -3,7 +3,9 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import type { AuthModuleOptions, JwtPayload } from '../interfaces';
 import { assertAuthModuleOptions } from '../options.validation';
-import { assertRequiredClaims } from './claims';
+import { assertRequiredClaims, type TokenUseRule } from './claims';
+
+const RULE: TokenUseRule = 'access';
 
 /** Validates access tokens from the `Authorization: Bearer` header (issuer side). */
 @Injectable()
@@ -20,6 +22,6 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   }
 
   validate(payload: JwtPayload): JwtPayload {
-    return assertRequiredClaims(payload);
+    return assertRequiredClaims(payload, RULE);
   }
 }

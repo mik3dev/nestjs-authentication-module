@@ -4,8 +4,11 @@ import { ExtractJwt, Strategy, type SecretOrKeyProvider } from 'passport-jwt';
 import { JwksClient } from 'jwks-rsa';
 import type { AuthClientModuleOptions, JwtPayload } from '../interfaces';
 import { assertAuthClientModuleOptions } from '../options.validation';
-import { assertRequiredClaims } from './claims';
+import { assertRequiredClaims, type TokenUseRule } from './claims';
 import { JwksKeyResolver } from './jwks-key-resolver';
+
+// Resource servers may accept third-party tokens (no token_use), but never our refresh tokens.
+const RULE: TokenUseRule = 'not-refresh';
 
 /**
  * Validates access tokens on a resource server, with a local public key or a
@@ -29,7 +32,7 @@ export class JwtClientStrategy extends PassportStrategy(Strategy, 'jwt') {
   }
 
   validate(payload: JwtPayload): JwtPayload {
-    return assertRequiredClaims(payload);
+    return assertRequiredClaims(payload, RULE);
   }
 }
 
