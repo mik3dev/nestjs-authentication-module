@@ -16,7 +16,8 @@ export interface SignOptions {
   /** Sets the `jti` claim. */
   jwtId?: string;
   /**
-   * `iat` in epoch seconds (a non-negative integer); `exp` becomes `issuedAt + expiresIn`.
+   * `iat` in epoch seconds (a non-negative safe integer); `exp` becomes `issuedAt + expiresIn`,
+   * and `expiresIn` must then be whole seconds (a positive safe integer, not a timespan string).
    * Omitted, both follow the wall clock at signing time.
    */
   issuedAt?: number;
@@ -44,27 +45,16 @@ export interface VerifyOptions {
   typ?: TypRule;
 }
 
-const UNIT_SECONDS: Readonly<Record<string, number>> = {
-  s: 1,
-  m: 60,
-  h: 3600,
-  d: 86_400,
-  w: 604_800,
-  y: 31_557_600,
-};
-// jose's timespan grammar (jose 6 lib/jwt_claims_set.js), so a string means what it means to jose.
-const TIMESPAN =
-  /^(\+|-)? ?(\d+|\d+\.\d+) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: (ago|from now))?$/i;
-
-/** Seconds for a timespan string, resolved exactly as jose resolves a relative timespan. */
-function timespanSeconds(value: string): number {
-  const matched = TIMESPAN.exec(value);
-  if (!matched || (matched[4] && matched[1])) throw new TypeError('Invalid time period format');
-  const seconds = Math.round(
-    Number.parseFloat(matched[2]) * UNIT_SECONDS[matched[3][0].toLowerCase()],
-  );
-  if (!Number.isFinite(seconds)) throw new TypeError('Invalid time period format');
-  return matched[1] === '-' || matched[4]?.toLowerCase() === 'ago' ? -seconds : seconds;
+/** `iat`/`exp` from `issuedAt`; both inputs must be safe integers (no timespan parsing here). */
+function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
+  const { issuedAt, expiresIn } = options;
+  if (!(typeof issuedAt === 'number' && Number.isSafeInteger(issuedAt) && issuedAt >= 0)) {
+    throw new Error('issuedAt must be a non-negative integer');
+  }
+  if (!(typeof expiresIn === 'number' && Number.isSafeInteger(expiresIn) && expiresIn > 0)) {
+    throw new Error('expiresIn must be whole seconds when issuedAt is set');
+  }
+  return { iat: issuedAt, exp: issuedAt + expiresIn };
 }
 
 export async function signJwt(
@@ -73,10 +63,7 @@ export async function signJwt(
   options: SignOptions,
 ): Promise<string> {
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
-  const { issuedAt } = options;
-  if (issuedAt !== undefined && !(Number.isInteger(issuedAt) && issuedAt >= 0)) {
-    throw new Error('issuedAt must be a non-negative integer');
-  }
+  const anchored = options.issuedAt === undefined ? undefined : anchoredTimes(options);
   // jose reads a bare number as an absolute epoch time, so seconds-from-now becomes a timespan.
   const expiresIn =
     typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
@@ -85,8 +72,8 @@ export async function signJwt(
     .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: options.typ ?? 'JWT' })
     .setIssuer(options.issuer)
     .setAudience(options.audience);
-  if (issuedAt === undefined) jwt.setIssuedAt().setExpirationTime(expiresIn);
-  else jwt.setIssuedAt(issuedAt).setExpirationTime(issuedAt + timespanSeconds(expiresIn));
+  if (anchored === undefined) jwt.setIssuedAt().setExpirationTime(expiresIn);
+  else jwt.setIssuedAt(anchored.iat).setExpirationTime(anchored.exp);
   if (options.jwtId !== undefined) jwt.setJti(options.jwtId);
   return jwt.sign(key.privateKey);
 }

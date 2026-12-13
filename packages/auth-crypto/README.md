@@ -45,7 +45,7 @@ const claims = await verifyJwt(token, keyStoreResolver(store), {
 });
 ```
 
-`signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing). `verifyJwt` takes an optional `typ: TypRule` (`{ values, allowMissing? }`): the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. Without `typ` there is no check.
+`signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative safe integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing; `expiresIn` must then be whole seconds, a positive safe integer, not a timespan string). `verifyJwt` takes an optional `typ: TypRule` (`{ values, allowMissing? }`): the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. Without `typ` there is no check.
 
 ```typescript
 const at = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: '15m', typ: 'at+jwt', jwtId: crypto.randomUUID() });

@@ -66,13 +66,9 @@ describe('signJwt', () => {
     expect(p.exp - p.iat).toBe(900);
   });
 
-  it.each([
-    [90, 90],
-    ['15m', 900],
-    ['1.5h', 5400],
-  ] as const)(
-    'signJwt: issuedAt sets iat exactly and exp = issuedAt + expiresIn (%s)',
-    async (expiresIn, seconds) => {
+  it.each([90, 1, 7 * 86_400])(
+    'signJwt: issuedAt sets iat exactly and exp = issuedAt + expiresIn (%s s)',
+    async expiresIn => {
       const key = await keyFor('Ed25519');
       // Far from the wall clock, so a Date.now()-based iat/exp cannot pass by accident.
       const issuedAt = 1_000_000_000;
@@ -83,11 +79,11 @@ describe('signJwt', () => {
       );
       const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
       expect(p.iat).toBe(issuedAt);
-      expect(p.exp).toBe(issuedAt + seconds);
+      expect(p.exp).toBe(issuedAt + expiresIn);
     },
   );
 
-  it.each([Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY])(
+  it.each([Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY, 1e300, 2 ** 53])(
     'signJwt: an invalid issuedAt (%s) throws a plain Error without the value',
     async issuedAt => {
       const key = await keyFor('Ed25519');
@@ -100,8 +96,8 @@ describe('signJwt', () => {
     },
   );
 
-  it.each(['forever', '+1m ago', 'NaN', `${'9'.repeat(400)}y`])(
-    'signJwt: with issuedAt, an expiresIn jose would refuse (%s) is refused too',
+  it.each(['15m', '60', 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])(
+    'signJwt: with issuedAt, expiresIn (%s) must be a positive safe integer of seconds',
     async expiresIn => {
       const key = await keyFor('Ed25519');
       const run = signJwt(
@@ -109,8 +105,9 @@ describe('signJwt', () => {
         { sub: 'u1' },
         { issuer: ISS, audience: AUD, expiresIn, issuedAt: 1_000_000_000 },
       );
-      await expect(run).rejects.toThrow(TypeError);
-      await expect(sign(key, { sub: 'u1' }, expiresIn)).rejects.toThrow(TypeError);
+      await expect(run).rejects.toThrow(
+        new Error('expiresIn must be whole seconds when issuedAt is set'),
+      );
     },
   );
 
