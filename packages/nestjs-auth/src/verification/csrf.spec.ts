@@ -46,4 +46,18 @@ describe('passesCsrf', () => {
     const request = { method: 'POST', headers: { origin: 'https://app.test' } };
     expect(passesCsrf(request, cfg, { alwaysCheck: false })).toBe(true);
   });
+
+  it('reads method through the prototype (Fastify-like getter)', () => {
+    class FastifyLikeRequest {
+      readonly headers = {};
+      constructor(private readonly raw: { method: string }) {}
+      get method(): string {
+        return this.raw.method;
+      }
+    }
+    const get = new FastifyLikeRequest({ method: 'GET' });
+    const postReq = new FastifyLikeRequest({ method: 'POST' });
+    expect(passesCsrf(get, cfg, { alwaysCheck: false })).toBe(true);
+    expect(passesCsrf(postReq, cfg, { alwaysCheck: false })).toBe(false);
+  });
 });

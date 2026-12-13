@@ -12,9 +12,8 @@ function ownHeader(request: unknown, name: string): unknown {
 }
 
 function ownMethod(request: unknown): string | undefined {
-  if (typeof request !== 'object' || request === null || !Object.hasOwn(request, 'method')) {
-    return undefined;
-  }
+  // Not a token source: Fastify exposes `method` as a prototype getter, so read it normally.
+  if (typeof request !== 'object' || request === null) return undefined;
   const method = (request as Record<string, unknown>).method;
   return typeof method === 'string' ? method.toUpperCase() : undefined;
 }
