@@ -87,7 +87,8 @@ export function fromCookie(name: string, options: CookieExtractorOptions = {}): 
 }
 
 export function isCookieExtractor(extractor: TokenExtractor): extractor is CookieExtractor {
-  return typeof (extractor as Partial<CookieExtractor>).cookie === 'object';
+  const cookie = (extractor as Partial<CookieExtractor>).cookie;
+  return typeof cookie === 'object' && cookie !== null;
 }
 
 /** socket.io handshake: `auth.token`, else the `Authorization: Bearer` header of the handshake. */

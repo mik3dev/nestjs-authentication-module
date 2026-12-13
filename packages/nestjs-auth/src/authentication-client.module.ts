@@ -14,7 +14,6 @@ import {
 import type { AuthClientModuleAsyncOptions, AuthClientModuleOptions } from './interfaces';
 import { assertAuthClientModuleOptions } from './options.validation';
 import { JwtClientAuthGuard } from './guards';
-import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP, type ClaimRule } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
@@ -62,7 +61,6 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
       typ,
     },
     rule,
-    fromBearerHeader,
     logger,
     o.revocationStore,
   );
@@ -126,7 +124,7 @@ export class AuthenticationClientModule {
         JwtClientAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER],
+      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS],
     };
   }
 }

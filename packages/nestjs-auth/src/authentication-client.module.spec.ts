@@ -12,7 +12,13 @@ const jwksOptions = {
   issuer: 'test-issuer',
   audience: 'test-audience',
 };
-const context = (req: object) => ({ switchToHttp: () => ({ getRequest: () => req }) }) as never;
+const context = (req: object) =>
+  ({
+    getType: () => 'http',
+    getHandler: () => () => undefined,
+    getClass: () => Object,
+    switchToHttp: () => ({ getRequest: () => req }),
+  }) as never;
 const compile = (dynamicModule: object) =>
   Test.createTestingModule({ imports: [dynamicModule as never] }).compile();
 

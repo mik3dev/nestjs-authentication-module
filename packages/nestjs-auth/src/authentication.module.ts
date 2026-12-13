@@ -14,7 +14,6 @@ import { assertAuthModuleOptions } from './options.validation';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard } from './guards';
 import { JwksController } from './jwks.controller';
-import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
@@ -146,7 +145,6 @@ export class AuthenticationModule {
               keyStoreResolver(store),
               verifyOptions(o),
               'strict',
-              fromBearerHeader,
               new Logger(AuthenticationModule.name),
               revocation,
               clock,
@@ -157,7 +155,7 @@ export class AuthenticationModule {
         JwtAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER],
+      exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER, AUTH_MODULE_OPTIONS],
     };
   }
 }

@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import {
   Controller,
   Get,
+  ForbiddenException,
+  ImATeapotException,
   Logger,
   Module,
   UnauthorizedException,
@@ -10,6 +12,7 @@ import {
   type ExecutionContext,
   type INestApplication,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AuthenticationModule } from '../authentication.module';
@@ -21,18 +24,56 @@ import {
   type TokenRevocationStore,
 } from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
+import { GlobalAuthGuard } from './auth.guard';
+import { Public, Roles } from '../decorators';
+import { ACCESS_TOKEN_VERIFIER } from '../tokens';
+import type { TokenVerifier } from '../verification/token-verifier';
+import { extractorSet } from '../verification/token-verifier';
+import { fromBearerHeader, fromCookie } from '../verification/extractors';
 import { clientOptions, ed25519Pair, serverOptions } from '../__fixtures__/keys';
 import { bearer, claims, signRaw } from '../__fixtures__/tokens';
 
 type Request = Record<string, unknown> & { user?: unknown };
 
-const context = (req: Request) =>
-  ({ switchToHttp: () => ({ getRequest: () => req }) }) as unknown as ExecutionContext;
+class NoMeta {}
+function noop(): void {}
+
+interface StubTarget {
+  handler?: (...args: never[]) => unknown;
+  cls?: new (...args: never[]) => unknown;
+}
+
+const context = (req: Request, target: StubTarget = {}) =>
+  ({
+    getType: () => 'http',
+    getHandler: () => target.handler ?? noop,
+    getClass: () => target.cls ?? NoMeta,
+    switchToHttp: () => ({ getRequest: () => req }),
+  }) as unknown as ExecutionContext;
+
+const wsContext = (client: Record<string, unknown>, target: StubTarget = {}) =>
+  ({
+    getType: () => 'ws',
+    getHandler: () => target.handler ?? noop,
+    getClass: () => target.cls ?? NoMeta,
+    switchToWs: () => ({ getClient: () => client }),
+  }) as unknown as ExecutionContext;
+
+const rpcContext = (target: StubTarget = {}) =>
+  ({
+    getType: () => 'rpc',
+    getHandler: () => target.handler ?? noop,
+    getClass: () => target.cls ?? NoMeta,
+  }) as unknown as ExecutionContext;
 
 /** Runs a guard; resolves to the error it threw, or to the request it authenticated. */
-async function run(guard: CanActivate, req: Request): Promise<Request | Error> {
+async function run(
+  guard: CanActivate,
+  req: Request,
+  target: StubTarget = {},
+): Promise<Request | Error> {
   try {
-    expect(await guard.canActivate(context(req))).toBe(true);
+    expect(await guard.canActivate(context(req, target))).toBe(true);
     return req;
   } catch (error) {
     return error as Error;
@@ -401,5 +442,197 @@ describe('access-token revocation', () => {
     const token = await signRaw(claims({ jti: undefined }), { header: { typ: 'JWT' } });
     expect(await run(guard, bearer(token))).not.toBeInstanceOf(Error);
     expect(isRevoked).not.toHaveBeenCalled();
+  });
+});
+
+describe('guard pipeline', () => {
+  class Routes {
+    @Roles('admin')
+    admin(): void {}
+    open(): void {}
+  }
+  const adminRoute = { handler: Routes.prototype.admin, cls: Routes };
+
+  @Public()
+  class PublicRoutes {
+    @Roles('admin')
+    admin(): void {}
+  }
+  const publicRoute = { handler: PublicRoutes.prototype.admin, cls: PublicRoutes };
+
+  const issuerGuard = (extra: Partial<typeof serverOptions> & Record<string, unknown> = {}) =>
+    guardFrom(AuthenticationModule.register({ ...serverOptions, ...extra }), JwtAuthGuard);
+  const tokenFor = (extra: Record<string, unknown> = {}) => signRaw(claims(extra));
+
+  async function globalGuard(over: { enabled?: boolean; validateUser?: never } = {}) {
+    const ref = await Test.createTestingModule({
+      imports: [AuthenticationModule.register(serverOptions)],
+    }).compile();
+    const verifier = ref.get<TokenVerifier>(ACCESS_TOKEN_VERIFIER);
+    return new GlobalAuthGuard(
+      {
+        verifier,
+        extractors: extractorSet(),
+        honorPublic: true,
+        enabled: over.enabled ?? true,
+        validateUser: over.validateUser,
+      },
+      new Reflector(),
+    );
+  }
+
+  it('per-route guard enforces @Roles: admin allowed, user 403, no token 401', async () => {
+    const guard = await issuerGuard();
+    const ok = await run(guard, bearer(await tokenFor({ roles: ['admin'] })), adminRoute);
+    expect(ok).not.toBeInstanceOf(Error);
+    const denied = await run(guard, bearer(await tokenFor({ roles: ['user'] })), adminRoute);
+    expect(denied).toBeInstanceOf(ForbiddenException);
+    expect((denied as Error).message).toBe('Forbidden');
+    expect(rejected(await run(guard, { headers: {} }, adminRoute))).toBe(true);
+  });
+
+  it('@Public class + @Roles method: public under the global guard, 401 under the per-route guard', async () => {
+    const global = await globalGuard();
+    const req: Request = { headers: {} };
+    expect(await global.canActivate(context(req, publicRoute))).toBe(true);
+    expect(req.user).toBeUndefined();
+    const perRoute = await issuerGuard();
+    expect(rejected(await run(perRoute, { headers: {} }, publicRoute))).toBe(true);
+  });
+
+  it('global guard without @Public still requires a token', async () => {
+    const global = await globalGuard();
+    await expect(global.canActivate(context({ headers: {} }, adminRoute))).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('enabled: false lets requests through without a token and leaves request.user unset', async () => {
+    const global = await globalGuard({ enabled: false });
+    const req: Request = { headers: {} };
+    expect(await global.canActivate(context(req, adminRoute))).toBe(true);
+    expect(req.user).toBeUndefined();
+  });
+
+  describe('cookie tokens and CSRF', () => {
+    const cookieOnly = [fromCookie('at', { allowedOrigins: ['https://app.test'] })];
+    const cookieReq = (token: string, method: string, headers: Record<string, string> = {}) => ({
+      method,
+      headers: { cookie: `at=${token}`, ...headers },
+    });
+
+    it('POST without Origin is 403; with an allowed Origin allowed; GET without Origin allowed', async () => {
+      const guard = await issuerGuard({ extractors: cookieOnly });
+      const token = await tokenFor();
+      expect(await run(guard, cookieReq(token, 'POST'))).toBeInstanceOf(ForbiddenException);
+      expect(
+        await run(guard, cookieReq(token, 'POST', { origin: 'https://app.test' })),
+      ).not.toBeInstanceOf(Error);
+      expect(await run(guard, cookieReq(token, 'GET'))).not.toBeInstanceOf(Error);
+    });
+
+    it('a Bearer token on POST without Origin is not subject to CSRF', async () => {
+      const guard = await issuerGuard({ extractors: [fromBearerHeader, ...cookieOnly] });
+      const token = await tokenFor();
+      const req = { method: 'POST', headers: { authorization: `Bearer ${token}` } };
+      expect(await run(guard, req)).not.toBeInstanceOf(Error);
+    });
+
+    it('a malformed custom extractor with cookie: null does not throw a TypeError', async () => {
+      const token = await tokenFor();
+      const custom = Object.assign(() => token, { cookie: null });
+      const guard = await issuerGuard({ extractors: [custom] });
+      expect(await run(guard, { method: 'POST', headers: {} })).not.toBeInstanceOf(TypeError);
+    });
+  });
+
+  describe('validateUser', () => {
+    const withValidate = (validateUser: () => unknown) => issuerGuard({ validateUser });
+
+    it('an object becomes request.user, and @Roles is still evaluated on the verified payload', async () => {
+      const guard = await withValidate(() => ({ id: 1 }));
+      const outcome = await run(guard, bearer(await tokenFor({ roles: ['admin'] })), adminRoute);
+      expect((outcome as Request).user).toEqual({ id: 1 });
+      const mapped = await withValidate(() => ({ roles: ['admin'] }));
+      const denied = await run(mapped, bearer(await tokenFor()), adminRoute);
+      expect(denied).toBeInstanceOf(ForbiddenException);
+    });
+
+    it('true keeps the payload as user', async () => {
+      const guard = await withValidate(() => true);
+      const outcome = await run(guard, bearer(await tokenFor()));
+      expect((outcome as Request).user).toMatchObject({ sub: 'u1' });
+    });
+
+    it.each([[null], [undefined], [false]])('%s is 401', async falsy => {
+      const guard = await withValidate(() => falsy);
+      expect(rejected(await run(guard, bearer(await tokenFor())))).toBe(true);
+    });
+
+    it('async results are awaited', async () => {
+      const guard = await withValidate(() => Promise.resolve({ id: 2 }));
+      expect(((await run(guard, bearer(await tokenFor()))) as Request).user).toEqual({ id: 2 });
+    });
+
+    it('any other value rejects with the exact error', async () => {
+      const guard = await withValidate(() => 42);
+      const outcome = await run(guard, bearer(await tokenFor()));
+      expect((outcome as Error).message).toBe(
+        'validateUser must return an object, true, or a falsy value',
+      );
+      expect(outcome).not.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('a throw propagates unchanged', async () => {
+      const guard = await withValidate(() => {
+        throw new ImATeapotException();
+      });
+      expect(await run(guard, bearer(await tokenFor()))).toBeInstanceOf(ImATeapotException);
+    });
+  });
+
+  describe('websocket context', () => {
+    it('a handshake auth.token is verified and client.data.user is set', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      expect(await guard.canActivate(wsContext(client))).toBe(true);
+      expect((client.data as { user: unknown }).user).toMatchObject({ sub: 'u1' });
+    });
+
+    it('without a token the guard throws UnauthorizedException and client.data.user stays unset', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = { handshake: { auth: {}, headers: {} } };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(client.data).toBeUndefined();
+    });
+
+    it('a cookie-borne handshake token without an allowed Origin is 403', async () => {
+      const guard = await issuerGuard({
+        extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
+      });
+      const token = await tokenFor();
+      const client: Record<string, unknown> = { handshake: { headers: { cookie: `at=${token}` } } };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(client.data).toBeUndefined();
+    });
+  });
+
+  it('an unsupported (rpc) context is 401, or allowed under @Public with the global guard', async () => {
+    const guard = await issuerGuard();
+    await expect(guard.canActivate(rpcContext())).rejects.toBeInstanceOf(UnauthorizedException);
+    const global = await globalGuard();
+    expect(await global.canActivate(rpcContext(publicRoute))).toBe(true);
+  });
+
+  it('an http request with an own auth.token and no Authorization header is 401 (handshake extractor is ws-only)', async () => {
+    const guard = await issuerGuard();
+    const req = { headers: {}, auth: { token: await tokenFor() } };
+    expect(rejected(await run(guard, req))).toBe(true);
   });
 });

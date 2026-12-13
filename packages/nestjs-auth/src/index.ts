@@ -1,6 +1,14 @@
 export * from './interfaces';
 export * from './guards';
 export * from './decorators';
+export {
+  fromBearerHeader,
+  fromCookie,
+  fromSocketIoHandshake,
+  type CookieExtractor,
+  type CookieExtractorOptions,
+  type TokenExtractor,
+} from './verification/extractors';
 export * from './authentication.module';
 export * from './authentication-client.module';
 export * from './authentication.service';

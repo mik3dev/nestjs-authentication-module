@@ -1,5 +1,11 @@
-import type { InjectionToken, ModuleMetadata, OptionalFactoryDependency } from '@nestjs/common';
+import type {
+  ExecutionContext,
+  InjectionToken,
+  ModuleMetadata,
+  OptionalFactoryDependency,
+} from '@nestjs/common';
 import type { ExpiresIn, KeyInput, KeyStore, SigningAlgorithm } from '@mik3dev/auth-crypto';
+import type { TokenExtractor } from './verification/extractors';
 import type { RefreshTokenStore } from './sessions/refresh-token-store';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
 
@@ -45,6 +51,15 @@ export interface AuthModuleOptions {
   revocationStore?: TokenRevocationStore;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
+  /** Register the default-on global guard (`@Public()` opts routes out). Default true. */
+  globalGuard?: boolean;
+  /** Where tokens are read from, first match wins. Default: Bearer header (http), handshake (socket.io). */
+  extractors?: TokenExtractor[];
+  /**
+   * Maps the verified payload to `request.user`: an object becomes the user, `true` keeps the
+   * payload, a falsy value is 401. Authorization decorators still read the verified payload.
+   */
+  validateUser?: (payload: JwtPayload, context: ExecutionContext) => unknown;
 }
 
 /**
@@ -77,6 +92,15 @@ export interface AuthClientModuleOptions {
   audience: string;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
+  /** Register the default-on global guard (`@Public()` opts routes out). Default true. */
+  globalGuard?: boolean;
+  /** Where tokens are read from, first match wins. Default: Bearer header (http), handshake (socket.io). */
+  extractors?: TokenExtractor[];
+  /**
+   * Maps the verified payload to `request.user`: an object becomes the user, `true` keeps the
+   * payload, a falsy value is 401. Authorization decorators still read the verified payload.
+   */
+  validateUser?: (payload: JwtPayload, context: ExecutionContext) => unknown;
   /**
    * Optional denylist of revoked access tokens, checked by `jti`. Tokens without a `jti`
    * (generic mode only) skip the check. Must see revocations made by the issuer.

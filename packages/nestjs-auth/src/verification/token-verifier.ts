@@ -2,13 +2,25 @@ import { UnauthorizedException, type Logger } from '@nestjs/common';
 import { TokenError, verifyJwt, type KeyResolver, type VerifyOptions } from '@mik3dev/auth-crypto';
 import type { JwtPayload } from '../interfaces';
 import { assertRequiredClaims, type ClaimRule } from './claims';
-import type { TokenExtractor } from './extractors';
+import { fromBearerHeader, fromSocketIoHandshake, type TokenExtractor } from './extractors';
 import type { TokenRevocationStore } from '../sessions/token-revocation-store';
 
 export type { TokenExtractor } from './extractors';
 
 /** At most one key-resolution log line per window: a store outage must not flood the logs. */
 export const KEY_RESOLUTION_LOG_INTERVAL_MS = 30_000;
+
+/** Extractors per transport: socket.io handshakes are only read by the handshake extractor by default. */
+export interface ExtractorSet {
+  http: readonly TokenExtractor[];
+  ws: readonly TokenExtractor[];
+}
+
+export function extractorSet(configured?: TokenExtractor[]): ExtractorSet {
+  return configured
+    ? { http: configured, ws: configured }
+    : { http: [fromBearerHeader], ws: [fromSocketIoHandshake] };
+}
 
 /** Extracts, verifies and claim-checks one kind of token. Internal: built by the modules. */
 export class TokenVerifier {
@@ -19,16 +31,30 @@ export class TokenVerifier {
     private readonly resolver: KeyResolver,
     private readonly options: VerifyOptions,
     private readonly rule: ClaimRule,
-    private readonly extract: TokenExtractor,
     private readonly logger: Logger,
     private readonly revocation?: TokenRevocationStore,
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  /** The validated payload. Every failure is the same `UnauthorizedException('Unauthorized')`. */
-  async verify(request: unknown): Promise<JwtPayload> {
-    const token = this.extract(request);
-    if (token === undefined) throw unauthorized();
+  /**
+   * The validated payload and the extractor that found the token (first string wins).
+   * Every failure is the same `UnauthorizedException('Unauthorized')`.
+   */
+  async verify(
+    request: unknown,
+    extractors: readonly TokenExtractor[],
+  ): Promise<{ payload: JwtPayload; extractor: TokenExtractor }> {
+    let token: string | undefined;
+    let extractor: TokenExtractor | undefined;
+    for (const candidate of extractors) {
+      const found = candidate(request);
+      if (typeof found === 'string') {
+        token = found;
+        extractor = candidate;
+        break;
+      }
+    }
+    if (token === undefined || extractor === undefined) throw unauthorized();
     let payload: JwtPayload;
     try {
       payload = await verifyJwt(token, this.resolver, this.options);
@@ -39,7 +65,7 @@ export class TokenVerifier {
     }
     const checked = assertRequiredClaims(payload, this.rule);
     await this.assertNotRevoked(checked);
-    return checked;
+    return { payload: checked, extractor };
   }
 
   /** Denylist check by `jti`; skipped without a store or a `jti` (generic mode). Fails closed. */
