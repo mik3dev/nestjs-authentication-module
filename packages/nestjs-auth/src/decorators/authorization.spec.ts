@@ -152,6 +152,34 @@ describe('@Public() cannot be combined with authorization decorators', () => {
     }).toThrow(message);
   });
 
+  it('@Roles/@Scopes/@RequireAmr on a method of a subclass of a @Public base throws', () => {
+    for (const auth of [Roles('a'), Scopes('a'), RequireAmr('a')]) {
+      @Public()
+      class Base {}
+      expect(() => {
+        class Sub extends Base {
+          @auth
+          m(): void {}
+        }
+        return Sub;
+      }).toThrow(message);
+    }
+  });
+
+  it('@Public on a method of a subclass of an authorized base throws', () => {
+    for (const auth of [Roles('a'), Scopes('a'), RequireAmr('a')]) {
+      @auth
+      class Base {}
+      expect(() => {
+        class Sub extends Base {
+          @Public()
+          m(): void {}
+        }
+        return Sub;
+      }).toThrow(message);
+    }
+  });
+
   it('different methods of one class may be public and authorized independently', () => {
     expect(() => {
       class C {

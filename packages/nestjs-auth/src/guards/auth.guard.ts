@@ -58,7 +58,10 @@ export async function runAuthPipeline(
 ): Promise<true> {
   if (!cfg.enabled) return true;
   clearStaleSocketUser(context);
-  if (cfg.honorPublic && isPublic(reflector, context)) return true;
+  const requirements = readRequirements(reflector, context);
+  // Fail closed: @Public (possibly inherited from a base class) never lifts explicit requirements.
+  const requiresAuth = Object.keys(requirements).length > 0;
+  if (cfg.honorPublic && !requiresAuth && isPublic(reflector, context)) return true;
   const target = resolveTarget(context);
   if (!target) throw unauthorized();
   const { payload, extractor } = await cfg.verifier.verify(
@@ -72,7 +75,7 @@ export async function runAuthPipeline(
     throw forbidden();
   }
   const user = await resolveUser(cfg.validateUser, payload, context);
-  if (!isAuthorized(payload, readRequirements(reflector, context))) throw forbidden();
+  if (!isAuthorized(payload, requirements)) throw forbidden();
   target.setUser(user);
   return true;
 }

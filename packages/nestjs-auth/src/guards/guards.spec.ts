@@ -501,6 +501,23 @@ describe('guard pipeline', () => {
     expect(rejected(await run(perRoute, { headers: {} }, publicRoute))).toBe(true);
   });
 
+  it('an inherited class @Public is ignored where @Roles applies (fail closed)', async () => {
+    class Base {}
+    class Sub extends Base {
+      @Roles('admin')
+      m(): void {}
+    }
+    // Applied after Sub exists, so the decoration-time check cannot see the subclass.
+    Public()(Base);
+    const route = { handler: Sub.prototype.m, cls: Sub };
+    const global = await globalGuard();
+    expect(rejected(await run(global, { headers: {} }, route))).toBe(true);
+    const user = await run(global, bearer(await tokenFor({ roles: ['user'] })), route);
+    expect(user).toBeInstanceOf(ForbiddenException);
+    const admin = await run(global, bearer(await tokenFor({ roles: ['admin'] })), route);
+    expect(admin).not.toBeInstanceOf(Error);
+  });
+
   it('global guard without @Public still requires a token', async () => {
     const global = await globalGuard();
     await expect(global.canActivate(context({ headers: {} }, adminRoute))).rejects.toBeInstanceOf(

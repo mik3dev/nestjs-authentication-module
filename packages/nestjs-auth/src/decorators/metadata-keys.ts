@@ -8,9 +8,18 @@ const AUTHORIZATION_KEYS = [ROLES_KEY, SCOPES_KEY, AMR_KEY];
 export const PUBLIC_CONFLICT_MESSAGE =
   '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
 
-/** The decorated holder (handler function) and, for a class, every prototype method. */
+/**
+ * The decorated holder and what it inherits from: for a method, the handler and its class
+ * (class metadata is read through the prototype chain, so a base class counts); for a class,
+ * the class and every prototype method up the chain.
+ */
 function holders(target: object, descriptor?: PropertyDescriptor): object[] {
-  if (descriptor) return typeof descriptor.value === 'function' ? [descriptor.value as object] : [];
+  if (descriptor) {
+    const found: object[] = typeof descriptor.value === 'function' ? [descriptor.value as object] : [];
+    const owner = (target as { constructor?: unknown }).constructor;
+    if (typeof target === 'object' && typeof owner === 'function') found.push(owner);
+    return found;
+  }
   const methods: object[] = [target];
   let proto: object | null = (target as { prototype?: object }).prototype ?? null;
   while (proto && proto !== Object.prototype) {
