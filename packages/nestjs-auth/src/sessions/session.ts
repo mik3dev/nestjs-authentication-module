@@ -12,7 +12,7 @@ export interface IssueSessionOptions {
   roles?: string[];
   /**
    * Extra access-token claims. Must be JSON values (string, finite number, boolean, null,
-   * arrays, plain objects; depth up to 32; at most 8 KiB as UTF-8 JSON once reserved names are
+   * arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON once reserved names are
    * dropped), otherwise `issueSession` throws `Error('invalid claims')`.
    * These names are reserved and dropped: `iss`, `aud`, `sub`, `exp`, `iat`, `nbf`, `jti`, `amr`,
    * `auth_time`, `scope`, `roles`, `token_use`.
@@ -57,8 +57,11 @@ export const REFRESH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const REFRESH_TOKEN_LENGTH = 43;
 /** Nesting limit for caller claims (the claims object itself is level 1); also stops cycles. */
 const MAX_CLAIMS_DEPTH = 32;
-/** Serialized (UTF-8 JSON) size cap for custom claims; keeps the token well under common header limits. */
-const MAX_CLAIMS_BYTES = 8192;
+/**
+ * Serialized (UTF-8 JSON) size cap for custom claims. base64url grows it ~4/3, so with the other
+ * claims and the signature the token stays under an 8 KB header limit (nginx default).
+ */
+const MAX_CLAIMS_BYTES = 4096;
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';

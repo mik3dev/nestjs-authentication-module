@@ -140,7 +140,7 @@ export class AuthController {
 }
 ```
 
-`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32; at most 8 KiB as UTF-8 JSON once reserved names are dropped), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those, for `nbf` and for `token_use` (reserved, never set) are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
+`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON once reserved names are dropped), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those, for `nbf` and for `token_use` (reserved, never set) are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
 
 Access tokens use RFC 9068's `typ: at+jwt` and `jti`, but not its full claim profile (no `client_id`).
 

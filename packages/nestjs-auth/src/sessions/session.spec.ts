@@ -117,14 +117,14 @@ describe('toSessionData', () => {
     );
   });
 
-  it('rejects claims over 8 KiB serialized (UTF-8), accepts exactly 8 KiB', () => {
-    const fits = { v: 'x'.repeat(8192 - '{"v":""}'.length) };
+  it('rejects claims over 4 KiB serialized (UTF-8), accepts exactly 4 KiB', () => {
+    const fits = { v: 'x'.repeat(4096 - '{"v":""}'.length) };
     expect(() => toSessionData('u1', { amr: ['pwd'], claims: fits }, NOW)).not.toThrow();
-    const wide = { v: Array.from({ length: 2000 }, (_, i) => i) };
+    const wide = { v: Array.from({ length: 1500 }, (_, i) => i) };
     expect(() => toSessionData('u1', { amr: ['pwd'], claims: wide }, NOW)).toThrow(
       new Error('invalid claims'),
     );
-    const multibyte = { v: 'é'.repeat(4100) }; // 8208 bytes as UTF-8, 4108 chars
+    const multibyte = { v: 'é'.repeat(2050) }; // 4108 bytes as UTF-8, 2058 chars
     expect(() => toSessionData('u1', { amr: ['pwd'], claims: multibyte }, NOW)).toThrow(
       new Error('invalid claims'),
     );

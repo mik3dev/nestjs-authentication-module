@@ -116,7 +116,8 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   /**
    * Latest finite `now` seen by consume. revokeFamily/revokeSubject take no clock, so this is the
    * store's best lower bound on the current time (a backward clock step only makes it later, which
-   * errs toward a longer tombstone).
+   * errs toward a longer tombstone). Best effort: before any consume, or after a quiet spell, it lags
+   * real time and an expired, unpruned record still counts as live (it cannot be consumed anyway).
    */
   private latestNow = Number.NEGATIVE_INFINITY;
   /** Number of prune passes run; read by tests only. */
@@ -200,6 +201,7 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     // A non-finite now would drop everything (Infinity) or freeze the schedule via lastPruneAt.
     // A backward clock step (now < lastPruneAt) prunes and resets the schedule; otherwise pruning
     // would stall until the clock caught up. Pruning at an earlier now only drops less.
+    // ponytail: a flapping clock rescans on each step back; add a tolerance if that shows up.
     if (!Number.isFinite(now)) return;
     if (now >= this.lastPruneAt && now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
     this.lastPruneAt = now;
