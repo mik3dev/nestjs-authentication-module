@@ -113,6 +113,12 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
    */
   private readonly revokedFamilies = new Map<string, number>();
   private lastPruneAt = Number.NEGATIVE_INFINITY;
+  /**
+   * Latest finite `now` seen by consume. revokeFamily/revokeSubject take no clock, so this is the
+   * store's best lower bound on the current time (a backward clock step only makes it later, which
+   * errs toward a longer tombstone).
+   */
+  private latestNow = Number.NEGATIVE_INFINITY;
   /** Number of prune passes run; read by tests only. */
   private pruneRuns = 0;
 
@@ -136,6 +142,7 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
     // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
     if (!Number.isFinite(now)) return { status: 'invalid' };
+    this.latestNow = Math.max(this.latestNow, now);
     this.prune(now);
     const entry = this.tokens.get(tokenHash);
     // Expiry is checked per entry: a prune may not have run since the token expired.
@@ -171,7 +178,8 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
       if (entry.familyId !== familyId) continue;
       if (isMarker(entry)) {
         lastConsumeAt = Math.max(lastConsumeAt ?? entry.consumedAt, entry.consumedAt);
-      } else {
+      } else if (entry.expiresAt > this.latestNow) {
+        // An expired record not yet pruned cannot be consumed, so it is not a live successor.
         hasLive = true;
       }
       until = Math.max(until, entry.expiresAt, entry.familyExpiresAt ?? 0);
@@ -190,7 +198,10 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
 
   private prune(now: number): void {
     // A non-finite now would drop everything (Infinity) or freeze the schedule via lastPruneAt.
-    if (!Number.isFinite(now) || now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
+    // A backward clock step (now < lastPruneAt) prunes and resets the schedule; otherwise pruning
+    // would stall until the clock caught up. Pruning at an earlier now only drops less.
+    if (!Number.isFinite(now)) return;
+    if (now >= this.lastPruneAt && now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
     this.lastPruneAt = now;
     this.pruneRuns += 1;
     // ponytail: amortized full scan, O(tokens + tombstones) at most once per PRUNE_INTERVAL_MS;
