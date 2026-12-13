@@ -72,11 +72,6 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
    */
   private readonly revokedFamilies = new Map<string, number>();
 
-  /** Number of stored token records (test aid; not part of the port). */
-  get size(): number {
-    return this.tokens.size;
-  }
-
   async save(record: RefreshTokenRecord): Promise<void> {
     const until = this.revokedFamilies.get(record.familyId);
     if (until !== undefined) {
@@ -89,6 +84,8 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
       );
       return;
     }
+    // Re-saving an existing hash must not reset its consumed state.
+    if (this.tokens.has(record.tokenHash)) return;
     this.tokens.set(record.tokenHash, { record: structuredClone(record), consumed: false });
   }
 
@@ -118,17 +115,16 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   private markRevoked(familyId: string): void {
     const existing = this.revokedFamilies.get(familyId);
     let until = existing ?? Number.NEGATIVE_INFINITY;
-    let found = false;
-    for (const { record } of this.tokens.values()) {
+    let hasLive = false;
+    for (const { record, consumed } of this.tokens.values()) {
       if (record.familyId !== familyId) continue;
-      found = true;
+      if (!consumed) hasLive = true;
       until = Math.max(until, record.expiresAt, record.familyExpiresAt ?? 0);
     }
-    // No record known: pending (see revokedFamilies).
-    this.revokedFamilies.set(
-      familyId,
-      found || existing !== undefined ? until : Number.POSITIVE_INFINITY,
-    );
+    // No unconsumed record means a successor may be in flight (consumed, not yet saved): its
+    // expiry is unknown, so stay pending (see revokedFamilies) until save() narrows it.
+    const pending = existing === undefined && !hasLive;
+    this.revokedFamilies.set(familyId, pending ? Number.POSITIVE_INFINITY : until);
   }
 
   private prune(now: number): void {

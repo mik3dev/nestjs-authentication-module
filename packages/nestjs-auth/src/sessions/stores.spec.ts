@@ -12,6 +12,11 @@ function record(overrides: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord
   };
 }
 
+// Test-only peek at internals, so the public class stays free of test accessors.
+function storedCount(store: MemoryRefreshTokenStore): number {
+  return (store as unknown as { tokens: Map<string, unknown> }).tokens.size;
+}
+
 describe('MemoryRefreshTokenStore', () => {
   it('consume returns ok once, then reused with the familyId', async () => {
     const store = new MemoryRefreshTokenStore();
@@ -104,14 +109,22 @@ describe('MemoryRefreshTokenStore', () => {
     expect(await store.consume('succ', 6000)).toEqual({ status: 'invalid' });
   });
 
-  it('forgets a revoked family once its latest token has expired', async () => {
+  it('logout racing a refresh near expiry: the late successor stays invalid after a prune', async () => {
     const store = new MemoryRefreshTokenStore();
-    await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    await store.save(record({ tokenHash: 'pred', expiresAt: 5000 }));
+    expect((await store.consume('pred', 4999)).status).toBe('ok');
     await store.revokeFamily('f1');
-    // after expiry the tombstone is pruned lazily; a new save with a later expiry is live again
-    await store.consume('zzz', 6000);
-    await store.save(record({ tokenHash: 'fresh', expiresAt: 20_000 }));
-    expect((await store.consume('fresh', 6001)).status).toBe('ok');
+    await store.consume('other', 6000); // prune pass past pred.expiresAt
+    await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
+    expect(await store.consume('succ', 6001)).toEqual({ status: 'invalid' });
+  });
+
+  it('re-saving an existing hash keeps its consumed state', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    await store.consume('h1', 1000);
+    await store.save(record());
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
   });
 
   it('revokeSubject revokes that subject families only; a later save for the subject works', async () => {
@@ -130,9 +143,9 @@ describe('MemoryRefreshTokenStore', () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
     await store.save(record({ tokenHash: 'b', expiresAt: 5000 }));
-    expect(store.size).toBe(2);
+    expect(storedCount(store)).toBe(2);
     await store.consume('a', 6000);
-    expect(store.size).toBe(0);
+    expect(storedCount(store)).toBe(0);
   });
 });
 
