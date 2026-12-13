@@ -273,7 +273,7 @@ describe('resolvers', () => {
 });
 
 describe('typ', () => {
-  const typToken = async (key: ManagedKey, typ: string | undefined) => {
+  const typToken = async (key: ManagedKey, typ: unknown) => {
     const header: Record<string, unknown> = { alg: key.alg, kid: key.kid };
     if (typ !== undefined) header.typ = typ;
     return new SignJWT({ sub: 'u1' })
@@ -320,6 +320,18 @@ describe('typ', () => {
       allowMissing: true,
     });
     expect(out.sub).toBe('u1');
+  });
+
+  it('verifyJwt: a present non-string typ is a mismatch even with allowMissing', async () => {
+    const key = await keyFor('Ed25519');
+    for (const typ of [123, {}, null, ['at+jwt']]) {
+      const err = await verifyTyp(key, await typToken(key, typ), {
+        values: ['at+jwt', 'JWT'],
+        allowMissing: true,
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TokenError);
+      expect((err as TokenError).cause).toEqual({ name: 'TypMismatch' });
+    }
   });
 
   it('verifyJwt: typ is checked only after the signature', async () => {

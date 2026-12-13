@@ -103,19 +103,22 @@ function sanitizeCause(error: unknown): Record<string, string> {
   return out;
 }
 
-/** Lowercases and strips one leading `application/` (RFC 7515 4.1.9); non-strings count as missing. */
-function normalizeTyp(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
+/** Lowercases and strips one leading `application/` (RFC 7515 4.1.9). */
+function normalizeTyp(value: string): string {
   const lower = value.toLowerCase();
   return lower.startsWith('application/') ? lower.slice('application/'.length) : lower;
 }
 
+/** Only an absent `typ` counts as missing; a present non-string `typ` is a mismatch. */
 function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
-  const actual = normalizeTyp(header.typ);
-  const ok =
-    actual === undefined
-      ? rule.allowMissing === true
-      : rule.values.some(v => normalizeTyp(v) === actual);
+  const { typ } = header;
+  let ok: boolean;
+  if (typ === undefined) ok = rule.allowMissing === true;
+  else if (typeof typ !== 'string') ok = false;
+  else {
+    const actual = normalizeTyp(typ);
+    ok = rule.values.some(v => normalizeTyp(v) === actual);
+  }
   if (!ok) throw new TokenError({ cause: { name: 'TypMismatch' } });
 }
 
