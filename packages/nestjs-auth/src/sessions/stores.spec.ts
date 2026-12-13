@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { MemoryRefreshTokenStore, type RefreshTokenRecord } from './refresh-token-store';
 import { MemoryTokenRevocationStore } from './token-revocation-store';
@@ -19,8 +20,15 @@ function storedCount(store: MemoryRefreshTokenStore): number {
 function tombstoneCount(store: MemoryRefreshTokenStore): number {
   return (store as unknown as { revokedFamilies: Map<string, number> }).revokedFamilies.size;
 }
+function storedEntries(store: MemoryRefreshTokenStore): Map<string, object> {
+  return (store as unknown as { tokens: Map<string, object> }).tokens;
+}
+function pruneRuns(store: MemoryRefreshTokenStore | MemoryTokenRevocationStore): number {
+  return (store as unknown as { pruneRuns: number }).pruneRuns;
+}
 
 const GRACE_MS = 5 * 60_000;
+const PRUNE_MS = 60_000;
 
 describe('MemoryRefreshTokenStore', () => {
   it('consume returns ok once, then reused with the familyId', async () => {
@@ -119,9 +127,9 @@ describe('MemoryRefreshTokenStore', () => {
     await store.save(record({ tokenHash: 'pred', expiresAt: 5000 }));
     expect((await store.consume('pred', 4999)).status).toBe('ok');
     await store.revokeFamily('f1');
-    await store.consume('other', 6000); // prune pass past pred.expiresAt
-    await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
-    expect(await store.consume('succ', 6001)).toEqual({ status: 'invalid' });
+    await store.consume('other', 4999 + PRUNE_MS); // prune pass past pred.expiresAt
+    await store.save(record({ tokenHash: 'succ', expiresAt: 500_000 }));
+    expect(await store.consume('succ', 4999 + PRUNE_MS + 1)).toEqual({ status: 'invalid' });
   });
 
   it('logout tombstone is pruned once the in-flight grace and every known expiry have passed', async () => {
@@ -131,7 +139,7 @@ describe('MemoryRefreshTokenStore', () => {
     await store.revokeFamily('f1'); // then revokes
     await store.consume('x', 1000 + GRACE_MS - 1);
     expect(tombstoneCount(store)).toBe(1);
-    await store.consume('x', 1000 + GRACE_MS);
+    await store.consume('x', 1000 + GRACE_MS - 1 + PRUNE_MS); // next prune pass
     expect(tombstoneCount(store)).toBe(0);
   });
 
@@ -143,7 +151,7 @@ describe('MemoryRefreshTokenStore', () => {
     await store.revokeFamily('f1');
     await store.consume('x', 2000 + GRACE_MS - 1);
     expect(tombstoneCount(store)).toBe(1);
-    await store.consume('x', 2000 + GRACE_MS);
+    await store.consume('x', 2000 + GRACE_MS - 1 + PRUNE_MS); // next prune pass
     expect(tombstoneCount(store)).toBe(0);
   });
 
@@ -187,6 +195,75 @@ describe('MemoryRefreshTokenStore', () => {
     expect((await store.consume('c', 1000)).status).toBe('ok');
   });
 
+  it('consumed record keeps no session data', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    expect(await store.consume('h1', 1000)).toEqual({ status: 'ok', record: record() });
+    const entry = storedEntries(store).get('h1');
+    expect(entry).not.toHaveProperty('session');
+    expect(entry).not.toHaveProperty('tokenHash');
+    expect(entry).toEqual({ familyId: 'f1', subject: 'u1', expiresAt: 10_000, consumedAt: 1000 });
+  });
+
+  it('a consumed marker still detects reuse and revokeSubject', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    expect((await store.consume('h1', 1000)).status).toBe('ok');
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+    await store.revokeSubject('u1');
+    await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
+    expect(await store.consume('succ', 1002)).toEqual({ status: 'invalid' });
+  });
+
+  it('revokeSubject catches an in-flight successor whose predecessor just expired', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'A', expiresAt: 5000 }));
+    expect((await store.consume('A', 4999)).status).toBe('ok');
+    const runs = pruneRuns(store);
+    await store.consume('other', 4999 + PRUNE_MS + 1000); // a prune pass past A.expiresAt
+    expect(pruneRuns(store)).toBe(runs + 1);
+    await store.revokeSubject('u1');
+    await store.save(record({ tokenHash: 'B', expiresAt: 10_000_000 }));
+    expect(await store.consume('B', 4999 + PRUNE_MS + 1001)).toEqual({ status: 'invalid' });
+  });
+
+  it('prune runs at most once per interval', async () => {
+    const store = new MemoryRefreshTokenStore();
+    for (let i = 0; i < 1000; i += 1) await store.consume(randomUUID(), 1000 + i * 59);
+    expect(pruneRuns(store)).toBe(1);
+    await store.consume(randomUUID(), 1000 + PRUNE_MS);
+    expect(pruneRuns(store)).toBe(2);
+  });
+
+  it('expired markers are dropped after max(expiresAt, consumedAt + grace)', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    expect((await store.consume('a', 4000)).status).toBe('ok');
+    await store.consume('x', 4000 + GRACE_MS - 1);
+    expect(pruneRuns(store)).toBe(2);
+    expect(storedEntries(store).has('a')).toBe(true);
+    await store.consume('x', 4000 + GRACE_MS - 1 + PRUNE_MS);
+    expect(pruneRuns(store)).toBe(3);
+    expect(storedEntries(store).has('a')).toBe(false);
+  });
+
+  it('memory per family is bounded by rotations within TTL', async () => {
+    const store = new MemoryRefreshTokenStore();
+    const ttl = 10 * 60_000;
+    const step = 1000;
+    await store.save(record({ tokenHash: 't0', expiresAt: ttl }));
+    for (let i = 1; i <= 1000; i += 1) {
+      const now = i * step;
+      expect((await store.consume(`t${i - 1}`, now)).status).toBe('ok');
+      await store.save(record({ tokenHash: `t${i}`, expiresAt: now + ttl }));
+    }
+    const entries = storedEntries(store);
+    // markers live max(ttl, grace) after their consume, plus at most one prune interval of lag
+    expect(entries.size).toBeLessThanOrEqual((Math.max(ttl, GRACE_MS) + PRUNE_MS) / step + 1);
+    const withSession = [...entries].filter(([, entry]) => 'session' in entry).map(([h]) => h);
+    expect(withSession).toEqual(['t1000']); // only the live tail carries session data
+  });
+
   it('expired records are dropped', async () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
@@ -220,5 +297,16 @@ describe('MemoryTokenRevocationStore', () => {
     // prune is lazy; only observable behaviourally
     expect(await store.isRevoked('old', 200)).toBe(false);
     expect(await store.isRevoked('new', 200)).toBe(true);
+  });
+  it('MemoryTokenRevocationStore prunes at most once per interval', async () => {
+    const store = new MemoryTokenRevocationStore();
+    await store.revoke('j1', 5000);
+    for (let i = 0; i < 1000; i += 1) await store.isRevoked(randomUUID(), 1000 + i * 59);
+    expect(pruneRuns(store)).toBe(1);
+    // expired before any prune ran past it: still reported as not revoked
+    expect(await store.isRevoked('j1', 5000)).toBe(false);
+    expect(pruneRuns(store)).toBe(1);
+    await store.isRevoked(randomUUID(), 1000 + PRUNE_MS);
+    expect(pruneRuns(store)).toBe(2);
   });
 });

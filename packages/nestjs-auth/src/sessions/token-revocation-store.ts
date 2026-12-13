@@ -8,6 +8,9 @@ export interface TokenRevocationStore {
   isRevoked(jti: string, now: number): Promise<boolean>;
 }
 
+/** Expired entries are swept at most once per this interval, on isRevoked (revoke has no clock). */
+const PRUNE_INTERVAL_MS = 60_000;
+
 /**
  * In-memory revocation store.
  * ponytail: process-local; with several instances a revocation is only seen by the one that took it.
@@ -15,6 +18,9 @@ export interface TokenRevocationStore {
  */
 export class MemoryTokenRevocationStore implements TokenRevocationStore {
   private readonly entries = new Map<string, number>();
+  private lastPruneAt = Number.NEGATIVE_INFINITY;
+  /** Number of prune passes run; read by tests only. */
+  private pruneRuns = 0;
 
   async revoke(jti: string, expiresAt: number): Promise<void> {
     this.entries.set(jti, Math.max(expiresAt, this.entries.get(jti) ?? 0));
@@ -22,10 +28,17 @@ export class MemoryTokenRevocationStore implements TokenRevocationStore {
 
   async isRevoked(jti: string, now: number): Promise<boolean> {
     this.prune(now);
-    return this.entries.has(jti);
+    // Expiry is checked per entry: a prune may not have run since the entry expired.
+    const expiresAt = this.entries.get(jti);
+    return expiresAt !== undefined && now < expiresAt;
   }
 
   private prune(now: number): void {
+    if (now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
+    this.lastPruneAt = now;
+    this.pruneRuns += 1;
+    // ponytail: amortized full scan, O(entries) at most once per PRUNE_INTERVAL_MS; switch to an
+    // expiry heap if it shows up in profiles.
     for (const [jti, expiresAt] of this.entries) {
       if (expiresAt <= now) this.entries.delete(jti);
     }
