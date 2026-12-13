@@ -22,7 +22,9 @@ import { AUTH_CLOCK } from './tokens';
 
 const SEC = 1000;
 const DAY = 86_400 * SEC;
-const T0 = Date.UTC(2026, 0, 1);
+// Access iat/exp follow AUTH_CLOCK and `verify` checks exp against the real clock, so the fake
+// clock starts at the current whole second.
+const T0 = Math.floor(Date.now() / SEC) * SEC;
 
 const header = (token: string) =>
   JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()) as Record<string, unknown>;
@@ -518,6 +520,53 @@ describe('AuthenticationService.refreshSession', () => {
     await expect(service.refreshSession(successor.refreshToken)).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
+  });
+});
+
+const payloadOf = (token: string) =>
+  JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as Record<string, number>;
+
+describe('AuthenticationService access iat/exp follow AUTH_CLOCK', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('issueSession: iat is floor(AUTH_CLOCK / 1000), not Date.now, and exp - iat is expiresIn', async () => {
+    const service = await setup();
+    clock = Date.UTC(2040, 5, 1) + 123_456; // far from the wall clock, not on a second boundary
+    const session = await service.issueSession('u1', { amr: ['pwd'] });
+    const p = payloadOf(session.accessToken);
+    expect(p.iat).toBe(Math.floor(clock / 1000));
+    expect(p.exp - p.iat).toBe(session.expiresIn);
+    expect(p.exp - p.iat).toBe(900);
+  });
+
+  it('refreshSession: a slow consume cannot push exp past familyExpiresAt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+    const inner = new MemoryRefreshTokenStore();
+    const slow: RefreshTokenStore = {
+      save: record => inner.save(record),
+      consume: async (hash, now) => {
+        const result = await inner.consume(hash, now);
+        vi.setSystemTime(Date.now() + 3000); // the store took 3 s of wall time
+        return result;
+      },
+      revokeFamily: id => inner.revokeFamily(id),
+      revokeSubject: subject => inner.revokeSubject(subject),
+    };
+    const service = await setup({ refreshTokenStore: slow, sessionMaxAge: '10m' });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'] });
+    const familyExpiresAt = T0 + 10 * 60 * SEC;
+
+    clock = familyExpiresAt - 5000;
+    vi.setSystemTime(clock);
+    const s1 = await service.refreshSession(s0.refreshToken);
+    const p = payloadOf(s1.accessToken);
+    expect(s1.expiresIn).toBe(5);
+    expect(p.iat).toBe(Math.floor(clock / 1000));
+    expect(p.exp - p.iat).toBe(s1.expiresIn);
+    expect(p.exp * 1000).toBeLessThanOrEqual(familyExpiresAt);
   });
 });
 

@@ -30,11 +30,14 @@ export class MemoryTokenRevocationStore implements TokenRevocationStore {
     this.prune(now);
     // Expiry is checked per entry: a prune may not have run since the entry expired.
     const expiresAt = this.entries.get(jti);
-    return expiresAt !== undefined && now < expiresAt;
+    if (expiresAt === undefined) return false;
+    // A non-finite clock cannot prove expiry: a revoked jti stays revoked (fail closed).
+    return !Number.isFinite(now) || now < expiresAt;
   }
 
   private prune(now: number): void {
-    if (now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
+    // A non-finite now would drop everything (Infinity) or freeze the schedule via lastPruneAt.
+    if (!Number.isFinite(now) || now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
     this.lastPruneAt = now;
     this.pruneRuns += 1;
     // ponytail: amortized full scan, O(entries) at most once per PRUNE_INTERVAL_MS; switch to an

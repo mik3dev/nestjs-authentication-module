@@ -299,7 +299,13 @@ describe('revocationStore', () => {
   it('revocationStore shape is validated on both modules', () => {
     expect(() => assertAuthModuleOptions({ ...server, revocationStore: ok })).not.toThrow();
     expect(() => assertAuthClientModuleOptions({ ...client, revocationStore: ok })).not.toThrow();
-    for (const bad of [{}, null, 'store', { revoke: () => undefined }, { isRevoked: () => false }]) {
+    for (const bad of [
+      {},
+      null,
+      'store',
+      { revoke: () => undefined },
+      { isRevoked: () => false },
+    ]) {
       expect(() => assertAuthModuleOptions({ ...server, revocationStore: bad })).toThrow(
         'revocationStore',
       );

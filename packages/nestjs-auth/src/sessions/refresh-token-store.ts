@@ -134,6 +134,8 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   }
 
   async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
+    // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
+    if (!Number.isFinite(now)) return { status: 'invalid' };
     this.prune(now);
     const entry = this.tokens.get(tokenHash);
     // Expiry is checked per entry: a prune may not have run since the token expired.
@@ -187,7 +189,8 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   }
 
   private prune(now: number): void {
-    if (now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
+    // A non-finite now would drop everything (Infinity) or freeze the schedule via lastPruneAt.
+    if (!Number.isFinite(now) || now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
     this.lastPruneAt = now;
     this.pruneRuns += 1;
     // ponytail: amortized full scan, O(tokens + tombstones) at most once per PRUNE_INTERVAL_MS;

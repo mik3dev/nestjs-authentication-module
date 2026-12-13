@@ -294,6 +294,34 @@ describe('MemoryRefreshTokenStore', () => {
     expect(withSession).toEqual(['t1000']); // only the live tail carries session data
   });
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'consume with a non-finite now (%s) is invalid, burns nothing and skips the prune',
+    async bad => {
+      const store = new MemoryRefreshTokenStore();
+      await store.save(record());
+      expect(await store.consume('h1', bad)).toEqual({ status: 'invalid' });
+      expect(pruneRuns(store)).toBe(0);
+      expect(storedCount(store)).toBe(1);
+      // The token was not consumed, and pruning still runs on schedule afterwards.
+      expect(await store.consume('h1', 1000)).toEqual({ status: 'ok', record: record() });
+      expect(pruneRuns(store)).toBe(1);
+      await store.consume('other', 1000 + PRUNE_MS - 1);
+      expect(pruneRuns(store)).toBe(1);
+      await store.consume('other', 1000 + PRUNE_MS);
+      expect(pruneRuns(store)).toBe(2);
+    },
+  );
+
+  it('a non-finite now does not drop tombstones or markers', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    await store.consume('h1', 1000);
+    await store.revokeFamily('f1');
+    await store.consume('x', Number.POSITIVE_INFINITY);
+    expect(storedCount(store)).toBe(1);
+    expect(tombstoneCount(store)).toBe(1);
+  });
+
   it('expired records are dropped', async () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
@@ -339,4 +367,21 @@ describe('MemoryTokenRevocationStore', () => {
     await store.isRevoked(randomUUID(), 1000 + PRUNE_MS);
     expect(pruneRuns(store)).toBe(2);
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'isRevoked with a non-finite now (%s) fails closed for a revoked jti and skips the prune',
+    async bad => {
+      const store = new MemoryTokenRevocationStore();
+      await store.revoke('j1', 100_000);
+      expect(await store.isRevoked('j1', bad)).toBe(true);
+      expect(await store.isRevoked('j2', bad)).toBe(false);
+      expect(pruneRuns(store)).toBe(0);
+      // Pruning is not frozen: it runs on schedule with finite times.
+      await store.isRevoked('j2', 1000);
+      expect(pruneRuns(store)).toBe(1);
+      await store.isRevoked('j2', 1000 + PRUNE_MS);
+      expect(pruneRuns(store)).toBe(2);
+      expect(await store.isRevoked('j1', 99_999)).toBe(true);
+    },
+  );
 });

@@ -134,7 +134,7 @@ export class AuthenticationService {
       familyExpiresAt === undefined
         ? accessTtlSec
         : Math.min(accessTtlSec, Math.floor((familyExpiresAt - now) / 1000));
-    const accessToken = await this.signAccessToken(key, session, expiresIn);
+    const accessToken = await this.signAccessToken(key, session, expiresIn, now);
     const refreshToken = newRefreshToken();
     await this.refreshTokens.save({
       tokenHash: hashRefreshToken(refreshToken),
@@ -152,11 +152,16 @@ export class AuthenticationService {
     };
   }
 
-  /** Header `typ: at+jwt`, a fresh uuid `jti`; `exp` and `Session.expiresIn` share one source. */
+  /**
+   * Header `typ: at+jwt`, a fresh uuid `jti`; `exp` and `Session.expiresIn` share one source.
+   * `iat` comes from the same `now` (AUTH_CLOCK) as `expiresIn`, so a slow store cannot push
+   * `exp` past the family deadline.
+   */
   private signAccessToken(
     key: ManagedKey,
     session: SessionData,
     expiresIn: number,
+    now: number,
   ): Promise<string> {
     return signJwt(key, accessTokenClaims(session), {
       issuer: this.options.issuer,
@@ -164,6 +169,7 @@ export class AuthenticationService {
       expiresIn,
       typ: ACCESS_TOKEN_TYP,
       jwtId: randomUUID(),
+      issuedAt: Math.floor(now / 1000),
     });
   }
 }
