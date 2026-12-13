@@ -188,6 +188,20 @@ describe('assertAuthClientModuleOptions', () => {
     ).not.toThrow();
   });
 
+  it.each(['file:///etc/jwks.json', 'data:application/json,{}', 'ftp://auth.local/jwks.json'])(
+    'allowInsecureJwksUrl only unlocks http, not %s',
+    value => {
+      expect(() =>
+        assertAuthClientModuleOptions({
+          issuer: 'i',
+          audience: 'a',
+          jwksUrl: value,
+          allowInsecureJwksUrl: true,
+        }),
+      ).toThrow('jwksUrl');
+    },
+  );
+
   it.each(['not a url', 42])('rejects a malformed jwksUrl (%j)', value => {
     expect(() =>
       assertAuthClientModuleOptions({ issuer: 'i', audience: 'a', jwksUrl: value }),

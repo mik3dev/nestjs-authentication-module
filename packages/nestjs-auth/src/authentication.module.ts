@@ -1,4 +1,5 @@
 import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
+import { ModulesContainer } from '@nestjs/core';
 import {
   KeyError,
   keyStoreResolver,
@@ -16,6 +17,7 @@ import { JwksController } from './jwks.controller';
 import { fromBearerHeader, fromBodyField } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { TokenVerifier } from './verification/token-verifier';
+import { assertSingleRegistration } from './single-registration';
 import {
   ACCESS_TOKEN_VERIFIER,
   AUTH_KEY_STORE,
@@ -62,6 +64,14 @@ function verifyOptions(o: AuthModuleOptions): VerifyOptions {
 /** Issuer module: signs tokens, validates them and publishes the JWKS. */
 @Module({})
 export class AuthenticationModule {
+  /**
+   * Fails boot when the module is registered more than once in one application. Module classes
+   * are instantiated after the scan, so the container is complete and `compile()` fails too.
+   */
+  constructor(modules: ModulesContainer) {
+    assertSingleRegistration(modules, AuthenticationModule);
+  }
+
   /** Registers the module with static options (shape validated immediately, keys at boot). */
   static register(options: AuthModuleOptions): DynamicModule {
     assertAuthModuleOptions(options);

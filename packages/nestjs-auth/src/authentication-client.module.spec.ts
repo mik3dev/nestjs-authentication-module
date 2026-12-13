@@ -57,6 +57,20 @@ describe('AuthenticationClientModule', () => {
     ).rejects.toThrow(/duplicate kid/);
   });
 
+  it('boot fails for the same key under two custom kids (duplicate key)', async () => {
+    await expect(
+      compile(
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          keys: [
+            { publicKey: testPair.publicKey, kid: 'one' },
+            { publicKey: testPair.publicKey, kid: 'two' },
+          ],
+        }),
+      ),
+    ).rejects.toThrow(/duplicate key/);
+  });
+
   it('boot logs a warning for RSA 2048', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     await compile(

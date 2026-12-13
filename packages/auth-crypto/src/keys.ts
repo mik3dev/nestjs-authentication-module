@@ -66,7 +66,8 @@ function jwkKid(value: string | undefined): unknown {
   if (value === undefined || !value.trimStart().startsWith('{')) return undefined;
   try {
     const jwk = JSON.parse(value) as unknown;
-    const kid = typeof jwk === 'object' && jwk !== null ? (jwk as { kid?: unknown }).kid : undefined;
+    const kid =
+      typeof jwk === 'object' && jwk !== null ? (jwk as { kid?: unknown }).kid : undefined;
     return typeof kid === 'string' ? kid : undefined;
   } catch {
     return undefined;
@@ -177,10 +178,34 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
     const v = exported[m];
     if (typeof v === 'string') members[m] = v;
   }
-  const explicit = input.kid !== undefined ? input.kid : (jwkKid(input.privateKey) ?? jwkKid(input.publicKey));
+  const [privateKid, publicKid] = [jwkKid(input.privateKey), jwkKid(input.publicKey)];
+  if (privateKid !== undefined && publicKid !== undefined && privateKid !== publicKid) {
+    throw new KeyError('kid of the privateKey JWK does not match kid of the publicKey JWK');
+  }
+  const explicit = input.kid !== undefined ? input.kid : (privateKid ?? publicKid);
   const kid =
-    explicit !== undefined ? validateKid(explicit) : await calculateJwkThumbprint(members as never, 'sha256');
+    explicit !== undefined
+      ? validateKid(explicit)
+      : await calculateJwkThumbprint(members as never, 'sha256');
   const publicJwk = { ...members, kid, alg, use: 'sig' } as unknown as PublicJwk;
 
   return { kid, alg, status, publicKey, privateKey, publicJwk, warnings };
+}
+
+/**
+ * Rejects a key set with two entries under one kid, or one key under two kids (custom kids
+ * hide the thumbprint collision). Messages never contain key material.
+ */
+export function assertDistinctKeys(keys: readonly ManagedKey[]): void {
+  const kids = new Set<string>();
+  const publicKeys = new Set<string>();
+  for (const key of keys) {
+    if (kids.has(key.kid)) throw new KeyError('duplicate kid: the same key is configured twice');
+    kids.add(key.kid);
+    const der = spki(key.publicKey).toString('base64');
+    if (publicKeys.has(der)) {
+      throw new KeyError('duplicate key: the same key is configured under two kids');
+    }
+    publicKeys.add(der);
+  }
 }

@@ -27,8 +27,11 @@ function opts(key: ManagedKey, extra: Partial<VerifyOptions> = {}): VerifyOption
   return { issuer: ISS, audience: AUD, algorithms: [key.alg], ...extra };
 }
 
-const sign = (key: ManagedKey, claims: Record<string, unknown> = { sub: 'u1' }, expiresIn: number | string = 60) =>
-  signJwt(key, claims, { issuer: ISS, audience: AUD, expiresIn });
+const sign = (
+  key: ManagedKey,
+  claims: Record<string, unknown> = { sub: 'u1' },
+  expiresIn: number | string = 60,
+) => signJwt(key, claims, { issuer: ISS, audience: AUD, expiresIn });
 
 /** Independent token builder (does not use signJwt). */
 async function rawToken(
@@ -94,7 +97,11 @@ describe('verifyJwt', () => {
     const key = await keyFor('Ed25519');
     const resolver = localKeyResolver([key]);
     const now = Math.floor(Date.now() / 1000);
-    const good = (jwt: SignJWT) => jwt.setIssuer(ISS).setAudience(AUD).setExpirationTime(now + 60);
+    const good = (jwt: SignJWT) =>
+      jwt
+        .setIssuer(ISS)
+        .setAudience(AUD)
+        .setExpirationTime(now + 60);
 
     const wrongIss = await rawToken(key, { sub: 'u' }, jwt => good(jwt).setIssuer('other'));
     const wrongAud = await rawToken(key, { sub: 'u' }, jwt => good(jwt).setAudience('other'));
@@ -126,12 +133,17 @@ describe('verifyJwt error hygiene', () => {
     async scenario => {
       const key = await keyFor('Ed25519');
       const now = Math.floor(Date.now() / 1000);
-      const token = await rawToken(key, { sub: 'secret-subject-xyz', email: 'secret-mail-xyz' }, jwt => {
-        const j = jwt.setIssuer(scenario === 'wrong-iss' ? 'other' : ISS)
-          .setAudience(scenario === 'wrong-aud' ? 'other' : AUD)
-          .setExpirationTime(scenario === 'expired' ? now - 30 : now + 60);
-        return scenario === 'nbf' ? j.setNotBefore(now + 30) : j;
-      });
+      const token = await rawToken(
+        key,
+        { sub: 'secret-subject-xyz', email: 'secret-mail-xyz' },
+        jwt => {
+          const j = jwt
+            .setIssuer(scenario === 'wrong-iss' ? 'other' : ISS)
+            .setAudience(scenario === 'wrong-aud' ? 'other' : AUD)
+            .setExpirationTime(scenario === 'expired' ? now - 30 : now + 60);
+          return scenario === 'nbf' ? j.setNotBefore(now + 30) : j;
+        },
+      );
       const err = await verifyJwt(token, localKeyResolver([key]), opts(key)).catch(e => e);
       expect(err).toBeInstanceOf(TokenError);
       expect(err.cause).not.toHaveProperty('payload');
@@ -170,7 +182,11 @@ describe('verifyJwt algorithm confusion', () => {
     const body = b64(claims());
     const sig = createHmac('sha256', publicKey).update(`${head}.${body}`).digest('base64url');
     await expect(
-      verifyJwt(`${head}.${body}.${sig}`, localKeyResolver([key]), opts(key, { algorithms: SIGNING_ALGORITHMS })),
+      verifyJwt(
+        `${head}.${body}.${sig}`,
+        localKeyResolver([key]),
+        opts(key, { algorithms: SIGNING_ALGORITHMS }),
+      ),
     ).rejects.toBeInstanceOf(TokenError);
   });
 
@@ -195,7 +211,9 @@ describe('verifyJwt algorithm confusion', () => {
 describe('resolvers', () => {
   it('localKeyResolver: unknown kid -> TokenError', async () => {
     const key = await keyFor('Ed25519');
-    await expect(localKeyResolver([key])({ alg: 'Ed25519', kid: 'nope' })).rejects.toBeInstanceOf(TokenError);
+    await expect(localKeyResolver([key])({ alg: 'Ed25519', kid: 'nope' })).rejects.toBeInstanceOf(
+      TokenError,
+    );
   });
 
   it('localKeyResolver: no kid with a single key -> that key', async () => {
@@ -211,7 +229,9 @@ describe('resolvers', () => {
 
   it('localKeyResolver: alg mismatch -> TokenError', async () => {
     const key = await keyFor('Ed25519');
-    await expect(localKeyResolver([key])({ alg: 'ES256', kid: key.kid })).rejects.toBeInstanceOf(TokenError);
+    await expect(localKeyResolver([key])({ alg: 'ES256', kid: key.kid })).rejects.toBeInstanceOf(
+      TokenError,
+    );
     await expect(localKeyResolver([key])({ kid: key.kid })).rejects.toBeInstanceOf(TokenError);
   });
 

@@ -20,10 +20,7 @@ describe('StaticKeyStore', () => {
     const a = ed25519Pem();
     const b = ed25519Pem();
     await expect(
-      StaticKeyStore.create([
-        { privateKey: a.privateKey },
-        { privateKey: b.privateKey },
-      ]),
+      StaticKeyStore.create([{ privateKey: a.privateKey }, { privateKey: b.privateKey }]),
     ).rejects.toThrow(/exactly one active/);
     await expect(
       StaticKeyStore.create([{ privateKey: a.privateKey, status: 'next' }]),
@@ -73,6 +70,16 @@ describe('StaticKeyStore', () => {
         { publicKey: b.publicKey, status: 'retiring', kid: 'same' },
       ]),
     ).rejects.toThrow(/duplicate kid/);
+  });
+
+  it('StaticKeyStore: rejects the same key under two custom kids (duplicate key)', async () => {
+    const pair = ed25519Pem();
+    await expect(
+      StaticKeyStore.create([
+        { privateKey: pair.privateKey, kid: 'one' },
+        { publicKey: pair.publicKey, status: 'retiring', kid: 'two' },
+      ]),
+    ).rejects.toThrow(/duplicate key/);
   });
 
   it('StaticKeyStore: verification keys include next, active and retiring', async () => {

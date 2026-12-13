@@ -1,7 +1,8 @@
 import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
+import { ModulesContainer } from '@nestjs/core';
 import {
+  assertDistinctKeys,
   importKey,
-  KeyError,
   localKeyResolver,
   RemoteJwks,
   SIGNING_ALGORITHMS,
@@ -15,14 +16,13 @@ import { JwtClientAuthGuard } from './guards';
 import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { TokenVerifier } from './verification/token-verifier';
+import { assertSingleRegistration } from './single-registration';
 import { AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER } from './tokens';
 
 /** Imports the configured public keys; bad keys and duplicate kids fail boot. */
 async function importPublicKeys(inputs: KeyInput[], logger: Logger): Promise<ManagedKey[]> {
   const keys = await Promise.all(inputs.map(input => importKey(input)));
-  if (new Set(keys.map(k => k.kid)).size !== keys.length) {
-    throw new KeyError('duplicate kid: the same key is configured twice');
-  }
+  assertDistinctKeys(keys);
   logKeyWarnings(logger, keys);
   return keys;
 }
@@ -65,6 +65,14 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
  */
 @Module({})
 export class AuthenticationClientModule {
+  /**
+   * Fails boot when the module is registered more than once in one application. Module classes
+   * are instantiated after the scan, so the container is complete and `compile()` fails too.
+   */
+  constructor(modules: ModulesContainer) {
+    assertSingleRegistration(modules, AuthenticationClientModule);
+  }
+
   /** Registers the module with static options (shape validated immediately, keys at boot). */
   static register(options: AuthClientModuleOptions): DynamicModule {
     assertAuthClientModuleOptions(options);

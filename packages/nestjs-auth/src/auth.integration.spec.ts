@@ -490,6 +490,40 @@ describe('guarded controller in a feature module that does not import the auth m
   });
 });
 
+describe('one registration per application', () => {
+  const issuerReg = (issuer: string) => AuthenticationModule.register({ ...serverOptions, issuer });
+  const clientReg = (issuer: string) =>
+    AuthenticationClientModule.register({ ...clientOptions, issuer });
+  const featureWith = (imported: object) => {
+    @Module({ imports: [imported as never] })
+    class Feature {}
+    return Feature;
+  };
+  const boot = async (...imports: object[]) => {
+    @Module({ imports: imports as never[] })
+    class AppModule {}
+    const app = await start(AppModule);
+    await app.close();
+  };
+
+  it('two AuthenticationClientModule registrations in feature modules fail boot', async () => {
+    await expect(boot(featureWith(clientReg('X')), featureWith(clientReg('Y')))).rejects.toThrow(
+      /AuthenticationClientModule is registered more than once/,
+    );
+  });
+
+  it('two AuthenticationModule registrations fail boot', async () => {
+    await expect(boot(featureWith(issuerReg('X')), featureWith(issuerReg('Y')))).rejects.toThrow(
+      /AuthenticationModule is registered more than once/,
+    );
+  });
+
+  it('one issuer plus one client boots, and separate apps in one process each boot', async () => {
+    await expect(boot(issuerReg('X'), clientReg('X'))).resolves.toBeUndefined();
+    await expect(boot(issuerReg('X'), clientReg('X'))).resolves.toBeUndefined();
+  });
+});
+
 describe('unreachable jwksUrl', () => {
   it('logs a warning and answers 401', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});

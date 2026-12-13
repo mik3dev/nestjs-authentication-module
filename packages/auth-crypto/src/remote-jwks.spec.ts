@@ -124,8 +124,12 @@ describe('RemoteJwks', () => {
       .mockImplementation(() => Promise.resolve(jsonResponse({ keys: [jwk] })));
     const remote = new RemoteJwks('https://issuer.example/jwks', { now: () => now, fetch });
 
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
 
     now += 30_000;
@@ -173,7 +177,9 @@ describe('RemoteJwks', () => {
   it('reports "JWKS unavailable" when nothing is cached', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('down'));
     const remote = new RemoteJwks('https://issuer.example/jwks', { fetch });
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
   });
 
   it('reports a cold-start failure to onRefreshError, at most once per cooldown', async () => {
@@ -185,13 +191,19 @@ describe('RemoteJwks', () => {
       onRefreshError,
       now: () => now,
     });
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(onRefreshError).toHaveBeenCalledTimes(1);
     expect(JSON.stringify([onRefreshError.mock.calls[0][0].message])).not.toMatch(/pass|issuer/);
     now += 30_000;
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
     expect(onRefreshError).toHaveBeenCalledTimes(2);
   });
 
@@ -205,10 +217,14 @@ describe('RemoteJwks', () => {
       advance(HOUR - 1);
       await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
       advance(1);
-      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
       // Still closed while the endpoint stays blocked, even for the formerly known kid.
       advance(60_000);
-      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
     });
 
     it('restores resolution once a refresh succeeds after expiry', async () => {
@@ -216,7 +232,9 @@ describe('RemoteJwks', () => {
       await remote.resolver(header('k1'));
       fetch.mockRejectedValueOnce(new Error('blocked'));
       advance(HOUR);
-      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
       advance(30_000);
       await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
     });
@@ -272,7 +290,11 @@ describe('RemoteJwks', () => {
     });
 
     it('rejects data: and file: urls even with allowInsecureUrl', () => {
-      for (const url of ['data:application/json,{"keys":[]}', 'file:///etc/jwks.json', 'ftp://issuer.example/jwks']) {
+      for (const url of [
+        'data:application/json,{"keys":[]}',
+        'file:///etc/jwks.json',
+        'ftp://issuer.example/jwks',
+      ]) {
         expect(() => new RemoteJwks(url, { allowInsecureUrl: true })).toThrow(KeyError);
         expect(() => new RemoteJwks(url, { allowInsecureUrl: true })).toThrow(/url/);
       }
@@ -301,7 +323,9 @@ describe('RemoteJwks', () => {
     advance(1);
     failLate(new Error('blocked'));
     await new Promise(resolve => setTimeout(resolve, 0));
-    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+    await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+      cause: { name: 'JwksUnavailable' },
+    });
   });
 
   describe('hostile endpoint', () => {
@@ -328,7 +352,9 @@ describe('RemoteJwks', () => {
         return Promise.resolve(new Response(stream));
       });
       const remote = new RemoteJwks('https://issuer.example/jwks', { fetch, timeoutMs: 20 });
-      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
     });
 
     it('rejects a body larger than maxBytes by counting streamed bytes', async () => {
@@ -338,11 +364,17 @@ describe('RemoteJwks', () => {
         Promise.resolve(streamResponse([chunk, chunk, chunk])),
       );
       const onRefreshError = vi.fn();
-      const remote = new RemoteJwks('https://issuer.example/jwks', { fetch, maxBytes: 100, onRefreshError });
+      const remote = new RemoteJwks('https://issuer.example/jwks', {
+        fetch,
+        maxBytes: 100,
+        onRefreshError,
+      });
       await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
         cause: { name: 'JwksUnavailable' },
       });
-      expect(onRefreshError).toHaveBeenCalledWith(expect.objectContaining({ message: 'JWKS response exceeds the size limit' }));
+      expect(onRefreshError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'JWKS response exceeds the size limit' }),
+      );
     });
 
     it('accepts a body exactly at maxBytes', async () => {
@@ -364,7 +396,9 @@ describe('RemoteJwks', () => {
     ])('rejects %s', async (_, body) => {
       const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response(body)));
       const remote = new RemoteJwks('https://issuer.example/jwks', { fetch });
-      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
     });
 
     it('treats a non-2xx response as a failure', async () => {
@@ -376,7 +410,9 @@ describe('RemoteJwks', () => {
       await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
         cause: { name: 'JwksUnavailable' },
       });
-      expect(onRefreshError).toHaveBeenCalledWith(expect.objectContaining({ message: 'JWKS request returned HTTP 503' }));
+      expect(onRefreshError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'JWKS request returned HTTP 503' }),
+      );
     });
 
     it('treats a bodiless response as a failure', async () => {
@@ -384,7 +420,9 @@ describe('RemoteJwks', () => {
         Promise.resolve(new Response(null, { status: 200 })),
       );
       const remote = new RemoteJwks('https://issuer.example/jwks', { fetch });
-      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({ cause: { name: 'JwksUnavailable' } });
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
     });
 
     it('reports a body that errors mid-stream as unreadable', async () => {
@@ -399,7 +437,9 @@ describe('RemoteJwks', () => {
       await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
         cause: { name: 'JwksUnavailable' },
       });
-      expect(onRefreshError).toHaveBeenCalledWith(expect.objectContaining({ message: 'JWKS response could not be read' }));
+      expect(onRefreshError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'JWKS response could not be read' }),
+      );
     });
 
     it('skips keys without kid, with an alg outside the allow-list, or that importKey refuses', async () => {
@@ -428,7 +468,9 @@ describe('RemoteJwks', () => {
       await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
         cause: { name: 'JwksUnavailable' },
       });
-      expect(onRefreshError).toHaveBeenCalledWith(expect.objectContaining({ message: 'JWKS has no usable keys' }));
+      expect(onRefreshError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'JWKS has no usable keys' }),
+      );
     });
 
     it.each(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'])(

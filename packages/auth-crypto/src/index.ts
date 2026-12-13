@@ -7,7 +7,13 @@ export {
   type SigningAlgorithm,
 } from './algorithms';
 export { KeyError, TokenError } from './errors';
-export { importKey, type KeyInput, type ManagedKey, type PublicJwk } from './keys';
+export {
+  assertDistinctKeys,
+  importKey,
+  type KeyInput,
+  type ManagedKey,
+  type PublicJwk,
+} from './keys';
 export {
   MemoryKeyStore,
   StaticKeyStore,

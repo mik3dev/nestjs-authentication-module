@@ -153,8 +153,9 @@ function requireJwksUrl(o: Fields, fail: Fail): void {
   if (typeof o.jwksUrl !== 'string' || !URL.canParse(o.jwksUrl)) {
     fail('jwksUrl must be a valid URL');
   }
-  const url = new URL(o.jwksUrl as string);
-  if (url.protocol !== 'https:' && o.allowInsecureJwksUrl !== true) {
-    fail('jwksUrl must use https (set allowInsecureJwksUrl: true only for local development)');
+  const { protocol } = new URL(o.jwksUrl as string);
+  // allowInsecureJwksUrl unlocks plain http only; file:, data: and the rest stay refused.
+  if (protocol !== 'https:' && !(protocol === 'http:' && o.allowInsecureJwksUrl === true)) {
+    fail('jwksUrl must use https (set allowInsecureJwksUrl: true only for local http development)');
   }
 }

@@ -34,7 +34,8 @@ export async function signJwt(
 ): Promise<string> {
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
   // jose reads a bare number as an absolute epoch time, so seconds-from-now becomes a timespan.
-  const expiresIn = typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
+  const expiresIn =
+    typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
   // Caller claims go first; the registered claims set below always win.
   return new SignJWT({ ...claims })
     .setProtectedHeader({ alg: key.alg, kid: key.kid, typ: 'JWT' })

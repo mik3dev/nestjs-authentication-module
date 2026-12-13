@@ -9,7 +9,7 @@ import {
   type SigningAlgorithm,
 } from './algorithms';
 import { KeyError } from './errors';
-import { importKey, type KeyInput, type ManagedKey } from './keys';
+import { assertDistinctKeys, importKey, type KeyInput, type ManagedKey } from './keys';
 
 export interface KeyStore {
   /** The key that signs new tokens: status 'active', always has a privateKey. */
@@ -53,11 +53,7 @@ export class StaticKeyStore implements KeyStore {
       keys.push(key.status === 'retiring' ? withStatus(key, 'retiring') : Object.freeze(key));
     }
 
-    const kids = new Set<string>();
-    for (const key of keys) {
-      if (kids.has(key.kid)) throw new KeyError('duplicate kid: the same key is configured twice');
-      kids.add(key.kid);
-    }
+    assertDistinctKeys(keys);
 
     const actives = keys.filter(k => k.status === 'active');
     if (actives.length !== 1) {
@@ -143,7 +139,11 @@ export class MemoryKeyStore implements KeyStore {
 
   static async generate(options: MemoryKeyStoreOptions): Promise<MemoryKeyStore> {
     const { gracePeriodMs } = options;
-    if (typeof gracePeriodMs !== 'number' || !Number.isFinite(gracePeriodMs) || gracePeriodMs <= 0) {
+    if (
+      typeof gracePeriodMs !== 'number' ||
+      !Number.isFinite(gracePeriodMs) ||
+      gracePeriodMs <= 0
+    ) {
       throw new KeyError('gracePeriodMs must be a finite number greater than 0');
     }
     const alg = options.alg ?? DEFAULT_ALGORITHM;
@@ -198,4 +198,3 @@ export class MemoryKeyStore implements KeyStore {
     return promoted;
   }
 }
-
