@@ -81,12 +81,15 @@ describe('resolveTarget', () => {
     expect(resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, inherited] }))).toBeDefined();
   });
 
-  it('ws clears a stale client.data.user on resolve', () => {
-    const data: Record<string, unknown> = { keep: 1, user: { sub: 'old' } };
-    const client = { handshake: {}, data };
+  it('ws clears a stale user that this library set, but not one the app set', () => {
+    const client: Record<string, unknown> = { handshake: {}, data: { keep: 1 } };
+    resolveTarget(ctx({ type: 'ws', client }))!.setUser({ sub: 'old' });
     resolveTarget(ctx({ type: 'ws', client }));
-    expect(data).toEqual({ keep: 1 });
-    expect(Object.hasOwn(data, 'user')).toBe(false);
+    expect(client.data).toEqual({ keep: 1 });
+    const appUser = { sub: 'app' };
+    const own = { handshake: {}, data: { user: appUser } };
+    resolveTarget(ctx({ type: 'ws', client: own }));
+    expect(own.data.user).toBe(appUser);
   });
 
   it('rpc and unknown types are undefined', () => {

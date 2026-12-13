@@ -36,6 +36,7 @@ Change the import path, then check the breaking changes:
 Breaking changes since phase 3 (phase 4, Nest DX):
 
 - **Routes are closed by default.** Each module installs a global guard, so every route needs a valid token unless it carries `@Public()`. Add `@Public()` to login, refresh, health and any other open route, or set `globalGuard: false` to keep the old per-route behaviour (see [Protecting routes](#protecting-routes)).
+- `Public()`, `Roles()`, `Scopes()` and `RequireAmr()` now return `ClassDecorator & MethodDecorator` (no `.KEY` property on the result).
 - `@GetUser()` is removed. Use `@CurrentUser()` (same arguments; it also works in GraphQL and socket.io).
 - With the global guard on, drop `@UseGuards(JwtAuthGuard)` from the same module's routes: the pipeline would run twice.
 - Registering both modules with the global guard on in one app fails at init; set `globalGuard: false` on one (see [Protecting routes](#protecting-routes)).
@@ -329,7 +330,7 @@ export class OrdersController {
 }
 ```
 
-Routes meant for client (remote or JWKS) tokens need **both** `@Public()` and `@UseGuards(JwtClientAuthGuard)` when the issuer's global guard is on. The same applies the other way round if you leave the client's guard on.
+Routes meant for client (remote or JWKS) tokens need **both** `@Public()` and `@UseGuards(JwtClientAuthGuard)` when the issuer's global guard is on. Such a route cannot carry `@Roles()`, `@Scopes()` or `@RequireAmr()` (combining them with `@Public()` throws at load): check the claims in the handler (`request.user`) for now. The same applies the other way round if you leave the client's guard on.
 
 ### Authorization decorators
 
@@ -368,7 +369,7 @@ AuthenticationModule.register({
 - `csrf: false` turns the check off. Only do that if the cookie is `SameSite=Strict` or you have another CSRF defence.
 - A cookie extractor with CSRF on and no `allowedOrigins` boots, with a warning (`Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused`) logged at `app.init()` / `listen()`.
 - A **Bearer token is never CSRF-checked.** A cookie-borne token on a **socket.io handshake is always CSRF-checked**, whatever the method, because browsers do not apply the same-origin policy to WebSockets.
-- The method is `request.originalMethod` when present (so a method-override middleware cannot turn a `POST` into a safe-looking `GET`), else `request.method`.
+- Both the routed method (`request.method`) and the original one (`request.originalMethod`, when present) must be safe, so a method-override middleware cannot turn a `POST` into a safe-looking `GET` or the reverse. No method at all is not safe.
 
 **Only an extractor returned by `fromCookie` and passed directly in `extractors` is CSRF-checked.** A wrapped one, or a custom extractor that reads a cookie (for example `req => req.cookies?.at`), gets no CSRF protection.
 

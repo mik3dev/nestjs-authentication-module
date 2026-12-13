@@ -94,7 +94,7 @@ One `AuthGuard` class bound per module to that module's verifier and options (re
 - Called with no arguments, an empty string, or a non-string: throws at decoration time (class load = boot).
 - A claim of the wrong type (e.g. `roles` not an array of strings) counts as not satisfied: 403.
 - Failure is `ForbiddenException('Forbidden')`, fixed message, nothing about what was missing. Not logged per request.
-- Corrected during implementation: `@Public()` combined with `@Roles` / `@Scopes` / `@RequireAmr` throws at class load (`@Public() cannot be combined with @Roles, @Scopes or @RequireAmr`): on one method, on a class and any of its methods, or on one class, in either decorator order. A route cannot be both public and role-gated, so an ambiguous setup fails at boot instead of silently ignoring the requirement.
+- Corrected during implementation: `@Public()` combined with `@Roles` / `@Scopes` / `@RequireAmr` throws at class load (`@Public() cannot be combined with @Roles, @Scopes or @RequireAmr`): on one method, on a class and any of its methods, or on one class, in either decorator order. In a two-module app a `@Public()` + `@UseGuards(JwtClientAuthGuard)` route therefore cannot carry authorization decorators either; check claims in the handler for now. A route cannot be both public and role-gated, so an ambiguous setup fails at boot instead of silently ignoring the requirement.
 
 ### 4.3 `validateUser`
 - Option on both modules: `validateUser?: (payload: JwtPayload, context: ExecutionContext) => unknown | Promise<unknown>`.

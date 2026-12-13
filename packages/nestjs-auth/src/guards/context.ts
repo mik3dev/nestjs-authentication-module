@@ -20,6 +20,9 @@ function ownValue(source: unknown, key: string): unknown {
   return isObject(source) && Object.hasOwn(source, key) ? source[key] : undefined;
 }
 
+/** Socket users stored by this library; only these are ever cleared (never an app-set user). */
+const storedUsers = new WeakSet<object>();
+
 /** True for a GraphQL subscription (resolver `info.operation.operation`, own properties only). */
 function isSubscription(context: ExecutionContext): boolean {
   const operation = ownValue(context.getArgByIndex(3), 'operation');
@@ -30,7 +33,7 @@ function isSubscription(context: ExecutionContext): boolean {
 export function clearStaleSocketUser(context: ExecutionContext): void {
   if (context.getType<string>() !== 'ws') return;
   const data = ownValue(context.switchToWs().getClient<unknown>(), 'data');
-  if (isObject(data)) delete data.user;
+  if (isObject(data) && isObject(data.user) && storedUsers.has(data.user)) delete data.user;
 }
 
 function graphqlRequest(context: ExecutionContext): Bag | undefined {
@@ -78,6 +81,7 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
         setUser: (user) => {
           if (!isObject(client.data)) client.data = {};
           (client.data as Bag).user = user;
+          if (isObject(user)) storedUsers.add(user);
         },
       };
     }

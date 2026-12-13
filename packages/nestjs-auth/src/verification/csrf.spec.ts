@@ -50,8 +50,10 @@ describe('passesCsrf', () => {
   it('uses originalMethod when present (method-override defence)', () => {
     const req = { method: 'GET', originalMethod: 'POST', headers: {} };
     expect(passesCsrf(req, cfg, { alwaysCheck: false })).toBe(false);
-    const safe = { method: 'POST', originalMethod: 'GET', headers: {} };
-    expect(passesCsrf(safe, cfg, { alwaysCheck: false })).toBe(true);
+    const routedPost = { method: 'POST', originalMethod: 'GET', headers: {} };
+    expect(passesCsrf(routedPost, cfg, { alwaysCheck: false })).toBe(false);
+    const bothSafe = { method: 'GET', originalMethod: 'GET', headers: {} };
+    expect(passesCsrf(bothSafe, cfg, { alwaysCheck: false })).toBe(true);
   });
 
   it('reads method through the prototype (Fastify-like getter)', () => {

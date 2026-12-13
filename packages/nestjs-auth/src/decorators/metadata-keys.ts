@@ -11,13 +11,14 @@ export const PUBLIC_CONFLICT_MESSAGE =
 /** The decorated holder (handler function) and, for a class, every prototype method. */
 function holders(target: object, descriptor?: PropertyDescriptor): object[] {
   if (descriptor) return typeof descriptor.value === 'function' ? [descriptor.value as object] : [];
-  const proto = (target as { prototype?: object }).prototype;
   const methods: object[] = [target];
-  if (proto) {
+  let proto: object | null = (target as { prototype?: object }).prototype ?? null;
+  while (proto && proto !== Object.prototype) {
     for (const name of Reflect.ownKeys(proto)) {
       const method = Object.getOwnPropertyDescriptor(proto, name)?.value as unknown;
       if (typeof method === 'function' && name !== 'constructor') methods.push(method);
     }
+    proto = Object.getPrototypeOf(proto) as object | null;
   }
   return methods;
 }

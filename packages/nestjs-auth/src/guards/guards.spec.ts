@@ -641,11 +641,36 @@ describe('guard pipeline', () => {
       expect((client.data as { user?: unknown }).user).toBeUndefined();
     });
 
-    it('a @Public message does not see a stale client.data.user', async () => {
+    it('a @Public message does not see a stale user this library set', async () => {
       const global = await globalGuard();
-      const client: Record<string, unknown> = { handshake: {}, data: { user: { sub: 'old' } } };
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await global.canActivate(wsContext(client));
+      expect((client.data as { user?: unknown }).user).toBeDefined();
       expect(await global.canActivate(wsContext(client, publicRoute))).toBe(true);
       expect((client.data as { user?: unknown }).user).toBeUndefined();
+    });
+
+    it('a user the app set survives a @Public message', async () => {
+      const global = await globalGuard();
+      const appUser = { sub: 'app' };
+      const client: Record<string, unknown> = { handshake: {}, data: { user: appUser } };
+      expect(await global.canActivate(wsContext(client, publicRoute))).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBe(appUser);
+    });
+
+    it('a disabled guard leaves client.data.user untouched', async () => {
+      const global = await globalGuard({ enabled: false });
+      const guardSet = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await guardSet.canActivate(wsContext(client));
+      const user = (client.data as { user?: unknown }).user;
+      expect(user).toBeDefined();
+      expect(await global.canActivate(wsContext(client))).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBe(user);
     });
 
     it('a cookie-borne handshake token without an allowed Origin is 403', async () => {

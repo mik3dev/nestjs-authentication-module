@@ -56,8 +56,8 @@ export async function runAuthPipeline(
   reflector: Reflector,
   context: ExecutionContext,
 ): Promise<true> {
-  clearStaleSocketUser(context);
   if (!cfg.enabled) return true;
+  clearStaleSocketUser(context);
   if (cfg.honorPublic && isPublic(reflector, context)) return true;
   const target = resolveTarget(context);
   if (!target) throw unauthorized();

@@ -140,6 +140,18 @@ describe('@Public() cannot be combined with authorization decorators', () => {
     }).toThrow(message);
   });
 
+  it('@Public on a subclass of a base with an authorized method throws', () => {
+    class Base {
+      @Roles('a')
+      m(): void {}
+    }
+    expect(() => {
+      @Public()
+      class Sub extends Base {}
+      return Sub;
+    }).toThrow(message);
+  });
+
   it('different methods of one class may be public and authorized independently', () => {
     expect(() => {
       class C {
