@@ -91,7 +91,8 @@ describe('issuer application', () => {
       .get('/me')
       .auth(token, { type: 'bearer' })
       .expect(200);
-    expect(res.body).toMatchObject({ sub: 'u1', role: 'admin', token_use: 'access' });
+    expect(res.body).toMatchObject({ sub: 'u1', role: 'admin' });
+    expect(res.body).not.toHaveProperty('token_use');
   });
 
   it('GetUser(property) returns one claim', async () => {
@@ -131,7 +132,7 @@ describe('issuer application', () => {
     ['wrong issuer', { iss: 'evil' }],
     ['wrong audience', { aud: 'other-api' }],
   ])('rejects a token with %s', async (_, opts) => {
-    const token = await foreignSigner({ token_use: 'access', ...opts });
+    const token = await foreignSigner(opts);
     await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(401);
   });
 
@@ -193,7 +194,7 @@ describe('resource server validating via the issuer JWKS', () => {
   });
 
   it('rejects a token without exp', async () => {
-    const token = await foreignSigner({ token_use: 'access', exp: undefined });
+    const token = await foreignSigner({ exp: undefined });
     await request(resource.getHttpServer())
       .get('/orders')
       .auth(token, { type: 'bearer' })
@@ -202,9 +203,7 @@ describe('resource server validating via the issuer JWKS', () => {
 
   it('rejects tokens with unknown kid without breaking valid ones', async () => {
     const junk = await Promise.all(
-      Array.from({ length: 10 }, (_, i) =>
-        foreignSigner({ sub: 'x', token_use: 'access' }, { kid: `random-${i}` }),
-      ),
+      Array.from({ length: 10 }, (_, i) => foreignSigner({ sub: 'x' }, { kid: `random-${i}` })),
     );
     for (const token of junk) {
       await request(resource.getHttpServer())
@@ -328,7 +327,7 @@ describe('key rotation end to end', () => {
   });
 });
 
-describe('token_use separation across guards', () => {
+describe('typ separation across guards', () => {
   @Module({
     imports: [AuthenticationModule.register(serverOptions)],
     controllers: [IssuerController],
@@ -362,6 +361,24 @@ describe('token_use separation across guards', () => {
       .post('/refresh')
       .send({ refresh_token: refresh })
       .expect(201);
+  });
+
+  it('refresh token sent as Bearer is 401 on issuer and client routes', async () => {
+    const refresh = await auth.signRefreshToken({ sub: 'u1' });
+    await get(issuer, '/me', refresh).expect(401);
+    await get(resource, '/orders', refresh).expect(401);
+  });
+
+  it('access token from signAccessToken has header typ at+jwt and a uuid jti', async () => {
+    const token = await auth.signAccessToken({ sub: 'u1' });
+    const [h, p] = token
+      .split('.')
+      .slice(0, 2)
+      .map(part => JSON.parse(Buffer.from(part, 'base64url').toString()));
+    expect(h.typ).toBe('at+jwt');
+    expect(p.jti).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const res = await get(issuer, '/me', token).expect(200);
+    expect(res.body.jti).toBe(p.jti);
   });
 });
 
@@ -481,7 +498,7 @@ describe('guarded controller in a feature module that does not import the auth m
     const app = await start(AppModule);
     try {
       await request(app.getHttpServer()).get('/feature').expect(401);
-      const token = await signRaw(claims({ token_use: 'access' }));
+      const token = await signRaw(claims());
       const res = await get(app, '/feature', token).expect(200);
       expect(res.body).toEqual({ sub: 'u1' });
     } finally {
@@ -530,7 +547,7 @@ describe('unreachable jwksUrl', () => {
     // Port 1 on loopback refuses connections.
     const app = await start(clientModule('http://127.0.0.1:1/.well-known/jwks.json'));
     try {
-      const token = await signRaw(claims({ token_use: 'access' }));
+      const token = await signRaw(claims());
       await get(app, '/orders', token).expect(401);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('JWKS refresh failed'));
     } finally {

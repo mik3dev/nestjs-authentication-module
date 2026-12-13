@@ -35,8 +35,8 @@ async function run(guard: CanActivate, req: Request): Promise<Request | Error> {
 }
 
 const rejected = (outcome: Request | Error) => outcome instanceof UnauthorizedException;
-const access = { token_use: 'access' };
-const refresh = { token_use: 'refresh' };
+/** A refresh JWT as the issuer signs it (interim, until refresh JWTs are removed). */
+const asRefresh = { header: { typ: 'refresh+jwt' } };
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 async function guardFrom<T>(dynamicModule: object, guard: new (...args: never[]) => T) {
@@ -60,7 +60,7 @@ describe.each(accessGuards)('%s', (_, create) => {
   const check = async (token: string) => run(guard, bearer(token));
 
   it('accepts a valid token and sets request.user to the payload', async () => {
-    const outcome = await check(await signRaw(claims({ ...access, role: 'admin' })));
+    const outcome = await check(await signRaw(claims({ role: 'admin' })));
     expect(outcome).not.toBeInstanceOf(Error);
     expect((outcome as Request).user).toMatchObject({ sub: 'u1', role: 'admin' });
   });
@@ -72,32 +72,32 @@ describe.each(accessGuards)('%s', (_, create) => {
     ['without exp', { exp: undefined }],
     ['with a non-numeric exp', { exp: String(nowSec() + 300) }],
   ])('rejects a token %s', async (__, override) => {
-    expect(rejected(await check(await signRaw(claims({ ...access, ...override }))))).toBe(true);
+    expect(rejected(await check(await signRaw(claims(override))))).toBe(true);
   });
 
   it('rejects a refresh token used as access token', async () => {
-    expect(rejected(await check(await signRaw(claims(refresh))))).toBe(true);
+    expect(rejected(await check(await signRaw(claims(), asRefresh)))).toBe(true);
   });
 
   it.each([
     ['issuer', { iss: 'evil' }],
     ['audience', { aud: 'other-api' }],
   ])('rejects a token with the wrong %s', async (__, override) => {
-    expect(rejected(await check(await signRaw(claims({ ...access, ...override }))))).toBe(true);
+    expect(rejected(await check(await signRaw(claims(override))))).toBe(true);
   });
 
   it('rejects an expired token', async () => {
-    const expired = claims({ ...access, iat: nowSec() - 600, exp: nowSec() - 60 });
+    const expired = claims({ iat: nowSec() - 600, exp: nowSec() - 60 });
     expect(rejected(await check(await signRaw(expired)))).toBe(true);
   });
 
   it('rejects a token signed by another key', async () => {
-    const token = await signRaw(claims(access), { privateKey: ed25519Pair().privateKey });
+    const token = await signRaw(claims(), { privateKey: ed25519Pair().privateKey });
     expect(rejected(await check(token))).toBe(true);
   });
 
   it('rejects alg "none" with the signature stripped', async () => {
-    const token = await signRaw(claims(access), { header: { alg: 'none' } });
+    const token = await signRaw(claims(), { header: { alg: 'none' } });
     const [h, p] = token.split('.');
     expect(rejected(await check(`${h}.${p}.`))).toBe(true);
   });
@@ -108,7 +108,7 @@ describe.each(accessGuards)('%s', (_, create) => {
   });
 
   it('bearer extractor rejects "Bearer" with no token, "Basic x", two tokens, and a header array', async () => {
-    const token = await signRaw(claims(access));
+    const token = await signRaw(claims());
     for (const authorization of [
       'Bearer',
       'Bearer ',
@@ -122,15 +122,15 @@ describe.each(accessGuards)('%s', (_, create) => {
   });
 
   it('bearer scheme is case-insensitive', async () => {
-    const token = await signRaw(claims(access));
+    const token = await signRaw(claims());
     const outcome = await run(guard, { headers: { authorization: `bEaReR ${token}` } });
     expect(outcome).not.toBeInstanceOf(Error);
   });
 
   it('failure is UnauthorizedException with message "Unauthorized" and no jose details', async () => {
     for (const token of [
-      await signRaw(claims({ ...access, iss: 'evil' })),
-      await signRaw(claims({ ...access, exp: nowSec() - 60 })),
+      await signRaw(claims({ iss: 'evil' })),
+      await signRaw(claims({ exp: nowSec() - 60 })),
       'not.a.jwt',
     ]) {
       const error = (await check(token)) as UnauthorizedException;
@@ -150,12 +150,12 @@ describe('JwtRefreshGuard', () => {
   const check = (body: unknown, headers: object = {}) => run(guard, { headers, body });
 
   it('reads the token from the refresh_token body field', async () => {
-    const outcome = await check({ refresh_token: await signRaw(claims(refresh)) });
-    expect((outcome as Request).user).toMatchObject({ sub: 'u1', token_use: 'refresh' });
+    const outcome = await check({ refresh_token: await signRaw(claims(), asRefresh) });
+    expect((outcome as Request).user).toMatchObject({ sub: 'u1' });
   });
 
   it('refresh guard reads only body.refresh_token', async () => {
-    const token = await signRaw(claims(refresh));
+    const token = await signRaw(claims(), asRefresh);
     expect(rejected(await check({}, bearer(token).headers))).toBe(true);
     expect(rejected(await check({ token }))).toBe(true);
     expect(rejected(await check(undefined))).toBe(true);
@@ -164,33 +164,97 @@ describe('JwtRefreshGuard', () => {
   });
 
   it('rejects a token without exp', async () => {
-    const token = await signRaw(claims({ ...refresh, exp: undefined }));
+    const token = await signRaw(claims({ exp: undefined }), asRefresh);
     expect(rejected(await check({ refresh_token: token }))).toBe(true);
   });
 
   it.each([
-    ['an access token', access],
-    ['a token without token_use', {}],
-  ])('rejects %s', async (_, use) => {
-    expect(rejected(await check({ refresh_token: await signRaw(claims(use)) }))).toBe(true);
+    ['an access token (typ at+jwt)', 'at+jwt'],
+    ['a token with typ JWT', 'JWT'],
+    ['a token without typ', undefined],
+  ])('rejects %s', async (_, typ) => {
+    const token = await signRaw(claims(), { header: { typ } });
+    expect(rejected(await check({ refresh_token: token }))).toBe(true);
+  });
+
+  it.each([
+    ['without jti', { jti: undefined }],
+    ['without iat', { iat: undefined }],
+  ])('rejects a refresh token %s', async (_, override) => {
+    const token = await signRaw(claims(override), asRefresh);
+    expect(rejected(await check({ refresh_token: token }))).toBe(true);
   });
 });
 
-describe('token_use rules', () => {
-  it('JwtAuthGuard (own issuer) requires token_use=access', async () => {
-    const guard = await guardFrom(AuthenticationModule.register(serverOptions), JwtAuthGuard);
-    expect(rejected(await run(guard, bearer(await signRaw(claims()))))).toBe(true);
+describe('typ and claim rules', () => {
+  const issuerGuard = () => guardFrom(AuthenticationModule.register(serverOptions), JwtAuthGuard);
+  const typed = (typ: string | undefined, extra: Record<string, unknown> = {}) =>
+    signRaw(claims(extra), { header: { typ } });
+
+  it('JwtAuthGuard rejects a token with typ JWT', async () => {
+    const guard = await issuerGuard();
+    expect(rejected(await run(guard, bearer(await typed('JWT'))))).toBe(true);
   });
 
-  it('JwtClientAuthGuard rejects tokens without token_use by default (0.x refresh tokens)', async () => {
+  it('JwtAuthGuard accepts typ application/at+jwt (media-type form)', async () => {
+    const guard = await issuerGuard();
+    const outcome = await run(guard, bearer(await typed('application/at+jwt')));
+    expect(outcome).not.toBeInstanceOf(Error);
+  });
+
+  it.each([
+    ['without jti', { jti: undefined }],
+    ['with an empty jti', { jti: '' }],
+    ['with non-string jti', { jti: 42 }],
+    ['without iat', { iat: undefined }],
+    ['with a non-numeric iat', { iat: 'now' }],
+  ])('JwtAuthGuard rejects a token %s', async (_, override) => {
+    const guard = await issuerGuard();
+    expect(rejected(await run(guard, bearer(await typed('at+jwt', override))))).toBe(true);
+  });
+
+  it('JwtClientAuthGuard default rejects typ JWT and a missing typ', async () => {
     const guard = await clientGuard();
-    expect(rejected(await run(guard, bearer(await signRaw(claims()))))).toBe(true);
+    expect(rejected(await run(guard, bearer(await typed('JWT'))))).toBe(true);
+    expect(rejected(await run(guard, bearer(await typed(undefined))))).toBe(true);
   });
 
-  it('JwtClientAuthGuard accepts tokens without token_use when allowMissingTokenUse is set', async () => {
-    const guard = await clientGuard({ ...clientOptions, allowMissingTokenUse: true });
-    expect(await run(guard, bearer(await signRaw(claims())))).not.toBeInstanceOf(Error);
-    expect(rejected(await run(guard, bearer(await signRaw(claims(refresh)))))).toBe(true);
+  it('JwtClientAuthGuard default rejects a token without jti or iat', async () => {
+    const guard = await clientGuard();
+    for (const override of [{ jti: undefined }, { iat: undefined }]) {
+      expect(rejected(await run(guard, bearer(await typed('at+jwt', override))))).toBe(true);
+    }
+  });
+
+  it('JwtClientAuthGuard with allowGenericTyp accepts typ JWT, a missing typ and at+jwt, without jti or iat', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    for (const typ of ['JWT', undefined, 'at+jwt']) {
+      for (const override of [{}, { jti: undefined, iat: undefined }]) {
+        const outcome = await run(guard, bearer(await typed(typ, override)));
+        expect(outcome).not.toBeInstanceOf(Error);
+      }
+    }
+  });
+
+  it('JwtClientAuthGuard with allowGenericTyp still rejects a present non-string jti', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    for (const override of [{ jti: 42 }, { jti: '' }, { iat: 'now' }]) {
+      expect(rejected(await run(guard, bearer(await typed('JWT', override))))).toBe(true);
+    }
+  });
+
+  it('JwtClientAuthGuard with allowGenericTyp still rejects refresh+jwt and other typs', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    for (const typ of ['refresh+jwt', 'dpop+jwt']) {
+      expect(rejected(await run(guard, bearer(await typed(typ))))).toBe(true);
+    }
+  });
+
+  it('JwtClientAuthGuard with allowGenericTyp still requires sub and exp', async () => {
+    const guard = await clientGuard({ ...clientOptions, allowGenericTyp: true });
+    for (const override of [{ sub: undefined }, { exp: undefined }]) {
+      expect(rejected(await run(guard, bearer(await typed('JWT', override))))).toBe(true);
+    }
   });
 
   it('client with local keys { publicKey, kid: "provider-kid-1" } accepts a token whose header kid is provider-kid-1, and rejects kid "other"', async () => {
@@ -198,14 +262,14 @@ describe('token_use rules', () => {
       ...clientOptions,
       keys: [{ publicKey: clientOptions.keys?.[0]?.publicKey as string, kid: 'provider-kid-1' }],
     });
-    const token = (kid: string) => signRaw(claims(access), { header: { kid } });
+    const token = (kid: string) => signRaw(claims(), { header: { kid } });
     expect(await run(guard, bearer(await token('provider-kid-1')))).not.toBeInstanceOf(Error);
     expect(rejected(await run(guard, bearer(await token('other'))))).toBe(true);
   });
 
   it('JwtClientAuthGuard honours algorithms', async () => {
     const guard = await clientGuard({ ...clientOptions, algorithms: ['ES256'] });
-    expect(rejected(await run(guard, bearer(await signRaw(claims(access)))))).toBe(true);
+    expect(rejected(await run(guard, bearer(await signRaw(claims()))))).toBe(true);
   });
 });
 
@@ -253,7 +317,7 @@ describe('issuer and client modules in one app', () => {
 
   it("JwtAuthGuard validates with issuer keys, JwtClientAuthGuard with client keys, neither accepts the other's foreign token", async () => {
     const issued = await app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
-    const foreign = await signRaw(claims(access), { privateKey: clientPair.privateKey });
+    const foreign = await signRaw(claims(), { privateKey: clientPair.privateKey });
 
     await call('/issuer', issued).expect(200);
     await call('/client', foreign).expect(200);

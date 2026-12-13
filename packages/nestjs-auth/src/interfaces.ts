@@ -42,10 +42,12 @@ export interface AuthClientModuleOptions {
   /** Accepted algorithms. Default: every allow-listed algorithm. Non-empty subset of `SIGNING_ALGORITHMS`. */
   algorithms?: SigningAlgorithm[];
   /**
-   * Accept tokens without a `token_use` claim (third-party issuers). Default
-   * false: only `token_use: access` is accepted. Refresh tokens are always rejected.
+   * Also accept generic JWTs from third-party issuers: header `typ` `JWT` or missing, and
+   * `iat` / `jti` optional (still type-checked when present). Default false: only
+   * `typ: at+jwt` with `sub`, `exp`, `iat` and `jti` is accepted. Any other `typ`
+   * (such as `refresh+jwt`) is always rejected.
    */
-  allowMissingTokenUse?: boolean;
+  allowGenericTyp?: boolean;
   /** Expected issuer (`iss` claim). Required, non-empty. */
   issuer: string;
   /** Expected audience (`aud` claim). Required, non-empty. */

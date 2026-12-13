@@ -1,11 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { signJwt, type ExpiresIn, type KeyStore } from '@mik3dev/auth-crypto';
+import { signJwt, type ExpiresIn, type KeyStore, type SignOptions } from '@mik3dev/auth-crypto';
 import type { AuthModuleOptions, JwtPayload } from './interfaces';
-import { TOKEN_USE_CLAIM, type TokenUse } from './verification/claims';
+import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { AUTH_KEY_STORE, AUTH_MODULE_OPTIONS } from './tokens';
 
 /** Claims set by the service from its options; caller values are discarded. */
-const RESERVED_CLAIMS = ['iss', 'aud', 'exp', 'iat', 'nbf', TOKEN_USE_CLAIM] as const;
+const RESERVED_CLAIMS = ['iss', 'aud', 'exp', 'iat', 'nbf', 'jti'] as const;
+
+/**
+ * Header `typ` of refresh JWTs: never an access-token typ, so access guards reject them.
+ * Interim, until refresh JWTs are replaced by opaque refresh tokens.
+ */
+export const REFRESH_TOKEN_TYP = 'refresh+jwt';
 
 /** Issues access and refresh tokens, signed by the key store's active key. */
 @Injectable()
@@ -15,17 +22,27 @@ export class AuthenticationService {
     @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
   ) {}
 
-  /** Signs a short-lived access token (`token_use: access`). */
+  /** Signs a short-lived access token (header `typ: at+jwt`, a fresh uuid `jti`). */
   signAccessToken(payload: JwtPayload): Promise<string> {
-    return this.sign(payload, 'access', this.options.accessTokenExpiresIn);
+    return this.sign(payload, this.options.accessTokenExpiresIn, {
+      typ: ACCESS_TOKEN_TYP,
+      jwtId: randomUUID(),
+    });
   }
 
-  /** Signs a refresh token (`token_use: refresh`), accepted only by `JwtRefreshGuard`. */
+  /** Signs a refresh token (header `typ: refresh+jwt`), accepted only by `JwtRefreshGuard`. */
   signRefreshToken(payload: JwtPayload): Promise<string> {
-    return this.sign(payload, 'refresh', this.options.refreshTokenExpiresIn);
+    return this.sign(payload, this.options.refreshTokenExpiresIn, {
+      typ: REFRESH_TOKEN_TYP,
+      jwtId: randomUUID(),
+    });
   }
 
-  private async sign(payload: JwtPayload, use: TokenUse, expiresIn: ExpiresIn): Promise<string> {
+  private async sign(
+    payload: JwtPayload,
+    expiresIn: ExpiresIn,
+    token: Pick<SignOptions, 'typ' | 'jwtId'>,
+  ): Promise<string> {
     // Verifiers reject tokens without a usable sub, so never issue one.
     if (typeof payload?.sub !== 'string' || payload.sub === '') {
       throw new Error('payload.sub must be a non-empty string');
@@ -36,10 +53,11 @@ export class AuthenticationService {
       ),
     );
     const key = await this.store.getActiveSigningKey();
-    return signJwt(
-      key,
-      { ...claims, [TOKEN_USE_CLAIM]: use },
-      { issuer: this.options.issuer, audience: this.options.audience, expiresIn },
-    );
+    return signJwt(key, claims, {
+      issuer: this.options.issuer,
+      audience: this.options.audience,
+      expiresIn,
+      ...token,
+    });
   }
 }

@@ -1,7 +1,7 @@
 import { UnauthorizedException, type Logger } from '@nestjs/common';
 import { TokenError, verifyJwt, type KeyResolver, type VerifyOptions } from '@mik3dev/auth-crypto';
 import type { JwtPayload } from '../interfaces';
-import { assertRequiredClaims, type TokenUseRule } from './claims';
+import { assertRequiredClaims, type ClaimRule } from './claims';
 import type { TokenExtractor } from './extractors';
 
 export type { TokenExtractor } from './extractors';
@@ -16,7 +16,7 @@ export class TokenVerifier {
   constructor(
     private readonly resolver: KeyResolver,
     private readonly options: VerifyOptions,
-    private readonly rule: TokenUseRule,
+    private readonly rule: ClaimRule,
     private readonly extract: TokenExtractor,
     private readonly logger: Logger,
     private readonly now: () => number = () => Date.now(),

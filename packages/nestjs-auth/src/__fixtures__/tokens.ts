@@ -1,4 +1,4 @@
-import { sign, type KeyObject } from 'node:crypto';
+import { randomUUID, sign, type KeyObject } from 'node:crypto';
 import { importKey } from '@mik3dev/auth-crypto';
 import { testPair } from './keys';
 
@@ -8,7 +8,7 @@ const nowSec = (): number => Math.floor(Date.now() / 1000);
 export interface RawTokenOptions {
   /** Ed25519 private PEM. Default: the fixture test pair. */
   privateKey?: string;
-  /** Header members merged over `{ alg: 'Ed25519', kid: <thumbprint>, typ: 'JWT' }`. */
+  /** Header members merged over `{ alg: 'Ed25519', kid: <thumbprint>, typ: 'at+jwt' }`. */
   header?: Record<string, unknown>;
 }
 
@@ -21,13 +21,13 @@ export async function signRaw(
   options: RawTokenOptions = {},
 ): Promise<string> {
   const key = await importKey({ privateKey: options.privateKey ?? testPair.privateKey });
-  const header = { alg: key.alg, kid: key.kid, typ: 'JWT', ...options.header };
+  const header = { alg: key.alg, kid: key.kid, typ: 'at+jwt', ...options.header };
   const input = `${b64(header)}.${b64(claims)}`;
   const signature = sign(null, Buffer.from(input), key.privateKey as KeyObject);
   return `${input}.${signature.toString('base64url')}`;
 }
 
-/** A well-formed claims set for the fixture issuer/audience, valid for five minutes. */
+/** A well-formed access-token claims set for the fixture issuer/audience, valid for five minutes. */
 export function claims(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     sub: 'u1',
@@ -35,6 +35,7 @@ export function claims(extra: Record<string, unknown> = {}): Record<string, unkn
     aud: 'test-audience',
     iat: nowSec(),
     exp: nowSec() + 300,
+    jti: randomUUID(),
     ...extra,
   };
 }

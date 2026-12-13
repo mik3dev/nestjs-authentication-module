@@ -18,6 +18,8 @@ const options: AuthModuleOptions = {
 const header = (token: string) =>
   JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()) as Record<string, unknown>;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 let store: MemoryKeyStore;
 let service: AuthenticationService;
 const verify = (token: string) =>
@@ -39,25 +41,36 @@ describe('AuthenticationService', () => {
     expect(header(token)).toMatchObject({ alg: 'Ed25519', kid: active.kid });
   });
 
-  it('signs an access token with iss, aud, exp and token_use=access', async () => {
-    const claims = await verify(await service.signAccessToken({ sub: 'u1', role: 'admin' }));
+  it('signs an access token with typ at+jwt, iss, aud, exp and a uuid jti', async () => {
+    const token = await service.signAccessToken({ sub: 'u1', role: 'admin' });
+    expect(header(token).typ).toBe('at+jwt');
+    const claims = await verify(token);
     expect(claims).toMatchObject({
       sub: 'u1',
       role: 'admin',
       iss: 'test-issuer',
       aud: 'test-audience',
-      token_use: 'access',
     });
+    expect(claims).not.toHaveProperty('token_use');
+    expect(claims.jti).toMatch(UUID);
     expect((claims.exp as number) - (claims.iat as number)).toBe(15 * 60);
   });
 
-  it('signs a refresh token with its own lifetime and token_use=refresh', async () => {
-    const claims = await verify(await service.signRefreshToken({ sub: 'u1' }));
-    expect(claims.token_use).toBe('refresh');
+  it('gives every access token its own jti', async () => {
+    const a = await verify(await service.signAccessToken({ sub: 'u1' }));
+    const b = await verify(await service.signAccessToken({ sub: 'u1' }));
+    expect(a.jti).not.toBe(b.jti);
+  });
+
+  it('signs a refresh token with typ refresh+jwt and its own lifetime', async () => {
+    const token = await service.signRefreshToken({ sub: 'u1' });
+    expect(header(token).typ).toBe('refresh+jwt');
+    const claims = await verify(token);
+    expect(claims).not.toHaveProperty('token_use');
     expect((claims.exp as number) - (claims.iat as number)).toBe(7 * 24 * 3600);
   });
 
-  it('strips iss/aud/exp/iat/nbf/token_use from the caller payload', async () => {
+  it('strips iss/aud/exp/iat/nbf/jti from the caller payload', async () => {
     const claims = await verify(
       await service.signAccessToken({
         sub: 'u1',
@@ -66,13 +79,14 @@ describe('AuthenticationService', () => {
         nbf: 1,
         iss: 'evil',
         aud: 'other',
-        token_use: 'refresh',
+        jti: 'caller-jti',
       }),
     );
-    expect(claims).toMatchObject({ iss: 'test-issuer', aud: 'test-audience', token_use: 'access' });
+    expect(claims).toMatchObject({ iss: 'test-issuer', aud: 'test-audience' });
     expect(claims.exp).not.toBe(9999999999);
     expect(claims.iat).not.toBe(1);
     expect(claims.nbf).toBeUndefined();
+    expect(claims.jti).toMatch(UUID);
   });
 
   it.each([

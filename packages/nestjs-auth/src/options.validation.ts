@@ -51,7 +51,7 @@ export function assertAuthClientModuleOptions(
   requireNonEmptyString(o, 'audience', fail);
   optionalClockTolerance(o, fail);
   // A string such as "false" is truthy: reject it instead of enabling the weaker rule.
-  optionalBoolean(o, 'allowMissingTokenUse', fail);
+  optionalBoolean(o, 'allowGenericTyp', fail);
   optionalBoolean(o, 'allowInsecureJwksUrl', fail);
   if (o.algorithms !== undefined) requireAlgorithms(o.algorithms, fail);
 

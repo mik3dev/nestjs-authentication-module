@@ -1,34 +1,35 @@
 import { UnauthorizedException } from '@nestjs/common';
 import type { JwtPayload } from '../interfaces';
 
-/** Claim distinguishing access from refresh tokens issued by this module. */
-export const TOKEN_USE_CLAIM = 'token_use';
-export type TokenUse = 'access' | 'refresh';
+/** JOSE header `typ` of access tokens (RFC 9068), set by the issuer and required by default. */
+export const ACCESS_TOKEN_TYP = 'at+jwt';
 
 /**
- * Which `token_use` a verifier accepts:
- * - `access` / `refresh`: exactly that value (tokens from our own issuer).
- * - `not-refresh`: anything except `refresh` (resource servers that may also
- *   accept tokens from third-party issuers, which do not set the claim).
+ * Which claims a verifier requires:
+ * - `strict`: `sub` (non-empty string), `exp`, `iat` (numbers) and `jti` (non-empty string),
+ *   as this module's issuer sets them.
+ * - `generic`: `sub` and `exp` as above; `iat` and `jti` are optional but type-checked when
+ *   present (third-party issuers that do not set them).
  */
-export type TokenUseRule = TokenUse | 'not-refresh';
+export type ClaimRule = 'strict' | 'generic';
 
 /**
  * Claims every accepted token must carry. verifyJwt only checks that `sub` and `exp`
- * are present, so their types are checked here, together with the `token_use` rule.
+ * are present, so their types are checked here, together with `iat` / `jti` per the rule.
  */
-export function assertRequiredClaims(payload: JwtPayload, rule: TokenUseRule): JwtPayload {
+export function assertRequiredClaims(payload: JwtPayload, rule: ClaimRule): JwtPayload {
+  const optional = rule === 'generic';
   if (
-    typeof payload.sub !== 'string' ||
-    payload.sub === '' ||
+    !isNonEmptyString(payload.sub) ||
     typeof payload.exp !== 'number' ||
-    !tokenUseAllowed(payload[TOKEN_USE_CLAIM], rule)
+    !(typeof payload.iat === 'number' || (optional && payload.iat === undefined)) ||
+    !(isNonEmptyString(payload.jti) || (optional && payload.jti === undefined))
   ) {
     throw new UnauthorizedException('Unauthorized');
   }
   return payload;
 }
 
-function tokenUseAllowed(value: unknown, rule: TokenUseRule): boolean {
-  return rule === 'not-refresh' ? value !== 'refresh' : value === rule;
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value !== '';
 }

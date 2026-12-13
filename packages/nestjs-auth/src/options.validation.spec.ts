@@ -212,11 +212,11 @@ describe('assertAuthClientModuleOptions', () => {
 describe('client boolean options', () => {
   const remote = { issuer: 'i', audience: 'a', jwksUrl };
 
-  it.each(['false', 'true', 1, null])('allowMissingTokenUse: %j fails', value => {
+  it.each(['false', 'true', 1, null])('allowGenericTyp must be boolean: %j fails', value => {
     const err = captureError(() =>
-      assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+      assertAuthClientModuleOptions({ ...client, allowGenericTyp: value }),
     );
-    expect(err.message).toMatch(/allowMissingTokenUse must be a boolean/);
+    expect(err.message).toMatch(/allowGenericTyp must be a boolean/);
     expect(err.message).not.toContain(JSON.stringify(value));
   });
 
@@ -238,7 +238,7 @@ describe('client boolean options', () => {
 
   it.each([undefined, true, false])('accepts %s for both', value => {
     expect(() =>
-      assertAuthClientModuleOptions({ ...client, allowMissingTokenUse: value }),
+      assertAuthClientModuleOptions({ ...client, allowGenericTyp: value }),
     ).not.toThrow();
     expect(() =>
       assertAuthClientModuleOptions({ ...remote, allowInsecureJwksUrl: value }),

@@ -16,7 +16,9 @@ import { JwtAuthGuard, JwtRefreshGuard } from './guards';
 import { JwksController } from './jwks.controller';
 import { fromBearerHeader, fromBodyField } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
+import { ACCESS_TOKEN_TYP } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
+import { REFRESH_TOKEN_TYP } from './authentication.service';
 import { assertSingleRegistration } from './single-registration';
 import {
   ACCESS_TOKEN_VERIFIER,
@@ -50,7 +52,7 @@ async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
   return store;
 }
 
-function verifyOptions(o: AuthModuleOptions): VerifyOptions {
+function verifyOptions(o: AuthModuleOptions, typ: string): VerifyOptions {
   // Every allow-listed alg: keyStoreResolver binds the header alg to the resolved key's own
   // alg, so a key is never usable with another alg, and a rotation to a new alg just works.
   return {
@@ -58,6 +60,7 @@ function verifyOptions(o: AuthModuleOptions): VerifyOptions {
     audience: o.audience,
     algorithms: SIGNING_ALGORITHMS,
     clockToleranceSec: o.clockToleranceSec,
+    typ: { values: [typ] },
   };
 }
 
@@ -98,12 +101,13 @@ export class AuthenticationModule {
     optionsProvider: Provider,
     imports: NonNullable<AuthModuleAsyncOptions['imports']>,
   ): DynamicModule {
-    const verifier = (rule: 'access' | 'refresh', extract: typeof fromBearerHeader) => ({
+    // Both verifiers are strict: they only accept tokens this module issued, told apart by typ.
+    const verifier = (typ: string, extract: typeof fromBearerHeader) => ({
       useFactory: (store: KeyStore, o: AuthModuleOptions) =>
         new TokenVerifier(
           keyStoreResolver(store),
-          verifyOptions(o),
-          rule,
+          verifyOptions(o, typ),
+          'strict',
           extract,
           new Logger(AuthenticationModule.name),
         ),
@@ -119,10 +123,10 @@ export class AuthenticationModule {
       providers: [
         optionsProvider,
         { provide: AUTH_KEY_STORE, useFactory: createKeyStore, inject: [AUTH_MODULE_OPTIONS] },
-        { provide: ACCESS_TOKEN_VERIFIER, ...verifier('access', fromBearerHeader) },
+        { provide: ACCESS_TOKEN_VERIFIER, ...verifier(ACCESS_TOKEN_TYP, fromBearerHeader) },
         {
           provide: REFRESH_TOKEN_VERIFIER,
-          ...verifier('refresh', fromBodyField('refresh_token')),
+          ...verifier(REFRESH_TOKEN_TYP, fromBodyField('refresh_token')),
         },
         AuthenticationService,
         JwtAuthGuard,
