@@ -247,6 +247,36 @@ describe('MemoryRefreshTokenStore', () => {
     expect(storedEntries(store).has('a')).toBe(false);
   });
 
+  it('a marker is kept until its own expiresAt when that is beyond the grace', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 10 * 60_000 }));
+    expect((await store.consume('a', 1000)).status).toBe('ok');
+    const runs = pruneRuns(store);
+    await store.consume(randomUUID(), 1000 + GRACE_MS + PRUNE_MS);
+    expect(pruneRuns(store)).toBe(runs + 1);
+    expect(await store.consume('a', 1000 + GRACE_MS + PRUNE_MS + 1)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+    });
+  });
+
+  it('a marker is dropped by a prune exactly at max(expiresAt, consumedAt + grace)', async () => {
+    const boundary = 4000 + GRACE_MS;
+    const kept = new MemoryRefreshTokenStore();
+    await kept.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    expect((await kept.consume('a', 4000)).status).toBe('ok');
+    await kept.consume('x', boundary - 1);
+    expect(pruneRuns(kept)).toBe(2);
+    expect(storedEntries(kept).has('a')).toBe(true);
+
+    const dropped = new MemoryRefreshTokenStore();
+    await dropped.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    expect((await dropped.consume('a', 4000)).status).toBe('ok');
+    await dropped.consume('x', boundary);
+    expect(pruneRuns(dropped)).toBe(2);
+    expect(storedEntries(dropped).has('a')).toBe(false);
+  });
+
   it('memory per family is bounded by rotations within TTL', async () => {
     const store = new MemoryRefreshTokenStore();
     const ttl = 10 * 60_000;
