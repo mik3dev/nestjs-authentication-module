@@ -327,6 +327,45 @@ describe('AuthenticationService.refreshSession', () => {
     await expect(service.refreshSession(token)).resolves.toBeDefined();
   });
 
+  it('refreshSession works when a store returns session.claims as a class instance', async () => {
+    class ClaimsRow {
+      tenant = 't1';
+      sub = 'evil';
+      token_use = 'refresh';
+    }
+    const inner = new MemoryRefreshTokenStore();
+    // An ORM-like store: it hydrates claims into a class instance on read.
+    const hydrating: RefreshTokenStore = {
+      save: record => inner.save(record),
+      consume: async (hash, now) => {
+        const result = await inner.consume(hash, now);
+        if (result.status !== 'ok') return result;
+        const claims = Object.assign(new ClaimsRow(), result.record.session.claims);
+        Object.defineProperty(claims, '__proto__', {
+          value: { polluted: true },
+          enumerable: true,
+        });
+        return {
+          status: 'ok',
+          record: { ...result.record, session: { ...result.record.session, claims } },
+        };
+      },
+      revokeFamily: familyId => inner.revokeFamily(familyId),
+      revokeSubject: subject => inner.revokeSubject(subject),
+    };
+    const service = await setup({ refreshTokenStore: hydrating });
+    const first = await service.issueSession('u1', { amr: ['pwd'], claims: { tenant: 't1' } });
+
+    const second = await service.refreshSession(first.refreshToken);
+    const payload = await verify(second.accessToken);
+    expect(payload.tenant).toBe('t1');
+    expect(payload.sub).toBe('u1');
+    expect(payload).not.toHaveProperty('token_use');
+    expect(Object.hasOwn(payload, '__proto__')).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    await expect(service.refreshSession(second.refreshToken)).resolves.toBeDefined();
+  });
+
   it('refreshSession rejects garbage without touching the store', async () => {
     const store = spyStore();
     const service = await setup({ refreshTokenStore: store });
@@ -508,7 +547,15 @@ describe('AuthenticationService.revokeAccessToken', () => {
 
   it('revokeAccessToken with bad payload throws', async () => {
     const service = await setup({ revocationStore: new MemoryTokenRevocationStore() });
-    for (const bad of [{}, { exp: 1 }, { jti: 'x' }, { jti: '', exp: 1 }, { jti: 'x', exp: '1' }, { jti: 'x', exp: NaN }, { jti: 'x', exp: Infinity }]) {
+    for (const bad of [
+      {},
+      { exp: 1 },
+      { jti: 'x' },
+      { jti: '', exp: 1 },
+      { jti: 'x', exp: '1' },
+      { jti: 'x', exp: NaN },
+      { jti: 'x', exp: Infinity },
+    ]) {
       await expect(service.revokeAccessToken(bad as never)).rejects.toThrow(
         'payload must have jti and exp',
       );

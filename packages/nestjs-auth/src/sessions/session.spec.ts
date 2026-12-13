@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  accessTokenClaims,
   hashRefreshToken,
   newRefreshToken,
   REFRESH_TOKEN_PATTERN,
@@ -120,6 +121,35 @@ describe('toSessionData', () => {
         'token_use',
       ].sort(),
     );
+  });
+});
+
+describe('accessTokenClaims', () => {
+  const session = (claims: unknown) =>
+    ({ subject: 'u1', amr: ['pwd'], authTimeSec: 1, claims }) as never;
+
+  it('accepts a class-instance claims object from a store, still filtering reserved names', () => {
+    class Row {
+      tenant = 't1';
+      iss = 'evil';
+    }
+    expect(accessTokenClaims(session(new Row()))).toEqual({
+      tenant: 't1',
+      sub: 'u1',
+      amr: ['pwd'],
+      auth_time: 1,
+    });
+  });
+
+  it('treats missing claims as none and rejects non-object claims', () => {
+    expect(accessTokenClaims(session(undefined))).toEqual({
+      sub: 'u1',
+      amr: ['pwd'],
+      auth_time: 1,
+    });
+    for (const claims of [null, 'x', 42]) {
+      expect(() => accessTokenClaims(session(claims))).toThrow(new Error('invalid claims'));
+    }
   });
 });
 

@@ -96,12 +96,22 @@ function normalizeScope(scope: unknown): string {
   throw new Error('invalid scope');
 }
 
-/** Own enumerable keys into a fresh object, minus reserved names and `__proto__`. */
+/** Caller input: claims must be a plain (or null-prototype) object. */
 function copyClaims(claims: unknown): Record<string, unknown> {
   if (claims === undefined) return {};
   if (typeof claims !== 'object' || claims === null || !isPlainPrototype(claims)) {
     throw new Error('invalid claims');
   }
+  return filterClaims(claims);
+}
+
+/**
+ * Own enumerable keys into a fresh object, minus reserved names and `__proto__`. Accepts any
+ * non-null object: a store may hydrate claims into a class instance.
+ */
+function filterClaims(claims: unknown): Record<string, unknown> {
+  if (claims === undefined) return {};
+  if (typeof claims !== 'object' || claims === null) throw new Error('invalid claims');
   const copy: Record<string, unknown> = {};
   for (const name of Object.keys(claims)) {
     if (name === '__proto__' || RESERVED_CLAIMS.includes(name)) continue;
@@ -117,9 +127,10 @@ function isPlainPrototype(value: object): boolean {
 
 /** Access-token claims for a session: caller claims first, then the session's own. */
 export function accessTokenClaims(session: SessionData): Record<string, unknown> {
-  // Re-filtered: the session may come back from an external store.
+  // Re-filtered: the session may come back from an external store (and after consume, so
+  // do not reject a non-plain object here: that would burn the token).
   const claims: Record<string, unknown> = {
-    ...copyClaims(session.claims),
+    ...filterClaims(session.claims),
     sub: session.subject,
     amr: session.amr,
     auth_time: session.authTimeSec,
