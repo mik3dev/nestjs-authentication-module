@@ -1,7 +1,16 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Controller, Get, Module, Post, UseGuards, type INestApplication } from '@nestjs/common';
+import { generateKeyPairSync } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  Controller,
+  Get,
+  Logger,
+  Module,
+  Post,
+  UseGuards,
+  type INestApplication,
+} from '@nestjs/common';
+import { MemoryKeyStore } from '@mik3dev/auth-crypto';
 import { Test } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
@@ -9,7 +18,8 @@ import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard, JwtClientAuthGuard, JwtRefreshGuard } from './guards';
 import { GetUser } from './decorators';
 import type { JwtPayload } from './interfaces';
-import { serverOptions } from './__fixtures__/keys';
+import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
+import { claims, signRaw } from './__fixtures__/tokens';
 
 @Controller()
 class IssuerController {
@@ -56,13 +66,9 @@ async function start(module: object, listen = false): Promise<INestApplication> 
   return app;
 }
 
-const foreignSigner = (claims: object, opts: object = {}) =>
-  new JwtService({ privateKey: serverOptions.privateKey }).signAsync(claims, {
-    algorithm: 'RS256',
-    issuer: 'test-issuer',
-    audience: 'test-audience',
-    ...opts,
-  });
+/** A token signed by the issuer's key but not issued by AuthenticationService. */
+const foreignSigner = (overrides: Record<string, unknown>, header?: Record<string, unknown>) =>
+  signRaw(claims(overrides), { header });
 
 describe('issuer application', () => {
   @Module({
@@ -122,13 +128,10 @@ describe('issuer application', () => {
   });
 
   it.each([
-    ['wrong issuer', { issuer: 'evil' }],
-    ['wrong audience', { audience: 'other-api' }],
+    ['wrong issuer', { iss: 'evil' }],
+    ['wrong audience', { aud: 'other-api' }],
   ])('rejects a token with %s', async (_, opts) => {
-    const token = await foreignSigner(
-      { sub: 'u1', token_use: 'access' },
-      { expiresIn: '5m', ...opts },
-    );
+    const token = await foreignSigner({ token_use: 'access', ...opts });
     await request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' }).expect(401);
   });
 
@@ -140,8 +143,7 @@ describe('issuer application', () => {
 });
 
 describe('resource server validating via the issuer JWKS', () => {
-  // Passport strategies are process-global and both modules register 'jwt'
-  // (renamed in phase 2), so the issuer here only signs and serves the JWKS.
+  // The issuer only signs and serves the JWKS here; one app with both modules is in guards.spec.
   @Module({ imports: [AuthenticationModule.register(serverOptions)] })
   class IssuerApp {}
 
@@ -191,7 +193,7 @@ describe('resource server validating via the issuer JWKS', () => {
   });
 
   it('rejects a token without exp', async () => {
-    const token = await foreignSigner({ sub: 'u1' });
+    const token = await foreignSigner({ token_use: 'access', exp: undefined });
     await request(resource.getHttpServer())
       .get('/orders')
       .auth(token, { type: 'bearer' })
@@ -201,7 +203,7 @@ describe('resource server validating via the issuer JWKS', () => {
   it('rejects tokens with unknown kid without breaking valid ones', async () => {
     const junk = await Promise.all(
       Array.from({ length: 10 }, (_, i) =>
-        foreignSigner({ sub: 'x' }, { expiresIn: '5m', keyid: `random-${i}` }),
+        foreignSigner({ sub: 'x', token_use: 'access' }, { kid: `random-${i}` }),
       ),
     );
     for (const token of junk) {
@@ -215,5 +217,325 @@ describe('resource server validating via the issuer JWKS', () => {
       .get('/orders')
       .auth(valid, { type: 'bearer' })
       .expect(200);
+  });
+});
+
+/** Starts a listening app and counts the requests that hit its JWKS route. */
+async function startIssuer(
+  module: object,
+): Promise<{ app: INestApplication; jwksUrl: string; hits: () => number }> {
+  const ref = await Test.createTestingModule({ imports: [module as never] }).compile();
+  const app = ref.createNestApplication({ logger: false });
+  let hits = 0;
+  app.use((req: { path: string }, _res: unknown, next: () => void) => {
+    if (req.path === '/.well-known/jwks.json') hits += 1;
+    next();
+  });
+  await app.listen(0, '127.0.0.1');
+  const jwksUrl = `${await app.getUrl()}/.well-known/jwks.json`.replace('[::1]', '127.0.0.1');
+  return { app, jwksUrl, hits: () => hits };
+}
+
+const clientModule = (jwksUrl: string, algorithms?: ('ES256' | 'RS256' | 'Ed25519')[]) => {
+  @Module({
+    imports: [
+      AuthenticationClientModule.register({
+        jwksUrl,
+        allowInsecureJwksUrl: true, // local http test server
+        algorithms,
+        issuer: 'test-issuer',
+        audience: 'test-audience',
+      }),
+    ],
+    controllers: [ResourceController],
+  })
+  class ResourceApp {}
+  return ResourceApp;
+};
+
+const get = (app: INestApplication, path: string, token: string) =>
+  request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' });
+
+describe('key rotation end to end', () => {
+  const GRACE_MS = 60_000;
+  let clock = 1_000_000;
+  let store: MemoryKeyStore;
+  let issuer: INestApplication;
+  let resource: INestApplication;
+  let auth: AuthenticationService;
+  let jwksHits: () => number;
+
+  beforeAll(async () => {
+    store = await MemoryKeyStore.generate({ gracePeriodMs: GRACE_MS, now: () => clock });
+    @Module({
+      imports: [
+        AuthenticationModule.register({
+          keyStore: store,
+          issuer: 'test-issuer',
+          audience: 'test-audience',
+          accessTokenExpiresIn: '15m',
+          refreshTokenExpiresIn: '7d',
+        }),
+      ],
+      controllers: [IssuerController],
+    })
+    class IssuerApp {}
+    const started = await startIssuer(IssuerApp);
+    issuer = started.app;
+    jwksHits = started.hits;
+    auth = issuer.get(AuthenticationService);
+    resource = await start(clientModule(started.jwksUrl));
+  });
+  afterAll(async () => {
+    await resource.close();
+    await issuer.close();
+  });
+
+  const kids = async (): Promise<string[]> => {
+    const res = await request(issuer.getHttpServer()).get('/.well-known/jwks.json').expect(200);
+    return res.body.keys.map((k: { kid: string }) => k.kid);
+  };
+
+  it('rotates without downtime: the client accepts the new key with no new JWKS fetch', async () => {
+    const tokenA = await auth.signAccessToken({ sub: 'a' });
+    await get(resource, '/orders', tokenA).expect(200);
+    const fetchedBefore = jwksHits();
+    expect(fetchedBefore).toBe(1);
+
+    await store.rotate();
+    const tokenB = await auth.signAccessToken({ sub: 'b' });
+    expect(tokenB.split('.')[0]).not.toBe(tokenA.split('.')[0]); // different kid
+
+    const res = await get(resource, '/orders', tokenB).expect(200);
+    expect(res.body).toEqual({ owner: 'b' });
+    // Token A (retiring key) still validates on the client's cached set.
+    await get(resource, '/orders', tokenA).expect(200);
+    expect(jwksHits()).toBe(fetchedBefore);
+  });
+
+  it('after gracePeriodMs, token A is rejected by the issuer guard and its kid leaves the JWKS', async () => {
+    const tokenA = await auth.signAccessToken({ sub: 'a' });
+    const kidA = JSON.parse(Buffer.from(tokenA.split('.')[0], 'base64url').toString()).kid;
+    await store.rotate();
+    expect(await kids()).toContain(kidA);
+    await get(issuer, '/me', tokenA).expect(200); // retiring: still accepted
+
+    clock += GRACE_MS + 1;
+    await get(issuer, '/me', tokenA).expect(401);
+    expect(await kids()).not.toContain(kidA);
+    const fresh = await auth.signAccessToken({ sub: 'a' });
+    await get(issuer, '/me', fresh).expect(200);
+  });
+});
+
+describe('token_use separation across guards', () => {
+  @Module({
+    imports: [AuthenticationModule.register(serverOptions)],
+    controllers: [IssuerController],
+  })
+  class IssuerApp {}
+
+  let issuer: INestApplication;
+  let resource: INestApplication;
+  let auth: AuthenticationService;
+  beforeAll(async () => {
+    const started = await startIssuer(IssuerApp);
+    issuer = started.app;
+    auth = issuer.get(AuthenticationService);
+    resource = await start(clientModule(started.jwksUrl));
+  });
+  afterAll(async () => {
+    await resource.close();
+    await issuer.close();
+  });
+
+  it('the client guard rejects a refresh token and the refresh guard rejects an access token', async () => {
+    const refresh = await auth.signRefreshToken({ sub: 'u1' });
+    const access = await auth.signAccessToken({ sub: 'u1' });
+    await get(resource, '/orders', refresh).expect(401);
+    await get(resource, '/orders', access).expect(200);
+    await request(issuer.getHttpServer())
+      .post('/refresh')
+      .send({ refresh_token: access })
+      .expect(401);
+    await request(issuer.getHttpServer())
+      .post('/refresh')
+      .send({ refresh_token: refresh })
+      .expect(201);
+  });
+});
+
+describe('ES256 and RS256 issuers', () => {
+  const ecPair = (): PemPair =>
+    generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  const issuerModule = (pair: PemPair, alg: 'ES256' | 'RS256') => {
+    @Module({
+      imports: [
+        AuthenticationModule.register({
+          keys: [{ privateKey: pair.privateKey, alg }],
+          issuer: 'test-issuer',
+          audience: 'test-audience',
+          accessTokenExpiresIn: '15m',
+          refreshTokenExpiresIn: '7d',
+        }),
+      ],
+    })
+    class App {}
+    return App;
+  };
+
+  const ec = ecPair();
+  const rsa = rsaPair();
+  let es: Awaited<ReturnType<typeof startIssuer>>;
+  let rs: Awaited<ReturnType<typeof startIssuer>>;
+  let clientEs: INestApplication;
+  let clientBoth: INestApplication;
+
+  beforeAll(async () => {
+    es = await startIssuer(issuerModule(ec, 'ES256'));
+    rs = await startIssuer(issuerModule(rsa, 'RS256'));
+    clientEs = await start(clientModule(es.jwksUrl, ['ES256']));
+    @Module({
+      imports: [
+        AuthenticationClientModule.register({
+          keys: [
+            { publicKey: ec.publicKey, alg: 'ES256' },
+            { publicKey: rsa.publicKey, alg: 'RS256' },
+          ],
+          algorithms: ['ES256', 'RS256'],
+          issuer: 'test-issuer',
+          audience: 'test-audience',
+        }),
+      ],
+      controllers: [ResourceController],
+    })
+    class BothApp {}
+    clientBoth = await start(BothApp);
+  });
+  afterAll(async () => {
+    await clientEs.close();
+    await clientBoth.close();
+    await es.app.close();
+    await rs.app.close();
+  });
+
+  it('a client restricted to ES256 accepts ES256 and rejects RS256', async () => {
+    const esToken = await es.app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+    const rsToken = await rs.app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+    await get(clientEs, '/orders', esToken).expect(200);
+    await get(clientEs, '/orders', rsToken).expect(401);
+  });
+
+  it('a client allowing both algorithms accepts tokens from both issuers', async () => {
+    const esToken = await es.app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+    const rsToken = await rs.app.get(AuthenticationService).signAccessToken({ sub: 'u2' });
+    await get(clientBoth, '/orders', esToken).expect(200);
+    await get(clientBoth, '/orders', rsToken).expect(200);
+  });
+});
+
+describe('guarded controller in a feature module that does not import the auth module', () => {
+  @Controller('feature')
+  class FeatureIssuerController {
+    @Get()
+    @UseGuards(JwtAuthGuard)
+    me(@GetUser('sub') sub: string) {
+      return { sub };
+    }
+  }
+  @Module({ controllers: [FeatureIssuerController] })
+  class IssuerFeatureModule {}
+
+  @Controller('feature')
+  class FeatureClientController {
+    @Get()
+    @UseGuards(JwtClientAuthGuard)
+    me(@GetUser('sub') sub: string) {
+      return { sub };
+    }
+  }
+  @Module({ controllers: [FeatureClientController] })
+  class ClientFeatureModule {}
+
+  it('AuthenticationModule: boots, 401 without token, 200 with one', async () => {
+    @Module({ imports: [AuthenticationModule.register(serverOptions), IssuerFeatureModule] })
+    class AppModule {}
+    const app = await start(AppModule);
+    try {
+      await request(app.getHttpServer()).get('/feature').expect(401);
+      const token = await app.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const res = await get(app, '/feature', token).expect(200);
+      expect(res.body).toEqual({ sub: 'u1' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('AuthenticationClientModule: boots, 401 without token, 200 with one', async () => {
+    @Module({ imports: [AuthenticationClientModule.register(clientOptions), ClientFeatureModule] })
+    class AppModule {}
+    const app = await start(AppModule);
+    try {
+      await request(app.getHttpServer()).get('/feature').expect(401);
+      const token = await signRaw(claims({ token_use: 'access' }));
+      const res = await get(app, '/feature', token).expect(200);
+      expect(res.body).toEqual({ sub: 'u1' });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('one registration per application', () => {
+  const issuerReg = (issuer: string) => AuthenticationModule.register({ ...serverOptions, issuer });
+  const clientReg = (issuer: string) =>
+    AuthenticationClientModule.register({ ...clientOptions, issuer });
+  const featureWith = (imported: object) => {
+    @Module({ imports: [imported as never] })
+    class Feature {}
+    return Feature;
+  };
+  const boot = async (...imports: object[]) => {
+    @Module({ imports: imports as never[] })
+    class AppModule {}
+    const app = await start(AppModule);
+    await app.close();
+  };
+
+  it('two AuthenticationClientModule registrations in feature modules fail boot', async () => {
+    await expect(boot(featureWith(clientReg('X')), featureWith(clientReg('Y')))).rejects.toThrow(
+      /AuthenticationClientModule is registered more than once/,
+    );
+  });
+
+  it('two AuthenticationModule registrations fail boot', async () => {
+    await expect(boot(featureWith(issuerReg('X')), featureWith(issuerReg('Y')))).rejects.toThrow(
+      /AuthenticationModule is registered more than once/,
+    );
+  });
+
+  it('one issuer plus one client boots, and separate apps in one process each boot', async () => {
+    await expect(boot(issuerReg('X'), clientReg('X'))).resolves.toBeUndefined();
+    await expect(boot(issuerReg('X'), clientReg('X'))).resolves.toBeUndefined();
+  });
+});
+
+describe('unreachable jwksUrl', () => {
+  it('logs a warning and answers 401', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    // Port 1 on loopback refuses connections.
+    const app = await start(clientModule('http://127.0.0.1:1/.well-known/jwks.json'));
+    try {
+      const token = await signRaw(claims({ token_use: 'access' }));
+      await get(app, '/orders', token).expect(401);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('JWKS refresh failed'));
+    } finally {
+      warn.mockRestore();
+      await app.close();
+    }
   });
 });

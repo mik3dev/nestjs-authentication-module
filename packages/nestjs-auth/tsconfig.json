@@ -1,8 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
-    "noEmit": true
+    "noEmit": true,
+    // Typecheck against auth-crypto's source, so no build is needed first.
+    "paths": { "@mik3dev/auth-crypto": ["../auth-crypto/src/index.ts"] }
   },
   "include": ["src"]
 }

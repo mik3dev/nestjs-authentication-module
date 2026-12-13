@@ -4,8 +4,7 @@ const { generateKeyPairSync } = require('node:crypto');
 
 function generateKeys() {
   // Generated per run: never commit key material.
-  return generateKeyPairSync('rsa', {
-    modulusLength: 2048,
+  return generateKeyPairSync('ed25519', {
     publicKeyEncoding: { type: 'spki', format: 'pem' },
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
@@ -14,28 +13,41 @@ function generateKeys() {
 async function buildApp({ common, core, auth }) {
   const { publicKey, privateKey } = generateKeys();
 
+  // Two guarded routes in one app: the issuer's (/me) and the resource server's (/orders).
   class MeController {
     me(user) {
       return user;
     }
+    orders(user) {
+      return user;
+    }
   }
   const proto = MeController.prototype;
-  const desc = Object.getOwnPropertyDescriptor(proto, 'me');
   common.Controller()(MeController);
-  common.Get('me')(proto, 'me', desc);
-  common.UseGuards(auth.JwtAuthGuard)(proto, 'me', desc);
-  auth.GetUser()(proto, 'me', 0);
+  for (const [method, guard] of [
+    ['me', auth.JwtAuthGuard],
+    ['orders', auth.JwtClientAuthGuard],
+  ]) {
+    const desc = Object.getOwnPropertyDescriptor(proto, method);
+    common.Get(method)(proto, method, desc);
+    common.UseGuards(guard)(proto, method, desc);
+    auth.GetUser()(proto, method, 0);
+  }
 
   class AppModule {}
   common.Module({
     imports: [
       auth.AuthenticationModule.register({
-        privateKey,
-        publicKey,
+        keys: [{ privateKey }],
         issuer: 'compat',
         audience: 'compat',
         accessTokenExpiresIn: '5m',
         refreshTokenExpiresIn: '1d',
+      }),
+      auth.AuthenticationClientModule.register({
+        keys: [{ publicKey }],
+        issuer: 'compat',
+        audience: 'compat',
       }),
     ],
     controllers: [MeController],

@@ -1,37 +1,114 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
-import { Injectable, Module } from '@nestjs/common';
+import { Injectable, Logger, Module } from '@nestjs/common';
+import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
-import { JwtStrategy } from './strategies/jwt.strategy';
-import { RefreshStrategy } from './strategies/refresh.strategy';
+import { JwtAuthGuard, JwtRefreshGuard } from './guards';
 import { JwksController } from './jwks.controller';
-import { serverOptions } from './__fixtures__/keys';
+import { rsaPair, serverOptions, testPair } from './__fixtures__/keys';
+import { bearer } from './__fixtures__/tokens';
+
+const payloadOf = (token: string) =>
+  JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as Record<string, unknown>;
+const headerOf = (token: string) =>
+  JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()) as Record<string, unknown>;
+const context = (req: object) => ({ switchToHttp: () => ({ getRequest: () => req }) }) as never;
+
+const compile = (dynamicModule: object) =>
+  Test.createTestingModule({ imports: [dynamicModule as never] }).compile();
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('AuthenticationModule', () => {
   describe('register', () => {
-    it('provides service, JwtService and strategies', async () => {
-      const module = await Test.createTestingModule({
-        imports: [AuthenticationModule.register(serverOptions)],
-      }).compile();
-
+    it('provides the service and both guards', async () => {
+      const module = await compile(AuthenticationModule.register(serverOptions));
       expect(module.get(AuthenticationService)).toBeInstanceOf(AuthenticationService);
-      expect(module.get(JwtService)).toBeInstanceOf(JwtService);
-      expect(module.get(JwtStrategy)).toBeInstanceOf(JwtStrategy);
-      expect(module.get(RefreshStrategy)).toBeInstanceOf(RefreshStrategy);
+      expect(module.get(JwtAuthGuard)).toBeInstanceOf(JwtAuthGuard);
+      expect(module.get(JwtRefreshGuard)).toBeInstanceOf(JwtRefreshGuard);
     });
 
-    it('signs tokens verifiable with the public key', async () => {
-      const module = await Test.createTestingModule({
-        imports: [AuthenticationModule.register(serverOptions)],
-      }).compile();
+    it('signs tokens its own guard accepts and its JWKS publishes', async () => {
+      const module = await compile(AuthenticationModule.register(serverOptions));
       const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
-      const payload = await module.get(JwtService).verifyAsync(token, {
-        publicKey: serverOptions.publicKey,
-        algorithms: ['RS256'],
-      });
-      expect(payload).toMatchObject({ sub: 'u1', iss: 'test-issuer', aud: 'test-audience' });
+      const req: { headers: object; user?: unknown } = bearer(token);
+      await expect(module.get(JwtAuthGuard).canActivate(context(req))).resolves.toBe(true);
+      expect(req.user).toMatchObject({ sub: 'u1', iss: 'test-issuer', aud: 'test-audience' });
+
+      const { keys } = await module.get(JwksController).getJwks();
+      expect(keys.map(k => k.kid)).toEqual([headerOf(token).kid]);
+    });
+
+    it('uses a provided keyStore and follows its rotation', async () => {
+      const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+      const module = await compile(
+        AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore }),
+      );
+      const service = module.get(AuthenticationService);
+      const old = await service.signAccessToken({ sub: 'u1' });
+
+      const promoted = await keyStore.rotate();
+      const fresh = await service.signAccessToken({ sub: 'u1' });
+      expect(headerOf(fresh).kid).toBe(promoted.kid);
+      // Tokens of the retiring key stay valid during the grace period.
+      for (const token of [old, fresh]) {
+        await expect(module.get(JwtAuthGuard).canActivate(context(bearer(token)))).resolves.toBe(
+          true,
+        );
+      }
+    });
+
+    it('a keyStore whose getVerificationKeys rejects at request time: 401 and one throttled Logger.warn', async () => {
+      const inner = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+      let down = false;
+      const keyStore: KeyStore = {
+        getActiveSigningKey: () => inner.getActiveSigningKey(),
+        getVerificationKeys: () =>
+          down ? Promise.reject(new Error('kms down: secret-detail')) : inner.getVerificationKeys(),
+      };
+      const module = await compile(
+        AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore }),
+      );
+      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const guard = module.get(JwtAuthGuard);
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const resolutionLogs = () =>
+        warn.mock.calls.filter(args => String(args[0]).includes('Key resolution failed'));
+      let clock = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+      down = true;
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      expect(resolutionLogs()).toEqual([['Key resolution failed']]);
+
+      clock += 29_000; // a second failure within 30 s does not log again
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      expect(resolutionLogs()).toHaveLength(1);
+
+      clock += 2_000; // past the window: logged again
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      expect(resolutionLogs()).toHaveLength(2);
+
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(token);
+      expect(logged).not.toContain('secret-detail');
+      expect(logged).not.toContain('PRIVATE KEY');
+
+      down = false; // recovery: valid again, nothing more logged
+      await expect(guard.canActivate(context(bearer(token)))).resolves.toBe(true);
+      expect(resolutionLogs()).toHaveLength(2);
+    });
+
+    it('an invalid token does not log a key resolution failure', async () => {
+      const module = await compile(AuthenticationModule.register(serverOptions));
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await expect(module.get(JwtAuthGuard).canActivate(context(bearer('a.b.c')))).rejects.toThrow(
+        'Unauthorized',
+      );
+      expect(warn).not.toHaveBeenCalled();
     });
 
     it('throws synchronously on invalid options', () => {
@@ -45,14 +122,82 @@ describe('AuthenticationModule', () => {
       expect(dynamic.controllers).toEqual([JwksController]);
       expect(dynamic.providers).not.toContain(JwksController);
     });
+
+    it('boot fails for an invalid key in keys (KeyError surfaced at boot)', async () => {
+      const boot = compile(
+        AuthenticationModule.register({ ...serverOptions, keys: [{ privateKey: 'not-a-key' }] }),
+      );
+      await expect(boot).rejects.toBeInstanceOf(KeyError);
+      await expect(boot).rejects.not.toThrow('not-a-key');
+    });
+
+    describe('custom keyStore boot checks', () => {
+      const bootWith = async (build: (good: ManagedKey) => KeyStore) => {
+        const mem = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+        const good = await mem.getActiveSigningKey();
+        return compile(
+          AuthenticationModule.register({
+            ...serverOptions,
+            keys: undefined,
+            keyStore: build(good),
+          }),
+        );
+      };
+
+      it('rejects duplicate verification kids', async () => {
+        const boot = bootWith(good => ({
+          getActiveSigningKey: async () => good,
+          getVerificationKeys: async () => [good, good],
+        }));
+        await expect(boot).rejects.toBeInstanceOf(KeyError);
+      });
+
+      it('rejects an active key whose kid is not in the verification keys', async () => {
+        const boot = bootWith(good => ({
+          getActiveSigningKey: async () => good,
+          getVerificationKeys: async () => [],
+        }));
+        await expect(boot).rejects.toBeInstanceOf(KeyError);
+      });
+
+      it('rejects an active key without a privateKey', async () => {
+        const boot = bootWith(good => {
+          const pubOnly = { ...good, privateKey: undefined } as ManagedKey;
+          return {
+            getActiveSigningKey: async () => pubOnly,
+            getVerificationKeys: async () => [pubOnly],
+          };
+        });
+        await expect(boot).rejects.toBeInstanceOf(KeyError);
+      });
+    });
+
+    it('boot fails for keys without an active signing key', async () => {
+      await expect(
+        compile(
+          AuthenticationModule.register({
+            ...serverOptions,
+            keys: [{ publicKey: testPair.publicKey }],
+          }),
+        ),
+      ).rejects.toThrow(/privateKey/);
+    });
+
+    it('boot logs a warning for RSA 2048', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const rsa = rsaPair(2048);
+      await compile(AuthenticationModule.register({ ...serverOptions, keys: [rsa] }));
+
+      const logged = warn.mock.calls.map(args => String(args[0]));
+      expect(logged).toEqual([expect.stringMatching(/RSA modulus is 2048 bits; 3072/)]);
+      expect(logged.join()).not.toContain('PRIVATE KEY');
+    });
   });
 
   describe('registerAsync', () => {
     it('calls the factory exactly once', async () => {
       const useFactory = vi.fn(() => serverOptions);
-      await Test.createTestingModule({
-        imports: [AuthenticationModule.registerAsync({ useFactory })],
-      }).compile();
+      await compile(AuthenticationModule.registerAsync({ useFactory }));
       expect(useFactory).toHaveBeenCalledTimes(1);
     });
 
@@ -66,45 +211,38 @@ describe('AuthenticationModule', () => {
       @Module({ providers: [ConfigService], exports: [ConfigService] })
       class ConfigModule {}
 
-      const module = await Test.createTestingModule({
-        imports: [
-          AuthenticationModule.registerAsync({
-            imports: [ConfigModule],
-            inject: [ConfigService],
-            useFactory: (config: ConfigService) => ({
-              ...serverOptions,
-              issuer: config.get('ISSUER'),
-            }),
+      const module = await compile(
+        AuthenticationModule.registerAsync({
+          imports: [ConfigModule],
+          inject: [ConfigService],
+          useFactory: (config: ConfigService) => ({
+            ...serverOptions,
+            issuer: config.get('ISSUER'),
           }),
-        ],
-      }).compile();
+        }),
+      );
 
       const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
-      const payload = module.get(JwtService).decode<{ iss: string }>(token);
-      expect(payload.iss).toBe('from-config');
+      expect(payloadOf(token).iss).toBe('from-config');
     });
 
     it('fails boot when the factory returns invalid options', async () => {
       await expect(
-        Test.createTestingModule({
-          imports: [
-            AuthenticationModule.registerAsync({
-              useFactory: () => ({ ...serverOptions, audience: '' }),
-            }),
-          ],
-        }).compile(),
+        compile(
+          AuthenticationModule.registerAsync({
+            useFactory: () => ({ ...serverOptions, audience: '' }),
+          }),
+        ),
       ).rejects.toThrow('audience');
     });
 
     it('fails boot when the factory rejects', async () => {
       await expect(
-        Test.createTestingModule({
-          imports: [
-            AuthenticationModule.registerAsync({
-              useFactory: () => Promise.reject(new Error('secret manager down')),
-            }),
-          ],
-        }).compile(),
+        compile(
+          AuthenticationModule.registerAsync({
+            useFactory: () => Promise.reject(new Error('secret manager down')),
+          }),
+        ),
       ).rejects.toThrow('secret manager down');
     });
   });

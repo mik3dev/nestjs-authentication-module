@@ -1,0 +1,77 @@
+# @mik3dev/auth-crypto
+
+Framework-agnostic JWT key management and signing primitives built on [jose](https://github.com/panva/jose). No Nest dependency. Used by [`@mik3dev/nestjs-auth`](../nestjs-auth).
+
+Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`. `none`, `HS*` and the polymorphic `EdDSA` are never accepted.
+
+## Keys
+
+```typescript
+import { importKey, StaticKeyStore, MemoryKeyStore } from '@mik3dev/auth-crypto';
+
+const key = await importKey({ privateKey: pem }); // PEM or JWK JSON; alg inferred
+key.kid; // RFC 7638 SHA-256 thumbprint of the public JWK, always in the JWS header
+
+// A third-party key whose kid is not our thumbprint (for example a provider's JWKS entry):
+const provider = await importKey({ publicKey: providerPem, kid: 'provider-kid-1' });
+
+const store = await StaticKeyStore.create([
+  { privateKey: current, status: 'active' },
+  { publicKey: previous, status: 'retiring' },
+  { publicKey: upcoming, status: 'next' },
+]);
+```
+
+- `kid` precedence: the `kid` option, then a string `kid` in the JWK JSON, then the thumbprint. An empty, non-string or longer than 256 characters `kid` is a `KeyError`.
+- Key states: `next` (published, does not sign yet), `active` (signs and verifies), `retiring` (verifies only). Removing a key revokes it.
+- RSA keys below 2048 bits are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
+- `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })` creates an `active` and a `next` key; `rotate()` promotes `next`, retires the old key for `gracePeriodMs` and publishes a fresh `next`. A `retiring` key never keeps its `privateKey`. Keys live in memory only: lost on restart, not shared across instances.
+
+## Signing and verifying
+
+```typescript
+import { signJwt, verifyJwt, keyStoreResolver, localKeyResolver, SIGNING_ALGORITHMS } from '@mik3dev/auth-crypto';
+
+const token = await signJwt(await store.getActiveSigningKey(), { sub: 'u1' }, {
+  issuer: 'https://auth.example.com',
+  audience: 'orders-api',
+  expiresIn: '15m',
+});
+
+const claims = await verifyJwt(token, keyStoreResolver(store), {
+  issuer: 'https://auth.example.com',
+  audience: 'orders-api',
+  algorithms: SIGNING_ALGORITHMS,
+});
+```
+
+`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. Failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the resolver itself fails (a key store throws), the cause name is `KeyResolutionError`; a `RemoteJwks` with no usable cached set gives `JwksUnavailable`. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
+
+## Remote JWKS
+
+```typescript
+import { RemoteJwks } from '@mik3dev/auth-crypto';
+
+const jwks = new RemoteJwks('https://auth.example.com/.well-known/jwks.json', {
+  algorithms: ['Ed25519'],
+  onRefreshError: error => logger.warn(error),
+});
+await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'] });
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `algorithms` | whole allow-list | Algorithms a fetched key and a token header may use |
+| `allowInsecureUrl` | `false` | Allow an `http:` URL (local development only). Without it only `https:` is accepted; other schemes are always refused |
+| `cooldownMs` | 30 s | Minimum time between two fetches, whatever kids tokens carry |
+| `maxAgeMs` | 10 min | Age after which the set is refreshed in the background (known kids never wait) |
+| `maxStaleMs` | 1 h | Fail closed: after this long without a successful refresh the set is dropped and tokens are rejected until a refresh works |
+| `timeoutMs` | 5 s | Abort a slower fetch |
+| `maxBytes` | 64 KiB | Reject a larger body |
+| `onRefreshError` | none | Called when a fetch fails, also at cold start, at most once per cooldown. The error never contains the URL or response content |
+
+Notes:
+
+- The token must carry a `kid`. Keys without `kid`, with `alg` missing or outside `algorithms`, with `use` other than `sig`, with `key_ops` lacking `verify`, with private members, or with a duplicate `kid` are skipped. Some providers (for example Microsoft Entra ID) omit `alg` from their JWKS; use local keys for those.
+- Redirects are refused. A response with no usable keys is a failure, never an empty success.
+- Rotation interval must exceed the client cache time (10 min cache + any HTTP cache on the endpoint, at least 15 min in total): rotating faster defeats the `next` pre-publication.

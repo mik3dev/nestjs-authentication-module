@@ -1,0 +1,287 @@
+import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { calculateJwkThumbprint } from 'jose';
+import { describe, expect, it } from 'vitest';
+import { ecPem, ed25519Pem, rsaPem, toJwkJson } from './__fixtures__/keys';
+import { DEFAULT_ALGORITHM, SIGNING_ALGORITHMS } from './algorithms';
+import { KeyError } from './errors';
+import { importKey } from './keys';
+
+const rsa2048 = rsaPem(2048);
+const rsa3072 = rsaPem(3072);
+
+describe('algorithms', () => {
+  it('has the exact allow-list and Ed25519 default', () => {
+    expect([...SIGNING_ALGORITHMS]).toEqual(['Ed25519', 'ES256', 'ES384', 'PS256', 'RS256']);
+    expect(DEFAULT_ALGORITHM).toBe('Ed25519');
+  });
+});
+
+describe('importKey', () => {
+  it('imports an Ed25519 PEM pair, infers alg Ed25519, kid equals calculateJwkThumbprint(publicJwk)', async () => {
+    const pair = ed25519Pem();
+    const key = await importKey(pair);
+    const { kid, alg, use, ...members } = key.publicJwk;
+    expect(key.alg).toBe('Ed25519');
+    expect(key.status).toBe('active');
+    expect(key.privateKey).toBeDefined();
+    expect(alg).toBe('Ed25519');
+    expect(use).toBe('sig');
+    expect(kid).toBe(key.kid);
+    expect(kid).toBe(await calculateJwkThumbprint(members));
+  });
+
+  it('imports a private key alone and derives the public key', async () => {
+    const pair = ed25519Pem();
+    const key = await importKey({ privateKey: pair.privateKey });
+    expect(key.publicKey.export({ type: 'spki', format: 'pem' })).toBe(pair.publicKey);
+    expect(key.privateKey).toBeDefined();
+  });
+
+  it('imports a public key alone (verification-only key, no privateKey)', async () => {
+    const key = await importKey({ publicKey: ed25519Pem().publicKey, status: 'retiring' });
+    expect(key.privateKey).toBeUndefined();
+    expect(key.status).toBe('retiring');
+  });
+
+  it('accepts JWK JSON strings as well as PEM', async () => {
+    const pair = ecPem('P-256');
+    const fromPem = await importKey(pair);
+    const fromJwk = await importKey({
+      privateKey: toJwkJson(createPrivateKey(pair.privateKey)),
+      publicKey: toJwkJson(createPublicKey(pair.publicKey)),
+    });
+    expect(fromJwk.kid).toBe(fromPem.kid);
+    const pubOnly = await importKey({ publicKey: toJwkJson(createPublicKey(pair.publicKey)) });
+    expect(pubOnly.kid).toBe(fromPem.kid);
+  });
+
+  it('infers ES256 for P-256 and ES384 for P-384', async () => {
+    expect((await importKey(ecPem('P-256'))).alg).toBe('ES256');
+    const es384 = await importKey(ecPem('P-384'));
+    expect(es384.alg).toBe('ES384');
+    expect(es384.publicJwk.crv).toBe('P-384');
+  });
+
+  it('infers RS256 for RSA and accepts explicit PS256', async () => {
+    expect((await importKey(rsa3072)).alg).toBe('RS256');
+    expect((await importKey({ ...rsa3072, alg: 'PS256' })).alg).toBe('PS256');
+  });
+
+  it('rejects a key whose type does not match alg', async () => {
+    await expect(importKey({ ...ed25519Pem(), alg: 'ES256' })).rejects.toThrow(KeyError);
+    await expect(importKey({ ...ed25519Pem(), alg: 'ES256' })).rejects.toThrow(
+      /does not match alg ES256/,
+    );
+    await expect(importKey({ ...ecPem('P-256'), alg: 'ES384' })).rejects.toThrow(
+      /does not match alg ES384/,
+    );
+    await expect(importKey({ ...rsa3072, alg: 'ES256' })).rejects.toThrow(
+      /does not match alg ES256/,
+    );
+  });
+
+  it('rejects EC curves outside the allow-list', async () => {
+    await expect(importKey(ecPem('secp256k1'))).rejects.toThrow(KeyError);
+  });
+
+  it('rejects RSA < 2048', async () => {
+    await expect(importKey(rsaPem(1024))).rejects.toThrow(KeyError);
+    await expect(importKey(rsaPem(1024))).rejects.toThrow(/at least 2048/);
+  });
+
+  it('warns for RSA 2048 only', async () => {
+    const weak = await importKey(rsa2048);
+    expect(weak.warnings).toHaveLength(1);
+    expect(weak.warnings[0]).toMatch(/3072/);
+    expect((await importKey(rsa3072)).warnings).toEqual([]);
+  });
+
+  it('rejects a mismatched private/public pair', async () => {
+    const err = importKey({
+      privateKey: ed25519Pem().privateKey,
+      publicKey: ed25519Pem().publicKey,
+    });
+    await expect(err).rejects.toThrow(KeyError);
+    await expect(err).rejects.toThrow(/does not match/);
+  });
+
+  it('rejects an alg outside the allow-list', async () => {
+    const input = { ...ed25519Pem(), alg: 'HS256' as never };
+    await expect(importKey(input)).rejects.toThrow(KeyError);
+    await expect(importKey({ ...ed25519Pem(), alg: 'EdDSA' as never })).rejects.toThrow(KeyError);
+  });
+
+  it('rejects literal "\\n" sequences with a hint', async () => {
+    const pair = ed25519Pem();
+    const escaped = pair.privateKey.replace(/\n/g, '\\n');
+    const err = importKey({ privateKey: escaped });
+    await expect(err).rejects.toThrow(KeyError);
+    await expect(err).rejects.toThrow(
+      'privateKey contains literal "\\n" sequences; replace them with real newlines',
+    );
+    await expect(importKey({ publicKey: pair.publicKey.replace(/\n/g, '\\n') })).rejects.toThrow(
+      /publicKey contains literal/,
+    );
+  });
+
+  it('error messages never contain key material', async () => {
+    const ed = ed25519Pem();
+    const garbage =
+      '-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----';
+    const cases: Array<[string, Parameters<typeof importKey>[0]]> = [
+      ['type mismatch', { ...ed, alg: 'ES256' }],
+      ['curve', ecPem('secp256k1')],
+      ['small rsa', rsaPem(1024)],
+      ['pair mismatch', { privateKey: ed.privateKey, publicKey: ed25519Pem().publicKey }],
+      ['bad alg', { ...ed, alg: 'HS256' as never }],
+      ['literal newline', { privateKey: ed.privateKey.replace(/\n/g, '\\n') }],
+      ['garbage', { privateKey: garbage }],
+      ['bad json', { privateKey: '{"kty":"OKP","d":"' + 'Z'.repeat(60) + '"' }],
+    ];
+    for (const [name, input] of cases) {
+      const err = await importKey(input).then(
+        () => null,
+        (e: unknown) => e as Error,
+      );
+      expect(err, name).toBeInstanceOf(KeyError);
+      const msg = err!.message;
+      for (const value of [input.privateKey, input.publicKey]) {
+        if (!value) continue;
+        for (let i = 0; i + 40 <= value.length; i++) {
+          expect(msg.includes(value.slice(i, i + 40)), name).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('publicJwk carries only public members', async () => {
+    for (const pair of [ed25519Pem(), ecPem('P-256'), rsa3072]) {
+      const jwk = (await importKey(pair)).publicJwk as unknown as Record<string, unknown>;
+      for (const m of ['d', 'p', 'q', 'dp', 'dq', 'qi']) expect(jwk).not.toHaveProperty(m);
+      expect(jwk.kid).toEqual(expect.any(String));
+      expect(jwk.alg).toEqual(expect.any(String));
+      expect(jwk.use).toBe('sig');
+    }
+  });
+
+  it('rejects input with neither privateKey nor publicKey', async () => {
+    await expect(importKey({})).rejects.toThrow(KeyError);
+    await expect(importKey({})).rejects.toThrow(/privateKey or publicKey/);
+  });
+
+  it('rejects an invalid status and a non-key string', async () => {
+    await expect(importKey({ ...ed25519Pem(), status: 'revoked' as never })).rejects.toThrow(
+      /status/,
+    );
+    await expect(importKey({ publicKey: 'nope' })).rejects.toThrow(/not a valid/);
+    await expect(importKey({ publicKey: '' })).rejects.toThrow(/publicKey/);
+  });
+
+  it('rejects a symmetric JWK', async () => {
+    await expect(importKey({ publicKey: '{"kty":"oct","k":"AAAA"}' })).rejects.toThrow(KeyError);
+  });
+});
+
+describe('importKey: private key material in publicKey', () => {
+  const members = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'];
+
+  it('rejects a PKCS#8 PEM passed as publicKey, naming the field only', async () => {
+    const { privateKey } = ed25519Pem();
+    const err = await importKey({ publicKey: privateKey }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeyError);
+    expect((err as Error).message).toContain('publicKey');
+    expect((err as Error).message).not.toContain('PRIVATE KEY');
+    expect((err as Error).message).not.toContain(privateKey.split('\n')[1]);
+  });
+
+  it('rejects a private JWK passed as publicKey, naming the field only', async () => {
+    const jwk = toJwkJson(createPrivateKey(ed25519Pem().privateKey));
+    const d = (JSON.parse(jwk) as { d: string }).d;
+    const err = await importKey({ publicKey: jwk }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeyError);
+    expect((err as Error).message).toContain('publicKey');
+    expect((err as Error).message).not.toContain(d);
+  });
+
+  it.each(members)('rejects a publicKey JWK carrying member %s', async m => {
+    const pub = JSON.parse(toJwkJson(createPublicKey(ed25519Pem().publicKey))) as object;
+    await expect(importKey({ publicKey: JSON.stringify({ ...pub, [m]: 'AAAA' }) })).rejects.toThrow(
+      KeyError,
+    );
+  });
+
+  it('still accepts privateKey + matching publicKey', async () => {
+    await expect(importKey(ed25519Pem())).resolves.toBeDefined();
+  });
+
+  describe('kid', () => {
+    it('kid option overrides the thumbprint', async () => {
+      const key = await importKey({ ...ed25519Pem(), kid: 'my-kid' });
+      expect(key.kid).toBe('my-kid');
+      expect(key.publicJwk.kid).toBe('my-kid');
+    });
+
+    it("a JWK input's own kid is kept", async () => {
+      const pair = ed25519Pem();
+      const pub = JSON.parse(toJwkJson(createPublicKey(pair.publicKey))) as object;
+      const fromPublic = await importKey({
+        publicKey: JSON.stringify({ ...pub, kid: 'third-party' }),
+      });
+      expect(fromPublic.kid).toBe('third-party');
+      const priv = JSON.parse(toJwkJson(createPrivateKey(pair.privateKey))) as object;
+      const fromPrivate = await importKey({
+        privateKey: JSON.stringify({ ...priv, kid: 'from-private' }),
+      });
+      expect(fromPrivate.kid).toBe('from-private');
+    });
+
+    it('rejects privateKey and publicKey JWKs whose kids differ', async () => {
+      const pair = ed25519Pem();
+      const pub = JSON.parse(toJwkJson(createPublicKey(pair.publicKey))) as object;
+      const priv = JSON.parse(toJwkJson(createPrivateKey(pair.privateKey))) as object;
+      const input = {
+        privateKey: JSON.stringify({ ...priv, kid: 'a' }),
+        publicKey: JSON.stringify({ ...pub, kid: 'b' }),
+      };
+      const error = await importKey(input).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(KeyError);
+      expect((error as Error).message).toMatch(/kid/);
+      await expect(
+        importKey({ ...input, publicKey: JSON.stringify({ ...pub, kid: 'a' }) }),
+      ).resolves.toMatchObject({ kid: 'a' });
+    });
+
+    it('ignores a non-string JWK kid and falls back to the thumbprint', async () => {
+      const pub = JSON.parse(toJwkJson(createPublicKey(ed25519Pem().publicKey))) as object;
+      const key = await importKey({ publicKey: JSON.stringify({ ...pub, kid: 42 }) });
+      expect(key.kid).toBe(
+        await calculateJwkThumbprint({
+          kty: key.publicJwk.kty,
+          x: key.publicJwk.x,
+          crv: key.publicJwk.crv,
+        } as never),
+      );
+    });
+
+    it('kid option wins over the JWK kid', async () => {
+      const pub = JSON.parse(toJwkJson(createPublicKey(ed25519Pem().publicKey))) as object;
+      const key = await importKey({
+        publicKey: JSON.stringify({ ...pub, kid: 'jwk' }),
+        kid: 'option',
+      });
+      expect(key.kid).toBe('option');
+    });
+
+    it('rejects an empty, non-string or >256-char kid', async () => {
+      const pair = ed25519Pem();
+      for (const kid of ['', 42, null, {}, 'x'.repeat(257)]) {
+        await expect(importKey({ ...pair, kid: kid as never })).rejects.toThrow(/kid/);
+      }
+      const pub = JSON.parse(toJwkJson(createPublicKey(pair.publicKey))) as object;
+      await expect(importKey({ publicKey: JSON.stringify({ ...pub, kid: '' }) })).rejects.toThrow(
+        /kid/,
+      );
+      await expect(importKey({ ...pair, kid: 'x'.repeat(256) })).resolves.toBeDefined();
+    });
+  });
+});

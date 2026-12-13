@@ -6,7 +6,7 @@ export const TOKEN_USE_CLAIM = 'token_use';
 export type TokenUse = 'access' | 'refresh';
 
 /**
- * Which `token_use` a strategy accepts:
+ * Which `token_use` a verifier accepts:
  * - `access` / `refresh`: exactly that value (tokens from our own issuer).
  * - `not-refresh`: anything except `refresh` (resource servers that may also
  *   accept tokens from third-party issuers, which do not set the claim).
@@ -14,21 +14,17 @@ export type TokenUse = 'access' | 'refresh';
 export type TokenUseRule = TokenUse | 'not-refresh';
 
 /**
- * Claims every accepted token must carry. passport-jwt verifies `exp` only
- * when present, so a token without it would never expire.
+ * Claims every accepted token must carry. verifyJwt only checks that `sub` and `exp`
+ * are present, so their types are checked here, together with the `token_use` rule.
  */
-export function assertRequiredClaims(
-  payload: JwtPayload | undefined,
-  rule: TokenUseRule,
-): JwtPayload {
+export function assertRequiredClaims(payload: JwtPayload, rule: TokenUseRule): JwtPayload {
   if (
-    !payload ||
     typeof payload.sub !== 'string' ||
     payload.sub === '' ||
     typeof payload.exp !== 'number' ||
     !tokenUseAllowed(payload[TOKEN_USE_CLAIM], rule)
   ) {
-    throw new UnauthorizedException('Invalid token claims');
+    throw new UnauthorizedException('Unauthorized');
   }
   return payload;
 }

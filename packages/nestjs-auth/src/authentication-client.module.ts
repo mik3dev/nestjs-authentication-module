@@ -1,18 +1,79 @@
-import { DynamicModule, Module, Provider } from '@nestjs/common';
-import { PassportModule } from '@nestjs/passport';
+import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
+import { ModulesContainer } from '@nestjs/core';
+import {
+  assertDistinctKeys,
+  importKey,
+  localKeyResolver,
+  RemoteJwks,
+  SIGNING_ALGORITHMS,
+  type KeyInput,
+  type KeyResolver,
+  type ManagedKey,
+} from '@mik3dev/auth-crypto';
 import type { AuthClientModuleAsyncOptions, AuthClientModuleOptions } from './interfaces';
 import { assertAuthClientModuleOptions } from './options.validation';
-import { JwtClientStrategy } from './strategies/jwt-client.strategy';
 import { JwtClientAuthGuard } from './guards';
-import { AUTH_CLIENT_OPTIONS } from './tokens';
+import { fromBearerHeader } from './verification/extractors';
+import { logKeyWarnings } from './verification/key-warnings';
+import { TokenVerifier } from './verification/token-verifier';
+import { assertSingleRegistration } from './single-registration';
+import { AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER } from './tokens';
+
+/** Imports the configured public keys; bad keys and duplicate kids fail boot. */
+async function importPublicKeys(inputs: KeyInput[], logger: Logger): Promise<ManagedKey[]> {
+  const keys = await Promise.all(inputs.map(input => importKey(input)));
+  assertDistinctKeys(keys);
+  logKeyWarnings(logger, keys);
+  return keys;
+}
+
+async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVerifier> {
+  const logger = new Logger(AuthenticationClientModule.name);
+  const algorithms = o.algorithms ?? SIGNING_ALGORITHMS;
+  let resolver: KeyResolver;
+  if (o.jwksUrl !== undefined) {
+    resolver = new RemoteJwks(o.jwksUrl, {
+      algorithms,
+      allowInsecureUrl: o.allowInsecureJwksUrl === true,
+      onRefreshError: error =>
+        logger.warn(
+          `JWKS refresh failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+        ),
+    }).resolver;
+  } else {
+    resolver = localKeyResolver(await importPublicKeys(o.keys as KeyInput[], logger));
+  }
+  // Third-party issuers may omit token_use; refresh tokens are never accepted.
+  const rule = o.allowMissingTokenUse === true ? 'not-refresh' : 'access';
+  return new TokenVerifier(
+    resolver,
+    {
+      issuer: o.issuer,
+      audience: o.audience,
+      algorithms,
+      clockToleranceSec: o.clockToleranceSec,
+    },
+    rule,
+    fromBearerHeader,
+    logger,
+  );
+}
 
 /**
- * Resource-server module: validates tokens (local public key or remote JWKS)
+ * Resource-server module: validates tokens (local public keys or remote JWKS)
  * and never issues them.
  */
 @Module({})
 export class AuthenticationClientModule {
-  /** Registers the module with static options (validated immediately). */
+  /**
+   * Fails boot when the module is registered more than once in one application. Module classes
+   * are instantiated after the scan, so the container is complete and `compile()` fails too.
+   */
+  constructor(modules: ModulesContainer) {
+    assertSingleRegistration(modules, AuthenticationClientModule);
+  }
+
+  /** Registers the module with static options (shape validated immediately, keys at boot). */
   static register(options: AuthClientModuleOptions): DynamicModule {
     assertAuthClientModuleOptions(options);
     return AuthenticationClientModule.build(
@@ -43,17 +104,20 @@ export class AuthenticationClientModule {
   ): DynamicModule {
     return {
       module: AuthenticationClientModule,
-      imports: [PassportModule, ...imports],
+      // Global, like the Passport strategies it replaces: the guard works in any feature module.
+      global: true,
+      imports,
       providers: [
         optionsProvider,
         {
-          provide: JwtClientStrategy,
-          useFactory: (o: AuthClientModuleOptions) => new JwtClientStrategy(o),
+          provide: CLIENT_TOKEN_VERIFIER,
+          useFactory: createClientVerifier,
           inject: [AUTH_CLIENT_OPTIONS],
         },
         JwtClientAuthGuard,
       ],
-      exports: [JwtClientAuthGuard],
+      // The verifier token is exported so the guard resolves in every module's controllers.
+      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER],
     };
   }
 }
