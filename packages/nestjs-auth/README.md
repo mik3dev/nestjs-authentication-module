@@ -2,50 +2,39 @@
 
 > **Status: alpha.** The API will change before 1.0. See the [revamp design](../../docs/specs/2026-12-13-revamp-design.md).
 
-A comprehensive JWT authentication library for NestJS microservices that provides both token generation and validation capabilities.
+JWT authentication for NestJS services: an **issuer** module that signs and validates tokens and publishes a JWKS, and a **resource-server** module that only validates them.
 
-## Features
-
-- **JWT Authentication Server**: Generate and validate JWT tokens with RS256 algorithm
-- **JWT Authentication Client**: Validate tokens without generation capabilities
-- **JWKS Endpoint**: Expose public keys for client validation
-- **Guards**: Ready-to-use authentication guards for protecting routes
-- **Refresh Token Support**: Built-in refresh token handling
-- **User Decorators**: Type-safe decorators to access authenticated user data in controllers
+- RS256 access and refresh tokens, kept apart by a `token_use` claim
+- `/.well-known/jwks.json` endpoint (cacheable)
+- Remote JWKS validation with a flood-resistant key cache
+- Options validated at boot: misconfiguration fails fast instead of silently weakening checks
+- Guards and a `@GetUser()` decorator
 
 ## Installation
 
 ```bash
-pnpm add @mik3dev/nestjs-auth
+pnpm add @mik3dev/nestjs-auth @nestjs/jwt @nestjs/passport passport passport-jwt jwks-rsa
 # or
-npm install @mik3dev/nestjs-auth
+npm install @mik3dev/nestjs-auth @nestjs/jwt @nestjs/passport passport passport-jwt jwks-rsa
 ```
 
 Requires Node.js >= 22.12 and NestJS 11 or 12.
 
 ### Migrating from `nestjs-authentication-module`
 
-The package was renamed. Replace the import path; the API is unchanged in `1.0.0-alpha.0`:
+Change the import path, then check the breaking changes of `1.0.0-alpha`:
 
 ```diff
 - import { AuthenticationModule } from 'nestjs-authentication-module';
 + import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 ```
 
-## Usage
+- `accessTokenExpiresIn` and `refreshTokenExpiresIn` are required.
+- Options are validated at boot (see [Validation](#validation)).
+- Tokens must carry `sub` and `exp`. Access and refresh tokens are no longer interchangeable; refresh tokens issued by 0.x stop working.
+- `jwksUrl` must be `https` (or set `allowInsecureJwksUrl` for local development).
 
-This library can be used in two different ways:
-
-1. **Authentication Server**: For microservices that need to generate and validate JWT tokens (access and refresh tokens)
-2. **Authentication Client**: For microservices that only need to validate tokens
-
-### Authentication Server Usage
-
-For services that need to generate tokens (auth microservices), you have two options: synchronous and asynchronous registration.
-
-#### Synchronous Registration
-
-Use this when you have all configuration values available at module initialization time:
+## Issuer (auth service)
 
 ```typescript
 import { Module } from '@nestjs/common';
@@ -54,257 +43,156 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 @Module({
   imports: [
     AuthenticationModule.register({
-      privateKey: process.env.JWT_PRIVATE_KEY,
-      publicKey: process.env.JWT_PUBLIC_KEY,
-      issuer: 'auth-service',
-      audience: 'api',
+      privateKey: process.env.JWT_PRIVATE_KEY!, // RSA >= 2048 bits, PEM
+      publicKey: process.env.JWT_PUBLIC_KEY!,   // must match privateKey
+      issuer: 'https://auth.example.com',
+      audience: 'orders-api',                  // unique per service
       accessTokenExpiresIn: '15m',
-      refreshTokenExpiresIn: '7d'
+      refreshTokenExpiresIn: '7d',
     }),
   ],
 })
 export class AppModule {}
 ```
 
-#### Asynchronous Registration
-
-Use this when you need to dynamically resolve configuration from a service:
+With configuration from DI (the factory runs once):
 
 ```typescript
-import { Module } from '@nestjs/common';
-import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
-@Module({
-  imports: [
-    ConfigModule.forRoot(),
-    AuthenticationModule.registerAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: async (configService: ConfigService) => ({
-        privateKey: configService.get<string>('JWT_PRIVATE_KEY'),
-        publicKey: configService.get<string>('JWT_PUBLIC_KEY'),
-        issuer: configService.get<string>('JWT_ISSUER', 'auth-service'),
-        audience: configService.get<string>('JWT_AUDIENCE', 'api'),
-        accessTokenExpiresIn: configService.get<string>('JWT_EXPIRES_IN', '15m'),
-        refreshTokenExpiresIn: configService.get<string>('JWT_REFRESH_EXPIRES_IN', '7d')
-      }),
-    }),
-  ],
-})
-export class AppModule {}
+AuthenticationModule.registerAsync({
+  imports: [ConfigModule],
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    privateKey: config.getOrThrow('JWT_PRIVATE_KEY'),
+    publicKey: config.getOrThrow('JWT_PUBLIC_KEY'),
+    issuer: config.getOrThrow('JWT_ISSUER'),
+    audience: config.getOrThrow('JWT_AUDIENCE'),
+    accessTokenExpiresIn: '15m',
+    refreshTokenExpiresIn: '7d',
+  }),
+});
 ```
 
-Using the authentication service:
+### Issuing and refreshing tokens
 
 ```typescript
-import { Controller, Post, Body, Inject } from '@nestjs/common';
-import { AuthenticationService } from '@mik3dev/nestjs-auth';
+import { Controller, Get, Post, UseGuards } from '@nestjs/common';
+import {
+  AuthenticationService,
+  GetUser,
+  JwtAuthGuard,
+  JwtRefreshGuard,
+  type JwtPayload,
+} from '@mik3dev/nestjs-auth';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthenticationService) {}
+  constructor(private readonly auth: AuthenticationService) {}
 
   @Post('login')
-  async login(@Body() user: any) {
-    // Verify user credentials (implementation depends on your user service)
-    
-    // Generate tokens
-    const payload = { sub: user.id, username: user.username };
-    const { accessToken, refreshToken } = await this.authService.generateTokens(payload);
-
+  async login() {
+    const userId = '42'; // after verifying the user's credentials
     return {
-      access_token: accessToken,
-      refresh_token: refreshToken
+      access_token: await this.auth.signAccessToken({ sub: userId }),
+      refresh_token: await this.auth.signRefreshToken({ sub: userId }),
     };
   }
 
+  // Body: { "refresh_token": "<token>" }
   @Post('refresh')
-  async refresh(@Body() body: { refreshToken: string }) {
-    const { accessToken, refreshToken } = await this.authService.refreshTokens(body.refreshToken);
-    
-    return {
-      access_token: accessToken,
-      refresh_token: refreshToken
-    };
+  @UseGuards(JwtRefreshGuard)
+  async refresh(@GetUser('sub') sub: string) {
+    return { access_token: await this.auth.signAccessToken({ sub }) };
   }
-}
-```
 
-### Authentication Client Usage
-
-For services that only need to validate tokens, you can use either synchronous or asynchronous registration.
-
-#### Synchronous Registration
-
-Use this when your configuration is known at initialization time:
-
-```typescript
-import { Module } from '@nestjs/common';
-import { AuthenticationClientModule } from '@mik3dev/nestjs-auth';
-
-@Module({
-  imports: [
-    AuthenticationClientModule.register({
-      jwksUrl: 'https://auth-service.example.com/.well-known/jwks.json',
-      issuer: 'auth-service',
-      audience: 'api'
-    }),
-  ],
-})
-export class AppModule {}
-```
-
-#### Asynchronous Registration
-
-Use this when you need to dynamically resolve configuration from a service:
-
-```typescript
-import { Module } from '@nestjs/common';
-import { AuthenticationClientModule } from '@mik3dev/nestjs-auth';
-import { ConfigModule, ConfigService } from '@nestjs/config';
-
-@Module({
-  imports: [
-    ConfigModule.forRoot(),
-    AuthenticationClientModule.registerAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: async (configService: ConfigService) => ({
-        jwksUrl: configService.get<string>('JWKS_URL'),
-        issuer: configService.get<string>('JWT_ISSUER', 'auth-service'),
-        audience: configService.get<string>('JWT_AUDIENCE', 'api'),
-      }),
-    }),
-  ],
-})
-export class AppModule {}
-```
-
-Protecting routes with the JWT guard:
-
-```typescript
-import { Controller, Get, UseGuards } from '@nestjs/common';
-import { JwtClientAuthGuard } from '@mik3dev/nestjs-auth';
-
-@Controller('protected')
-export class ProtectedController {
-  @UseGuards(JwtClientAuthGuard)
-  @Get()
-  getProtectedResource() {
-    return { message: 'This route is protected by JWT authentication' };
-  }
-}
-```
-
-### Using the GetUser Decorator
-
-The library provides a convenient `GetUser` decorator to extract authenticated user information from requests with full type safety.
-
-#### Basic Usage
-
-```typescript
-import { Controller, Get, UseGuards } from '@nestjs/common';
-import { JwtAuthGuard, GetUser } from '@mik3dev/nestjs-auth';
-
-// Define your user payload type
-interface UserPayload {
-  sub: string;
-  username: string;
-  roles: string[];
-}
-
-@Controller('users')
-export class UserController {
+  @Get('me')
   @UseGuards(JwtAuthGuard)
-  @Get('profile')
-  getProfile(@GetUser<UserPayload>() user: UserPayload) {
+  me(@GetUser() user: JwtPayload) {
     return user;
   }
 }
 ```
 
-#### Accessing Specific Properties
+`signAccessToken` / `signRefreshToken` set `iss`, `aud`, `iat`, `exp` and `token_use` themselves; values for those claims in your payload are ignored.
 
-You can also extract specific properties from the user object:
-
-```typescript
-@UseGuards(JwtAuthGuard)
-@Get('username')
-getUsername(@GetUser<string>('username') username: string) {
-  return { username };
-}
-```
-
-## API Reference
-
-### AuthenticationModule
-
-The main module for services that generate and validate tokens.
+## Resource server
 
 ```typescript
-AuthenticationModule.registerAsync(options: AuthModuleAsyncOptions)
+import { AuthenticationClientModule } from '@mik3dev/nestjs-auth';
+
+AuthenticationClientModule.register({
+  jwksUrl: 'https://auth.example.com/.well-known/jwks.json', // or publicKey: '<PEM>'
+  issuer: 'https://auth.example.com',
+  audience: 'orders-api',
+});
 ```
 
-#### AuthModuleAsyncOptions
-
-| Property | Type | Description |
-|----------|------|-------------|
-| imports | Array | Optional NestJS modules to import |
-| inject | Array | Dependencies to inject into the factory |
-| useFactory | Function | Factory function that returns AuthModuleOptions |
-
-#### AuthModuleOptions
-
-| Property | Type | Description |
-|----------|------|-------------|
-| privateKey | string | RSA private key for signing tokens |
-| publicKey | string | RSA public key for verifying tokens |
-| issuer | string | JWT issuer claim |
-| audience | string | JWT audience claim |
-| expiresIn | string | Access token expiration (e.g. '15m') |
-| refreshExpiresIn | string | Refresh token expiration (e.g. '7d') |
-
-### AuthenticationClientModule
-
-Module for services that only validate tokens.
+`registerAsync` takes the same `imports` / `inject` / `useFactory` shape as above.
 
 ```typescript
-AuthenticationClientModule.registerAsync(options: AuthClientModuleAsyncOptions)
+@Get('orders')
+@UseGuards(JwtClientAuthGuard)
+orders(@GetUser('sub') userId: string) {}
 ```
 
-#### AuthClientModuleAsyncOptions
+The resource server rejects refresh tokens from this issuer and accepts third-party tokens that carry no `token_use` claim, as long as `iss`, `aud`, `sub`, `exp` and the signature check out.
 
-| Property | Type | Description |
-|----------|------|-------------|
-| imports | Array | Optional NestJS modules to import |
-| inject | Array | Dependencies to inject into the factory |
-| useFactory | Function | Factory function that returns AuthClientModuleOptions |
+The remote key set is cached for 10 minutes and refetched at most once every 30 seconds, so tokens with random `kid`s cannot exhaust the JWKS budget and lock out valid users.
 
-#### AuthClientModuleOptions
+## Validation
 
-| Property | Type | Description |
-|----------|------|-------------|
-| jwksUri | string | URI to the JWKS endpoint |
-| publicKey | string | Optional RSA public key if not using jwksUri |
-| issuer | string | JWT issuer to validate |
-| audience | string | JWT audience to validate |
+At boot (in `register`, or when the `registerAsync` factory resolves) the module throws if:
 
-### Decorators
+- `issuer` or `audience` is missing or empty (otherwise the `iss`/`aud` checks would be silently skipped)
+- a key is not a valid PEM, is not RSA, or is shorter than 2048 bits
+- `publicKey` does not match `privateKey`
+- the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
+- an `expiresIn` is missing or not positive
+- the resource server has neither `publicKey` nor `jwksUrl`, or `jwksUrl` is not `https` (unless `allowInsecureJwksUrl: true`)
 
-#### GetUser
+Error messages name the offending option and never include key material.
 
-A parameter decorator to easily extract the authenticated user from requests with type safety.
+## API
 
-```typescript
-function GetUser<T = any>(propertyPath?: string): ParameterDecorator
-```
+| Export | Purpose |
+|---|---|
+| `AuthenticationModule.register(options)` / `.registerAsync(asyncOptions)` | Issuer module |
+| `AuthenticationClientModule.register(options)` / `.registerAsync(asyncOptions)` | Resource-server module |
+| `AuthenticationService` | `signAccessToken(payload)`, `signRefreshToken(payload)` → `Promise<string>` |
+| `JwtAuthGuard` | Issuer routes, `Authorization: Bearer <access token>` |
+| `JwtRefreshGuard` | Refresh route, body field `refresh_token` |
+| `JwtClientAuthGuard` | Resource-server routes |
+| `@GetUser(property?)` | The validated payload, or one of its claims; `undefined` without a guard |
+| `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300` |
 
-| Parameter | Type | Description |
-|----------|------|-------------|
-| propertyPath | string | Optional path to a specific property of the user object |
+### `AuthModuleOptions`
 
-When used without arguments, returns the entire user object. When used with a property path, returns the specified property.
+| Option | Type | Notes |
+|---|---|---|
+| `privateKey` | `string` | RSA PEM, >= 2048 bits |
+| `publicKey` | `string` | RSA PEM matching `privateKey` |
+| `issuer` | `string` | `iss` claim |
+| `audience` | `string` | `aud` claim; use one per service |
+| `accessTokenExpiresIn` | `string \| number` | e.g. `'15m'` or seconds |
+| `refreshTokenExpiresIn` | `string \| number` | e.g. `'7d'` or seconds |
+
+### `AuthClientModuleOptions`
+
+| Option | Type | Notes |
+|---|---|---|
+| `publicKey` | `string?` | RSA PEM; alternative to `jwksUrl` |
+| `jwksUrl` | `string?` | https JWKS URL; wins if both are set |
+| `allowInsecureJwksUrl` | `boolean?` | Allow `http` JWKS; local development only |
+| `issuer` | `string` | Expected `iss` |
+| `audience` | `string` | Expected `aud` |
+
+## Known limitations (planned)
+
+- **Do not import `AuthenticationModule` and `AuthenticationClientModule` in the same app**, and do not define your own Passport strategy named `'jwt'`: strategy names are global in Passport and currently collide. Unique names land in phase 2.
+- Refresh tokens are stateless JWTs: no rotation, revocation or logout yet (phase 3, opaque rotating tokens).
+- One signing key with a fixed `kid`; key rotation and Ed25519 arrive with the phase 2 key store.
+- `@GetUser()` supports HTTP contexts only.
 
 ## License
 
