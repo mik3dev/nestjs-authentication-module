@@ -8,3 +8,9 @@ export {
 } from './algorithms';
 export { KeyError } from './errors';
 export { importKey, type KeyInput, type ManagedKey, type PublicJwk } from './keys';
+export {
+  MemoryKeyStore,
+  StaticKeyStore,
+  type KeyStore,
+  type MemoryKeyStoreOptions,
+} from './key-store';

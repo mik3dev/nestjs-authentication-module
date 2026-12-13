@@ -1,0 +1,179 @@
+import { generateKeyPair } from 'node:crypto';
+import { promisify } from 'node:util';
+import {
+  ALGORITHM_SPECS,
+  DEFAULT_ALGORITHM,
+  isSigningAlgorithm,
+  RECOMMENDED_RSA_MODULUS_LENGTH,
+  type KeyStatus,
+  type SigningAlgorithm,
+} from './algorithms';
+import { KeyError } from './errors';
+import { importKey, type KeyInput, type ManagedKey } from './keys';
+
+export interface KeyStore {
+  /** The key that signs new tokens: status 'active', always has a privateKey. */
+  getActiveSigningKey(): Promise<ManagedKey>;
+  /**
+   * Keys a verifier must accept and the JWKS must publish: next + active + unexpired retiring.
+   * Order: active, next, then retiring (newest first).
+   */
+  getVerificationKeys(): Promise<ManagedKey[]>;
+  /** Promotes the next key to active and returns it. Optional: static stores do not rotate. */
+  rotate?(): Promise<ManagedKey>;
+}
+
+const STATUS_ORDER: Readonly<Record<KeyStatus, number>> = { active: 0, next: 1, retiring: 2 };
+
+/** Immutable copy with a new status; the original object is never mutated. */
+function withStatus(key: ManagedKey, status: KeyStatus): ManagedKey {
+  return Object.freeze({ ...key, status });
+}
+
+/** Keys fixed at boot from configuration. Exactly one is active. */
+export class StaticKeyStore implements KeyStore {
+  private constructor(
+    private readonly active: ManagedKey,
+    private readonly all: readonly ManagedKey[],
+  ) {}
+
+  static async create(inputs: KeyInput[]): Promise<StaticKeyStore> {
+    if (!Array.isArray(inputs) || inputs.length === 0) {
+      throw new KeyError('at least one key is required');
+    }
+    const keys: ManagedKey[] = [];
+    for (const input of inputs) keys.push(Object.freeze(await importKey(input)));
+
+    const kids = new Set<string>();
+    for (const key of keys) {
+      if (kids.has(key.kid)) throw new KeyError('duplicate kid: the same key is configured twice');
+      kids.add(key.kid);
+    }
+
+    const actives = keys.filter(k => k.status === 'active');
+    if (actives.length !== 1) {
+      throw new KeyError(`exactly one active key is required, found ${actives.length}`);
+    }
+    const [active] = actives;
+    if (active.privateKey === undefined) {
+      throw new KeyError('the active key requires a privateKey to sign');
+    }
+
+    const sorted = [...keys].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
+    return new StaticKeyStore(active, Object.freeze(sorted));
+  }
+
+  async getActiveSigningKey(): Promise<ManagedKey> {
+    return this.active;
+  }
+
+  async getVerificationKeys(): Promise<ManagedKey[]> {
+    return [...this.all];
+  }
+}
+
+export interface MemoryKeyStoreOptions {
+  /** Default Ed25519. */
+  alg?: SigningAlgorithm;
+  /** How long a rotated-out key stays verifiable. Must be a finite number > 0. */
+  gracePeriodMs: number;
+  /** Clock, injectable for tests. Default `Date.now`. */
+  now?: () => number;
+}
+
+interface RetiringEntry {
+  readonly key: ManagedKey;
+  readonly retiredAt: number;
+}
+
+// promisify's overload resolution cannot express the PEM-encoded result type.
+const generateKeyPairAsync = promisify(generateKeyPair) as unknown as (
+  type: 'ed25519' | 'ec' | 'rsa',
+  options: object,
+) => Promise<{ privateKey: string }>;
+
+async function generatePrivatePem(alg: SigningAlgorithm): Promise<string> {
+  const spec = ALGORITHM_SPECS[alg];
+  const encoding = { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } } as const;
+  let privateKey: string;
+  if (spec.keyType === 'ed25519') {
+    ({ privateKey } = await generateKeyPairAsync('ed25519', encoding));
+  } else if (spec.keyType === 'ec') {
+    ({ privateKey } = await generateKeyPairAsync('ec', {
+      namedCurve: spec.curve as string,
+      ...encoding,
+    }));
+  } else {
+    ({ privateKey } = await generateKeyPairAsync('rsa', {
+      modulusLength: RECOMMENDED_RSA_MODULUS_LENGTH,
+      ...encoding,
+    }));
+  }
+  return privateKey;
+}
+
+/**
+ * Generates keys at boot and rotates them in memory.
+ *
+ * Rotation is zero-downtime: a `next` key is published in the verification set before it
+ * signs, so a verifier holding a slightly stale JWKS already knows the new active kid.
+ */
+// ponytail: in-memory keys are lost on restart and not shared across instances; use
+// StaticKeyStore or a KMS adapter in production.
+export class MemoryKeyStore implements KeyStore {
+  private constructor(
+    private readonly alg: SigningAlgorithm,
+    private readonly gracePeriodMs: number,
+    private readonly now: () => number,
+    private active: ManagedKey,
+    private next: ManagedKey,
+    private retiring: readonly RetiringEntry[],
+  ) {}
+
+  static async generate(options: MemoryKeyStoreOptions): Promise<MemoryKeyStore> {
+    const { gracePeriodMs } = options;
+    if (typeof gracePeriodMs !== 'number' || !Number.isFinite(gracePeriodMs) || gracePeriodMs <= 0) {
+      throw new KeyError('gracePeriodMs must be a finite number greater than 0');
+    }
+    const alg = options.alg ?? DEFAULT_ALGORITHM;
+    if (!isSigningAlgorithm(alg)) throw new KeyError('alg is not an allowed signing algorithm');
+
+    const active = await MemoryKeyStore.newKey(alg, 'active');
+    const next = await MemoryKeyStore.newKey(alg, 'next');
+    return new MemoryKeyStore(alg, gracePeriodMs, options.now ?? Date.now, active, next, []);
+  }
+
+  private static async newKey(alg: SigningAlgorithm, status: KeyStatus): Promise<ManagedKey> {
+    const privateKey = await generatePrivatePem(alg);
+    return Object.freeze(await importKey({ privateKey, alg, status }));
+  }
+
+  private pruneExpired(): void {
+    const t = this.now();
+    this.retiring = this.retiring.filter(r => t < r.retiredAt + this.gracePeriodMs);
+  }
+
+  async getActiveSigningKey(): Promise<ManagedKey> {
+    return this.active;
+  }
+
+  async getVerificationKeys(): Promise<ManagedKey[]> {
+    this.pruneExpired();
+    // retiring is stored newest first
+    return [this.active, this.next, ...this.retiring.map(r => r.key)];
+  }
+
+  async rotate(): Promise<ManagedKey> {
+    // Generate first: if it fails, the store is left untouched.
+    const newNext = await MemoryKeyStore.newKey(this.alg, 'next');
+    const retiredAt = this.now();
+    const promoted = withStatus(this.next, 'active');
+    const retired: RetiringEntry = { key: withStatus(this.active, 'retiring'), retiredAt };
+    this.active = promoted;
+    this.next = newNext;
+    this.retiring = [retired, ...this.retiring];
+    this.pruneExpired();
+    return promoted;
+  }
+}
+
