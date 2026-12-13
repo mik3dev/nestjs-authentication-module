@@ -14,7 +14,8 @@ async function buildApp({ common, core, auth }) {
   const { publicKey, privateKey } = generateKeys();
 
   // The issuer's global guard (on by default) protects /me and /admin. /orders takes tokens
-  // checked by the resource server, so it opts out of the global guard and uses its own guard.
+  // checked by the resource server: @UseClientAuth() skips the issuer's global guard and runs
+  // JwtClientAuthGuard.
   class MeController {
     me(user) {
       return user;
@@ -33,7 +34,7 @@ async function buildApp({ common, core, auth }) {
   common.Controller()(MeController);
   const routes = [
     { method: 'me', decorators: [] },
-    { method: 'orders', decorators: [auth.Public(), common.UseGuards(auth.JwtClientAuthGuard)] },
+    { method: 'orders', decorators: [auth.UseClientAuth()] },
     { method: 'health', decorators: [auth.Public()], user: false },
     { method: 'admin', decorators: [auth.Roles('admin')] },
   ];

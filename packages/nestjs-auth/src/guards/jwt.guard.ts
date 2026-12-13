@@ -22,6 +22,7 @@ export class JwtAuthGuard implements CanActivate {
       ...settings,
       honorPublic: false,
       enabled: true,
+      module: 'issuer',
     };
   }
 

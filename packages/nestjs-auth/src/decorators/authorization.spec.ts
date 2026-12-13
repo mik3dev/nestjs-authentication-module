@@ -5,6 +5,7 @@ import type { JwtPayload } from '../interfaces';
 import { isAuthorized, isPublic, readRequirements } from '../guards/authorize';
 import { Public } from './public.decorator';
 import { RequireAmr, Roles, Scopes } from './authorization.decorators';
+import { UseClientAuth, UseIssuerAuth } from '../guards/use-auth.decorators';
 
 const p = (v: Record<string, unknown>) => v as JwtPayload;
 
@@ -190,5 +191,72 @@ describe('@Public() cannot be combined with authorization decorators', () => {
       }
       return C;
     }).not.toThrow();
+  });
+});
+
+describe('@UseClientAuth() / @UseIssuerAuth() markers', () => {
+  const message = '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
+  const markers = [UseClientAuth, UseIssuerAuth];
+
+  it('combine with @Roles/@Scopes/@RequireAmr on a method or class', () => {
+    for (const marker of markers) {
+      expect(() => {
+        @marker()
+        @Roles('a')
+        class C {
+          @marker()
+          @Scopes('s')
+          @RequireAmr('mfa')
+          m(): void {}
+        }
+        return C;
+      }).not.toThrow();
+    }
+  });
+
+  it('throw with @Public in either order, on a method, a class or through inheritance', () => {
+    for (const marker of markers) {
+      expect(() => {
+        class C {
+          @Public()
+          @marker()
+          m(): void {}
+        }
+        return C;
+      }).toThrow(message);
+      expect(() => {
+        class C {
+          @marker()
+          @Public()
+          m(): void {}
+        }
+        return C;
+      }).toThrow(message);
+      expect(() => {
+        @Public()
+        class C {
+          @marker()
+          m(): void {}
+        }
+        return C;
+      }).toThrow(message);
+      expect(() => {
+        @marker()
+        class C {
+          @Public()
+          m(): void {}
+        }
+        return C;
+      }).toThrow(message);
+      @Public()
+      class Base {}
+      expect(() => {
+        class Sub extends Base {
+          @marker()
+          m(): void {}
+        }
+        return Sub;
+      }).toThrow(message);
+    }
   });
 });

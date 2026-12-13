@@ -28,6 +28,7 @@ export class JwtClientAuthGuard implements CanActivate {
       ...settings,
       honorPublic: false,
       enabled: true,
+      module: 'client',
     };
   }
 

@@ -6,6 +6,7 @@ import {
   SCOPES_KEY,
 } from '../decorators/authorization.decorators';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { AUTH_WITH_KEY } from '../decorators/metadata-keys';
 import type { JwtPayload } from '../interfaces';
 
 export interface Requirements {
@@ -46,6 +47,14 @@ export function isPublic(reflector: Reflector, context: ExecutionContext): boole
       context.getClass(),
     ]) === true
   );
+}
+
+/** The module a `@UseClientAuth` / `@UseIssuerAuth` marker names (method overrides class). */
+export function authWith(reflector: Reflector, context: ExecutionContext): string | undefined {
+  return reflector.getAllAndOverride<string | undefined>(AUTH_WITH_KEY, [
+    context.getHandler(),
+    context.getClass(),
+  ]);
 }
 
 function stringArray(value: unknown): string[] | undefined {

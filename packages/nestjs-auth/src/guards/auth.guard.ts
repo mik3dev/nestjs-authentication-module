@@ -10,7 +10,8 @@ import { isCookieExtractor } from '../verification/extractors';
 import { passesCsrf } from '../verification/csrf';
 import type { TokenExtractor } from '../verification/extractors';
 import { extractorSet, type ExtractorSet, type TokenVerifier } from '../verification/token-verifier';
-import { isAuthorized, isPublic, readRequirements } from './authorize';
+import { authWith, isAuthorized, isPublic, readRequirements } from './authorize';
+import type { AuthModuleKind } from './use-auth.decorators';
 import { clearStaleSocketUser, resolveTarget } from './context';
 
 /** The only slice of the module options the guards need (never keys or stores). */
@@ -30,8 +31,11 @@ export interface GuardConfig {
   verifier: TokenVerifier;
   extractors: ExtractorSet;
   validateUser?: AuthModuleOptions['validateUser'];
+  /** Global guard only: honors `@Public()` and skips routes marked for the other module. */
   honorPublic: boolean;
   enabled: boolean;
+  /** The module this guard belongs to. */
+  module: AuthModuleKind;
 }
 
 const unauthorized = () => new UnauthorizedException('Unauthorized');
@@ -58,9 +62,12 @@ export async function runAuthPipeline(
 ): Promise<true> {
   if (!cfg.enabled) return true;
   clearStaleSocketUser(context);
+  const marker = authWith(reflector, context);
+  // The other module's per-route guard (added by the marker) authenticates this route.
+  if (cfg.honorPublic && marker !== undefined && marker !== cfg.module) return true;
   const requirements = readRequirements(reflector, context);
   // Fail closed: @Public (possibly inherited from a base class) never lifts explicit requirements.
-  const requiresAuth = Object.keys(requirements).length > 0;
+  const requiresAuth = marker !== undefined || Object.keys(requirements).length > 0;
   if (cfg.honorPublic && !requiresAuth && isPublic(reflector, context)) return true;
   const target = resolveTarget(context);
   if (!target) throw unauthorized();

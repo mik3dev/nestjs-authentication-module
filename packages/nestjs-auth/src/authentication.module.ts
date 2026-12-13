@@ -190,7 +190,13 @@ export class AuthenticationModule implements OnModuleInit {
             reflector: Reflector,
           ) =>
             new GlobalAuthGuard(
-              { verifier, ...settings, honorPublic: true, enabled: o.globalGuard !== false },
+              {
+                verifier,
+                ...settings,
+                honorPublic: true,
+                enabled: o.globalGuard !== false,
+                module: 'issuer',
+              },
               reflector,
             ),
           inject: [AUTH_MODULE_OPTIONS, ACCESS_TOKEN_VERIFIER, ISSUER_GUARD_CONFIG, Reflector],

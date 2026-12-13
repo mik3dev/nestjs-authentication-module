@@ -2,8 +2,11 @@ export const IS_PUBLIC_KEY = 'mik3dev:auth:public';
 export const ROLES_KEY = 'mik3dev:auth:roles';
 export const SCOPES_KEY = 'mik3dev:auth:scopes';
 export const AMR_KEY = 'mik3dev:auth:amr';
+/** Which module authenticates the route (`@UseClientAuth` / `@UseIssuerAuth`). */
+export const AUTH_WITH_KEY = 'mik3dev:auth:with';
 
-const AUTHORIZATION_KEYS = [ROLES_KEY, SCOPES_KEY, AMR_KEY];
+/** Metadata that demands authentication, so it can never be combined with `@Public()`. */
+const REQUIRES_AUTH_KEYS = [ROLES_KEY, SCOPES_KEY, AMR_KEY, AUTH_WITH_KEY];
 
 export const PUBLIC_CONFLICT_MESSAGE =
   '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
@@ -42,6 +45,16 @@ export function hasAnyMetadata(
 }
 
 export const hasAuthorization = (t: object, d?: PropertyDescriptor): boolean =>
-  hasAnyMetadata(AUTHORIZATION_KEYS, t, d);
+  hasAnyMetadata(REQUIRES_AUTH_KEYS, t, d);
 export const hasPublic = (t: object, d?: PropertyDescriptor): boolean =>
   hasAnyMetadata([IS_PUBLIC_KEY], t, d);
+
+/** Class or method decorator setting `key`; throws when the target (or its class) is `@Public()`. */
+export function authMetadata(key: string, value: unknown): ClassDecorator & MethodDecorator {
+  return ((target: object, _key?: string | symbol, descriptor?: PropertyDescriptor) => {
+    if (hasPublic(target, descriptor)) throw new Error(PUBLIC_CONFLICT_MESSAGE);
+    const holder = descriptor ? descriptor.value : target;
+    Reflect.defineMetadata(key, value, holder as object);
+    return descriptor ?? target;
+  }) as ClassDecorator & MethodDecorator;
+}

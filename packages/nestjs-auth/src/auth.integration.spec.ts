@@ -17,7 +17,7 @@ import request from 'supertest';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
-import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
+import { JwtAuthGuard, JwtClientAuthGuard, UseClientAuth } from './guards';
 import { CurrentUser, Public, RequireAmr, Roles } from './decorators';
 import { fromBearerHeader, fromCookie } from './verification/extractors';
 import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
@@ -692,10 +692,9 @@ describe('issuer and resource server in one app', () => {
       return { sub };
     }
 
-    // Client tokens: skip the issuer's global guard, run the resource-server guard.
+    // Client tokens: the marker skips the issuer's global guard and runs the resource-server guard.
     @Get('orders')
-    @Public()
-    @UseGuards(JwtClientAuthGuard)
+    @UseClientAuth()
     orders(@CurrentUser('sub') sub: string) {
       return { owner: sub };
     }
@@ -727,7 +726,7 @@ describe('issuer and resource server in one app', () => {
     await get(app, '/me', token).expect(200, { sub: 'u1' });
   });
 
-  it('a client-token route needs @Public() plus the client guard', async () => {
+  it('a client-token route uses @UseClientAuth()', async () => {
     await request(app.getHttpServer()).get('/orders').expect(401);
     const token = await accessToken(auth, 'u1');
     await get(app, '/orders', token).expect(200, { owner: 'u1' });

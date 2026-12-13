@@ -25,6 +25,7 @@ import {
 } from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
 import { GlobalAuthGuard } from './auth.guard';
+import { UseClientAuth, UseIssuerAuth } from './use-auth.decorators';
 import { Public, Roles } from '../decorators';
 import { ACCESS_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS, AUTH_MODULE_OPTIONS } from '../tokens';
 import type { TokenVerifier } from '../verification/token-verifier';
@@ -364,6 +365,73 @@ describe('issuer and client modules in one app', () => {
   });
 });
 
+describe('@UseClientAuth() in a two-module app (issuer global guard on)', () => {
+  const clientPair = ed25519Pair();
+
+  @Controller()
+  class MarkedController {
+    @Get('orders')
+    @UseClientAuth()
+    @Roles('admin')
+    orders() {
+      return { ok: true };
+    }
+
+    @Get('mine')
+    @UseIssuerAuth()
+    mine() {
+      return { ok: true };
+    }
+  }
+
+  @Module({
+    imports: [
+      AuthenticationModule.register(serverOptions),
+      AuthenticationClientModule.register({
+        ...clientOptions,
+        keys: [{ publicKey: clientPair.publicKey }],
+        globalGuard: false,
+      }),
+    ],
+    controllers: [MarkedController],
+  })
+  class MarkedApp {}
+
+  let app: INestApplication;
+  beforeAll(async () => {
+    const ref = await Test.createTestingModule({ imports: [MarkedApp] }).compile();
+    app = ref.createNestApplication({ logger: false });
+    await app.init();
+  });
+  afterAll(() => app.close());
+
+  const call = (path: string, token?: string) => {
+    const req = request(app.getHttpServer()).get(path);
+    return token === undefined ? req : req.auth(token, { type: 'bearer' });
+  };
+
+  it('client token without admin 403, with admin 200, issuer token 401, no token 401', async () => {
+    const sign = (roles: string[]) =>
+      signRaw(claims({ roles }), { privateKey: clientPair.privateKey });
+    const { accessToken: issued } = await app
+      .get(AuthenticationService)
+      .issueSession('u1', { amr: ['pwd'], roles: ['admin'] });
+    await call('/orders', await sign(['user'])).expect(403);
+    await call('/orders', await sign(['admin'])).expect(200);
+    await call('/orders', issued).expect(401);
+    await call('/orders').expect(401);
+  });
+
+  it('@UseIssuerAuth() under the issuer global guard still authenticates with issuer keys', async () => {
+    const { accessToken: issued } = await app
+      .get(AuthenticationService)
+      .issueSession('u1', { amr: ['pwd'] });
+    await call('/mine', issued).expect(200);
+    await call('/mine', await signRaw(claims(), { privateKey: clientPair.privateKey })).expect(401);
+    await call('/mine').expect(401);
+  });
+});
+
 describe('access-token revocation', () => {
   const revokedOnly = (jtis: string[]): TokenRevocationStore => ({
     revoke: () => Promise.resolve(),
@@ -465,7 +533,9 @@ describe('guard pipeline', () => {
     guardFrom(AuthenticationModule.register({ ...serverOptions, ...extra }), JwtAuthGuard);
   const tokenFor = (extra: Record<string, unknown> = {}) => signRaw(claims(extra));
 
-  async function globalGuard(over: { enabled?: boolean; validateUser?: never } = {}) {
+  async function globalGuard(
+    over: { enabled?: boolean; validateUser?: never; module?: 'issuer' | 'client' } = {},
+  ) {
     const ref = await Test.createTestingModule({
       imports: [AuthenticationModule.register(serverOptions)],
     }).compile();
@@ -477,6 +547,7 @@ describe('guard pipeline', () => {
         honorPublic: true,
         enabled: over.enabled ?? true,
         validateUser: over.validateUser,
+        module: over.module ?? 'issuer',
       },
       new Reflector(),
     );
@@ -516,6 +587,34 @@ describe('guard pipeline', () => {
     expect(user).toBeInstanceOf(ForbiddenException);
     const admin = await run(global, bearer(await tokenFor({ roles: ['admin'] })), route);
     expect(admin).not.toBeInstanceOf(Error);
+  });
+
+  it("a global guard skips only the other module's marker; its own marker runs the pipeline", async () => {
+    class Marked {
+      @UseClientAuth()
+      client(): void {}
+      @UseIssuerAuth()
+      issuer(): void {}
+    }
+    const clientRoute = { handler: Marked.prototype.client, cls: Marked };
+    const issuerRoute = { handler: Marked.prototype.issuer, cls: Marked };
+    const issuerGlobal = await globalGuard();
+    expect(await issuerGlobal.canActivate(context({ headers: {} }, clientRoute))).toBe(true);
+    expect(rejected(await run(issuerGlobal, { headers: {} }, issuerRoute))).toBe(true);
+    const clientGlobal = await globalGuard({ module: 'client' });
+    expect(await clientGlobal.canActivate(context({ headers: {} }, issuerRoute))).toBe(true);
+    expect(rejected(await run(clientGlobal, { headers: {} }, clientRoute))).toBe(true);
+  });
+
+  it('a method marker overrides the class marker', async () => {
+    @UseClientAuth()
+    class Marked {
+      @UseIssuerAuth()
+      m(): void {}
+    }
+    const issuerGlobal = await globalGuard();
+    const route = { handler: Marked.prototype.m, cls: Marked };
+    expect(rejected(await run(issuerGlobal, { headers: {} }, route))).toBe(true);
   });
 
   it('global guard without @Public still requires a token', async () => {

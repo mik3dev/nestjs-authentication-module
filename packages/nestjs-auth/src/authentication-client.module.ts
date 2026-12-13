@@ -158,7 +158,13 @@ export class AuthenticationClientModule implements OnModuleInit {
             reflector: Reflector,
           ) =>
             new GlobalAuthGuard(
-              { verifier, ...settings, honorPublic: true, enabled: o.globalGuard !== false },
+              {
+                verifier,
+                ...settings,
+                honorPublic: true,
+                enabled: o.globalGuard !== false,
+                module: 'client',
+              },
               reflector,
             ),
           inject: [AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER, CLIENT_GUARD_CONFIG, Reflector],
