@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { JwtStrategy } from './jwt.strategy';
 import { AuthModuleOptions, JwtPayload } from '../interfaces';
 import { UnauthorizedException } from '@nestjs/common';

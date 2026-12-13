@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { AuthenticationModule } from './authentication.module';
 import { AuthModuleOptions, AuthModuleAsyncOptions } from './interfaces';

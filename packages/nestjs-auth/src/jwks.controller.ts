@@ -84,7 +84,7 @@ export class JwksController {
     } catch (error: unknown) {
       const err = error as Error;
       this.logger.error(`Error generating JWKS: ${err?.message || 'Unknown error'}`, err?.stack);
-      throw new Error('Error generating JWKS');
+      throw new Error('Error generating JWKS', { cause: error });
     }
   }
 
