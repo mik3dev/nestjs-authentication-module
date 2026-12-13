@@ -1,64 +1,104 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { AuthenticationModule } from './authentication.module';
-import { AuthModuleOptions, AuthModuleAsyncOptions } from './interfaces';
 import { JwtService } from '@nestjs/jwt';
+import { Injectable, Module } from '@nestjs/common';
+import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { RefreshStrategy } from './strategies/refresh.strategy';
+import { JwksController } from './jwks.controller';
+import { serverOptions } from './__fixtures__/keys';
 
 describe('AuthenticationModule', () => {
-  const mockOptions: AuthModuleOptions = {
-    privateKey: 'test-private-key',
-    publicKey: 'test-public-key',
-    issuer: 'test-issuer',
-    audience: 'test-audience',
-    accessTokenExpiresIn: '15m',
-    refreshTokenExpiresIn: '7d',
-  };
-
   describe('register', () => {
-    it('should compile the module with direct options', async () => {
+    it('provides service, JwtService and strategies', async () => {
       const module = await Test.createTestingModule({
-        imports: [AuthenticationModule.register(mockOptions)],
+        imports: [AuthenticationModule.register(serverOptions)],
       }).compile();
 
-      expect(module).toBeDefined();
-
-      const authService = module.get<AuthenticationService>(AuthenticationService);
-      const jwtService = module.get<JwtService>(JwtService);
-
-      expect(authService).toBeInstanceOf(AuthenticationService);
-      expect(jwtService).toBeDefined();
+      expect(module.get(AuthenticationService)).toBeInstanceOf(AuthenticationService);
+      expect(module.get(JwtService)).toBeInstanceOf(JwtService);
+      expect(module.get(JwtStrategy)).toBeInstanceOf(JwtStrategy);
+      expect(module.get(RefreshStrategy)).toBeInstanceOf(RefreshStrategy);
     });
 
-    it('should provide the correct strategies', async () => {
+    it('signs tokens verifiable with the public key', async () => {
       const module = await Test.createTestingModule({
-        imports: [AuthenticationModule.register(mockOptions)],
+        imports: [AuthenticationModule.register(serverOptions)],
       }).compile();
+      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const payload = await module.get(JwtService).verifyAsync(token, {
+        publicKey: serverOptions.publicKey,
+        algorithms: ['RS256'],
+      });
+      expect(payload).toMatchObject({ sub: 'u1', iss: 'test-issuer', aud: 'test-audience' });
+    });
 
-      const jwtStrategy = module.get<JwtStrategy>(JwtStrategy);
-      const refreshStrategy = module.get<RefreshStrategy>(RefreshStrategy);
+    it('throws synchronously on invalid options', () => {
+      expect(() => AuthenticationModule.register({ ...serverOptions, issuer: '' })).toThrow('issuer');
+    });
 
-      expect(jwtStrategy).toBeInstanceOf(JwtStrategy);
-      expect(refreshStrategy).toBeInstanceOf(RefreshStrategy);
+    it('registers JwksController only as a controller', () => {
+      const dynamic = AuthenticationModule.register(serverOptions);
+      expect(dynamic.controllers).toEqual([JwksController]);
+      expect(dynamic.providers).not.toContain(JwksController);
     });
   });
 
   describe('registerAsync', () => {
-    it('should compile the module with async options', async () => {
-      const asyncOptions: AuthModuleAsyncOptions = {
-        useFactory: () => mockOptions,
-      };
+    it('calls the factory exactly once', async () => {
+      const useFactory = vi.fn(() => serverOptions);
+      await Test.createTestingModule({
+        imports: [AuthenticationModule.registerAsync({ useFactory })],
+      }).compile();
+      expect(useFactory).toHaveBeenCalledTimes(1);
+    });
+
+    it('injects typed dependencies into the factory', async () => {
+      @Injectable()
+      class ConfigService {
+        get(key: 'ISSUER'): string {
+          return key === 'ISSUER' ? 'from-config' : '';
+        }
+      }
+      @Module({ providers: [ConfigService], exports: [ConfigService] })
+      class ConfigModule {}
 
       const module = await Test.createTestingModule({
-        imports: [AuthenticationModule.registerAsync(asyncOptions)],
+        imports: [
+          AuthenticationModule.registerAsync({
+            imports: [ConfigModule],
+            inject: [ConfigService],
+            useFactory: (config: ConfigService) => ({ ...serverOptions, issuer: config.get('ISSUER') }),
+          }),
+        ],
       }).compile();
 
-      expect(module).toBeDefined();
+      const token = await module.get(AuthenticationService).signAccessToken({ sub: 'u1' });
+      const payload = module.get(JwtService).decode<{ iss: string }>(token);
+      expect(payload.iss).toBe('from-config');
+    });
 
-      const authService = module.get<AuthenticationService>(AuthenticationService);
-      expect(authService).toBeInstanceOf(AuthenticationService);
+    it('fails boot when the factory returns invalid options', async () => {
+      await expect(
+        Test.createTestingModule({
+          imports: [
+            AuthenticationModule.registerAsync({ useFactory: () => ({ ...serverOptions, audience: '' }) }),
+          ],
+        }).compile(),
+      ).rejects.toThrow('audience');
+    });
+
+    it('fails boot when the factory rejects', async () => {
+      await expect(
+        Test.createTestingModule({
+          imports: [
+            AuthenticationModule.registerAsync({
+              useFactory: () => Promise.reject(new Error('secret manager down')),
+            }),
+          ],
+        }).compile(),
+      ).rejects.toThrow('secret manager down');
     });
   });
 });

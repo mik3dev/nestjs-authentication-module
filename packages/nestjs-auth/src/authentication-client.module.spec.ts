@@ -1,98 +1,61 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
+import { Injectable, Module } from '@nestjs/common';
 import { AuthenticationClientModule } from './authentication-client.module';
-import { AuthClientModuleOptions, AuthClientModuleAsyncOptions } from './interfaces';
 import { JwtClientStrategy } from './strategies/jwt-client.strategy';
 import { JwtClientAuthGuard } from './guards';
+import { clientOptions } from './__fixtures__/keys';
+
+const jwksOptions = {
+  jwksUrl: 'https://auth.example.com/.well-known/jwks.json',
+  issuer: 'test-issuer',
+  audience: 'test-audience',
+};
 
 describe('AuthenticationClientModule', () => {
-  const mockOptions: AuthClientModuleOptions = {
-    jwksUrl: 'https://test-auth-service/.well-known/jwks.json',
-    issuer: 'test-issuer',
-    audience: 'test-audience',
-  };
-
-  // Setup before each test
-  beforeEach(() => {
-    vi.resetAllMocks();
-    // Note: the JwksClient is already mocked at the top of the file
+  it.each([
+    ['publicKey', clientOptions],
+    ['jwksUrl', jwksOptions],
+  ])('register with %s provides strategy and guard', async (_, options) => {
+    const module = await Test.createTestingModule({
+      imports: [AuthenticationClientModule.register(options)],
+    }).compile();
+    expect(module.get(JwtClientStrategy)).toBeInstanceOf(JwtClientStrategy);
+    expect(module.get(JwtClientAuthGuard)).toBeInstanceOf(JwtClientAuthGuard);
   });
 
-  describe('register', () => {
-    it('should compile the module with direct options', async () => {
-      const module = await Test.createTestingModule({
-        imports: [AuthenticationClientModule.register(mockOptions)],
-      }).compile();
-
-      expect(module).toBeDefined();
-      
-      const jwtClientStrategy = module.get<JwtClientStrategy>(JwtClientStrategy);
-      const jwtClientAuthGuard = module.get<JwtClientAuthGuard>(JwtClientAuthGuard);
-
-      expect(jwtClientStrategy).toBeInstanceOf(JwtClientStrategy);
-      expect(jwtClientAuthGuard).toBeInstanceOf(JwtClientAuthGuard);
-    });
+  it('register throws synchronously on invalid options', () => {
+    expect(() => AuthenticationClientModule.register({ ...jwksOptions, jwksUrl: 'http://x/jwks' })).toThrow(
+      /https/,
+    );
   });
 
-  describe('registerAsync', () => {
-    it('should compile the module with async options', async () => {
-      const asyncOptions: AuthClientModuleAsyncOptions = {
-        useFactory: () => mockOptions,
-      };
-
-      const module = await Test.createTestingModule({
-        imports: [AuthenticationClientModule.registerAsync(asyncOptions)],
-      }).compile();
-
-      expect(module).toBeDefined();
-      
-      const jwtClientStrategy = module.get<JwtClientStrategy>(JwtClientStrategy);
-      expect(jwtClientStrategy).toBeInstanceOf(JwtClientStrategy);
-    });
-    
-    it('should work with imports and inject', async () => {
-      // Create a mock config service
-      class MockConfigService {
-        get(key: string): string {
-          const config: Record<string, string> = {
-            JWKS_URL: 'https://test-auth-service/.well-known/jwks.json',
-            JWT_ISSUER: 'test-issuer',
-            JWT_AUDIENCE: 'test-audience',
-          };
-          return config[key] || '';
-        }
+  it('registerAsync calls the factory once and injects typed dependencies', async () => {
+    @Injectable()
+    class ConfigService {
+      get(): string {
+        return 'https://auth.example.com/.well-known/jwks.json';
       }
+    }
+    @Module({ providers: [ConfigService], exports: [ConfigService] })
+    class ConfigModule {}
 
-      const asyncOptions: AuthClientModuleAsyncOptions = {
-        imports: [
-          {
-            module: class MockConfigModule {},
-            providers: [
-              {
-                provide: MockConfigService,
-                useClass: MockConfigService,
-              },
-            ],
-            exports: [MockConfigService],
-          },
-        ],
-        inject: [MockConfigService],
-        // Use a type assertion here to resolve the typing issue with unknown[] args
-        useFactory: ((...args: unknown[]) => {
-          const configService = args[0] as MockConfigService;
-          return {
-            jwksUrl: configService.get('JWKS_URL'),
-            issuer: configService.get('JWT_ISSUER'),
-            audience: configService.get('JWT_AUDIENCE'),
-          };
-        }),
-      };
+    const useFactory = vi.fn((config: ConfigService) => ({ ...jwksOptions, jwksUrl: config.get() }));
+    const module = await Test.createTestingModule({
+      imports: [
+        AuthenticationClientModule.registerAsync({ imports: [ConfigModule], inject: [ConfigService], useFactory }),
+      ],
+    }).compile();
 
-      const module = await Test.createTestingModule({
-        imports: [AuthenticationClientModule.registerAsync(asyncOptions)],
-      }).compile();
+    expect(useFactory).toHaveBeenCalledTimes(1);
+    expect(module.get(JwtClientStrategy)).toBeInstanceOf(JwtClientStrategy);
+  });
 
-      expect(module).toBeDefined();
-    });
+  it('registerAsync fails boot on invalid options', async () => {
+    await expect(
+      Test.createTestingModule({
+        imports: [AuthenticationClientModule.registerAsync({ useFactory: () => ({ ...jwksOptions, issuer: '' }) })],
+      }).compile(),
+    ).rejects.toThrow('issuer');
   });
 });

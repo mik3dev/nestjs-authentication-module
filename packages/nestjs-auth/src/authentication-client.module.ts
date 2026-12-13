@@ -1,60 +1,52 @@
-import { DynamicModule, Module } from '@nestjs/common';
+import { DynamicModule, Module, Provider } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
 import type { AuthClientModuleAsyncOptions, AuthClientModuleOptions } from './interfaces';
+import { assertAuthClientModuleOptions } from './options.validation';
 import { JwtClientStrategy } from './strategies/jwt-client.strategy';
 import { JwtClientAuthGuard } from './guards';
+import { AUTH_CLIENT_OPTIONS } from './tokens';
 
 /**
- * Authentication module for clients that only need to validate JWT tokens
- * and do not require the ability to generate new tokens.
+ * Resource-server module: validates tokens (local public key or remote JWKS)
+ * and never issues them.
  */
 @Module({})
 export class AuthenticationClientModule {
-  /**
-   * Registers the client module with direct options
-   * @param options Authentication client configuration options
-   */
+  /** Registers the module with static options (validated immediately). */
   static register(options: AuthClientModuleOptions): DynamicModule {
-    return {
-      module: AuthenticationClientModule,
-      imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
-      providers: [
-        {
-          provide: 'AUTH_CLIENT_OPTIONS',
-          useValue: options,
-        },
-        {
-          provide: JwtClientStrategy,
-          useFactory: (opts: AuthClientModuleOptions) => new JwtClientStrategy(opts),
-          inject: ['AUTH_CLIENT_OPTIONS'],
-        },
-        JwtClientAuthGuard,
-      ],
-      exports: [JwtClientAuthGuard],
-    };
+    assertAuthClientModuleOptions(options);
+    return AuthenticationClientModule.build({ provide: AUTH_CLIENT_OPTIONS, useValue: options }, []);
   }
 
-  /**
-   * Registers the client module asynchronously, allowing dependency injection
-   * to obtain configuration (for example, from ConfigService)
-   */
+  /** Registers the module with options from a factory, resolved once and validated at boot. */
   static registerAsync(opts: AuthClientModuleAsyncOptions): DynamicModule {
+    return AuthenticationClientModule.build(
+      {
+        provide: AUTH_CLIENT_OPTIONS,
+        useFactory: async (...args: unknown[]) => {
+          const options: unknown = await opts.useFactory(...args);
+          assertAuthClientModuleOptions(options);
+          return options;
+        },
+        inject: opts.inject ?? [],
+      },
+      opts.imports ?? [],
+    );
+  }
+
+  private static build(
+    optionsProvider: Provider,
+    imports: NonNullable<AuthClientModuleAsyncOptions['imports']>,
+  ): DynamicModule {
     return {
       module: AuthenticationClientModule,
-      imports: [
-        PassportModule.register({ defaultStrategy: 'jwt' }),
-        ...(opts.imports || [])
-      ],
+      imports: [PassportModule, ...imports],
       providers: [
-        {
-          provide: 'AUTH_CLIENT_OPTIONS',
-          useFactory: async (...args: unknown[]) => opts.useFactory(...args),
-          inject: opts.inject || [],
-        },
+        optionsProvider,
         {
           provide: JwtClientStrategy,
-          useFactory: (options: AuthClientModuleOptions) => new JwtClientStrategy(options),
-          inject: ['AUTH_CLIENT_OPTIONS'],
+          useFactory: (o: AuthClientModuleOptions) => new JwtClientStrategy(o),
+          inject: [AUTH_CLIENT_OPTIONS],
         },
         JwtClientAuthGuard,
       ],

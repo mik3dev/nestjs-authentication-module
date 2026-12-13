@@ -1,159 +1,78 @@
-import { DynamicModule, Module } from '@nestjs/common';
-import { JwtModule, JwtService } from '@nestjs/jwt';
+import { DynamicModule, Module, Provider } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import type { AuthModuleOptions, AuthModuleAsyncOptions } from './interfaces';
+import type { AuthModuleAsyncOptions, AuthModuleOptions } from './interfaces';
+import { assertAuthModuleOptions } from './options.validation';
 import { AuthenticationService } from './authentication.service';
 import { JwtStrategy, RefreshStrategy } from './strategies';
 import { JwtAuthGuard, JwtRefreshGuard } from './guards';
 import { JwksController } from './jwks.controller';
+import { createJwksService } from './jwks.service';
+import { AUTH_MODULE_OPTIONS, JWKS_SERVICE } from './tokens';
 
+/** Issuer module: signs tokens, validates them and publishes the JWKS. */
 @Module({})
 export class AuthenticationModule {
-  /**
-   * Registers the authentication module with direct options
-   * @param options Authentication module configuration options
-   */
+  /** Registers the module with static options (validated immediately). */
   static register(options: AuthModuleOptions): DynamicModule {
-    // Create JWT Module with provided configuration
-    const jwtModule = JwtModule.register({
-      privateKey: options.privateKey,
-      publicKey: options.publicKey,
-      signOptions: {
-        algorithm: 'RS256',
-        issuer: options.issuer,
-        audience: options.audience,
-      },
-    });
-
-    // Create the JWKS provider
-    const jwksProvider = {
-      provide: 'JWKS_SERVICE',
-      useValue: {
-        getSigningKeys: async () => {
-          try {
-            // Create a simple structure with the provided public key
-            return [{
-              kid: 'auth-key-1', // Key identifier
-              getPublicKey: () => options.publicKey,
-              publicKey: options.publicKey,
-            }];
-          } catch {
-            return [];
-          }
-        }
-      },
-    };
-
-    return {
-      module: AuthenticationModule,
-      imports: [PassportModule, jwtModule],
-      providers: [
-        {
-          provide: 'AUTH_MODULE_OPTIONS',
-          useValue: options,
-        },
-        {
-          provide: AuthenticationService,
-          useFactory: (jwt: JwtService, opts: AuthModuleOptions) => new AuthenticationService(jwt, opts),
-          inject: [JwtService, 'AUTH_MODULE_OPTIONS'],
-        },
-        {
-          provide: JwtStrategy,
-          useFactory: (opts: AuthModuleOptions) => new JwtStrategy(opts),
-          inject: ['AUTH_MODULE_OPTIONS'],
-        },
-        {
-          provide: RefreshStrategy,
-          useFactory: (opts: AuthModuleOptions) => new RefreshStrategy(opts),
-          inject: ['AUTH_MODULE_OPTIONS'],
-        },
-        JwtAuthGuard,
-        JwtRefreshGuard,
-        jwksProvider,
-        JwksController,
-      ],
-      exports: [AuthenticationService, JwtAuthGuard, JwtRefreshGuard],
-      controllers: [JwksController],
-    };
+    assertAuthModuleOptions(options);
+    return AuthenticationModule.build({ provide: AUTH_MODULE_OPTIONS, useValue: options }, []);
   }
 
-  /**
-   * Registers the authentication module asynchronously, allowing dependency injection
-   * to obtain configuration (for example, from ConfigService)
-   */
+  /** Registers the module with options from a factory, resolved once and validated at boot. */
   static registerAsync(opts: AuthModuleAsyncOptions): DynamicModule {
-    const jwtModule = JwtModule.registerAsync({
-      imports: opts.imports || [],
-      useFactory: async (...args: unknown[]) => {
-        const o = await opts.useFactory(...args);
-        return {
-          privateKey: o.privateKey,
-          publicKey: o.publicKey,
-          signOptions: {
-            algorithm: 'RS256',
-            issuer: o.issuer,
-            audience: o.audience,
-          },
-        };
+    return AuthenticationModule.build(
+      {
+        provide: AUTH_MODULE_OPTIONS,
+        useFactory: async (...args: unknown[]) => {
+          const options: unknown = await opts.useFactory(...args);
+          assertAuthModuleOptions(options);
+          return options;
+        },
+        inject: opts.inject ?? [],
       },
-      inject: opts.inject || [],
-    });
+      opts.imports ?? [],
+    );
+  }
 
-    // Instead of JwksClient, we create a custom provider for JWKS
-    const jwksProvider = {
-      provide: 'JWKS_SERVICE',
-      useFactory: async (...args: unknown[]) => {
-        const config = await opts.useFactory(...args);
-        // Return an object with the necessary keys for JWKS
-        return {
-          getSigningKeys: async () => {
-            try {
-              // Create a simple structure with the provided public key
-              return [{
-                kid: 'auth-key-1', // Key identifier
-                getPublicKey: () => config.publicKey,
-                publicKey: config.publicKey,
-              }];
-            } catch {
-              return [];
-            }
-          }
-        };
-      },
-      inject: opts.inject || [],
-    };
+  private static build(
+    optionsProvider: Provider,
+    imports: NonNullable<AuthModuleAsyncOptions['imports']>,
+  ): DynamicModule {
+    const fromOptions = <T>(factory: (o: AuthModuleOptions) => T) => ({
+      useFactory: factory,
+      inject: [AUTH_MODULE_OPTIONS],
+    });
 
     return {
       module: AuthenticationModule,
-      imports: [PassportModule, jwtModule, ...(opts.imports || [])],
+      imports: [PassportModule, ...imports],
+      controllers: [JwksController],
       providers: [
+        optionsProvider,
         {
-          provide: 'AUTH_MODULE_OPTIONS',
-          useFactory: async (...args: unknown[]) => opts.useFactory(...args),
-          inject: opts.inject || [],
+          provide: JwtService,
+          ...fromOptions(
+            o =>
+              new JwtService({
+                privateKey: o.privateKey,
+                publicKey: o.publicKey,
+                signOptions: { algorithm: 'RS256', issuer: o.issuer, audience: o.audience },
+              }),
+          ),
         },
+        { provide: JWKS_SERVICE, ...fromOptions(createJwksService) },
         {
           provide: AuthenticationService,
-          useFactory: (jwt: JwtService, options: AuthModuleOptions) => new AuthenticationService(jwt, options),
-          inject: [JwtService, 'AUTH_MODULE_OPTIONS'],
+          useFactory: (jwt: JwtService, o: AuthModuleOptions) => new AuthenticationService(jwt, o),
+          inject: [JwtService, AUTH_MODULE_OPTIONS],
         },
-        {
-          provide: JwtStrategy,
-          useFactory: (options: AuthModuleOptions) => new JwtStrategy(options),
-          inject: ['AUTH_MODULE_OPTIONS'],
-        },
-        {
-          provide: RefreshStrategy,
-          useFactory: (options: AuthModuleOptions) => new RefreshStrategy(options),
-          inject: ['AUTH_MODULE_OPTIONS'],
-        },
+        { provide: JwtStrategy, ...fromOptions(o => new JwtStrategy(o)) },
+        { provide: RefreshStrategy, ...fromOptions(o => new RefreshStrategy(o)) },
         JwtAuthGuard,
         JwtRefreshGuard,
-        jwksProvider,
-        JwksController,
       ],
       exports: [AuthenticationService, JwtAuthGuard, JwtRefreshGuard],
-      controllers: [JwksController],
     };
   }
 }

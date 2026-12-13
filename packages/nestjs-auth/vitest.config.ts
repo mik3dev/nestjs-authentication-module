@@ -10,7 +10,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      exclude: ['src/**/*.spec.ts', 'src/**/index.ts'],
+      exclude: ['src/**/*.spec.ts', 'src/**/index.ts', 'src/__fixtures__/**'],
       // Baseline from 0.1.x; raised to 80 in phase 7.
       thresholds: { lines: 65, branches: 50, functions: 70, statements: 65 },
     },
