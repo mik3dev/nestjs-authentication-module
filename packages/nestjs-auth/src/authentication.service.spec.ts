@@ -508,20 +508,21 @@ describe('AuthenticationService.revokeAccessToken', () => {
 
   it('revokeAccessToken with bad payload throws', async () => {
     const service = await setup({ revocationStore: new MemoryTokenRevocationStore() });
-    for (const bad of [{}, { exp: 1 }, { jti: 'x' }, { jti: '', exp: 1 }, { jti: 'x', exp: '1' }]) {
+    for (const bad of [{}, { exp: 1 }, { jti: 'x' }, { jti: '', exp: 1 }, { jti: 'x', exp: '1' }, { jti: 'x', exp: NaN }, { jti: 'x', exp: Infinity }]) {
       await expect(service.revokeAccessToken(bad as never)).rejects.toThrow(
         'payload must have jti and exp',
       );
     }
   });
 
-  it('revokeAccessToken stores jti until exp*1000', async () => {
+  it('revokeAccessToken stores jti until (exp + 300)*1000', async () => {
     const revocationStore = new MemoryTokenRevocationStore();
     const revoke = vi.spyOn(revocationStore, 'revoke');
     const service = await setup({ revocationStore });
     await service.revokeAccessToken(payload);
-    expect(revoke).toHaveBeenCalledWith('jti-1', payload.exp * 1000);
-    await expect(revocationStore.isRevoked('jti-1', payload.exp * 1000 - 1)).resolves.toBe(true);
-    await expect(revocationStore.isRevoked('jti-1', payload.exp * 1000)).resolves.toBe(false);
+    const until = (payload.exp + 300) * 1000;
+    expect(revoke).toHaveBeenCalledWith('jti-1', until);
+    await expect(revocationStore.isRevoked('jti-1', until - 1)).resolves.toBe(true);
+    await expect(revocationStore.isRevoked('jti-1', until)).resolves.toBe(false);
   });
 });

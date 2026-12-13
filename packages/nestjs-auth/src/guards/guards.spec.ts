@@ -16,7 +16,10 @@ import { AuthenticationModule } from '../authentication.module';
 import { AuthenticationClientModule } from '../authentication-client.module';
 import { AuthenticationService } from '../authentication.service';
 import type { AuthClientModuleOptions } from '../interfaces';
-import type { TokenRevocationStore } from '../sessions/token-revocation-store';
+import {
+  MemoryTokenRevocationStore,
+  type TokenRevocationStore,
+} from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
 import { clientOptions, ed25519Pair, serverOptions } from '../__fixtures__/keys';
 import { bearer, claims, signRaw } from '../__fixtures__/tokens';
@@ -330,17 +333,40 @@ describe('access-token revocation', () => {
     const logs = () => warn.mock.calls.filter(a => a[0] === 'Revocation check failed');
     let clock = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      expect(logs()).toHaveLength(1);
+      clock += 29_000;
+      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      expect(logs()).toHaveLength(1);
+      clock += 2_000;
+      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      expect(logs()).toHaveLength(2);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-detail');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 
-    expect(rejected(await run(guard, bearer(token)))).toBe(true);
-    expect(logs()).toHaveLength(1);
-    clock += 29_000;
-    expect(rejected(await run(guard, bearer(token)))).toBe(true);
-    expect(logs()).toHaveLength(1);
-    clock += 2_000;
-    expect(rejected(await run(guard, bearer(token)))).toBe(true);
-    expect(logs()).toHaveLength(2);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-detail');
-    vi.restoreAllMocks();
+  it('a revoked token stays rejected through the clock-tolerance window', async () => {
+    const store = new MemoryTokenRevocationStore();
+    const guard = await clientGuard({
+      ...clientOptions,
+      clockToleranceSec: 60,
+      revocationStore: store,
+    });
+    const exp = nowSec() + 300;
+    const token = await signRaw(claims({ jti: 'tol-1', exp }));
+    await store.revoke('tol-1', (exp + 300) * 1000);
+    vi.spyOn(Date, 'now').mockReturnValue((exp + 30) * 1000); // expired 30 s ago, within tolerance
+    try {
+      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      // Control: unrevoked, the same token is still accepted inside the window.
+      const fresh = await signRaw(claims({ jti: 'tol-2', exp }));
+      expect(await run(guard, bearer(fresh))).not.toBeInstanceOf(Error);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('generic-mode token without jti skips the revocation check', async () => {

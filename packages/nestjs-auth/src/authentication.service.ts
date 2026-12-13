@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { signJwt, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
+import { MAX_CLOCK_TOLERANCE_SEC } from './options.validation';
 import type { AuthModuleOptions, JwtPayload } from './interfaces';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
@@ -93,15 +94,19 @@ export class AuthenticationService {
   }
 
   /**
-   * Revokes one access token (pass `request.user`) until its `exp`. Needs `revocationStore`.
+   * Revokes one access token (pass `request.user`) until its `exp` plus the maximum clock tolerance. Needs `revocationStore`.
    * Refresh tokens are unaffected: end the session with `revokeSession` as well.
    */
   async revokeAccessToken(payload: JwtPayload): Promise<void> {
     if (this.revocation === undefined) throw new Error('revocationStore is not configured');
-    if (typeof payload.jti !== 'string' || payload.jti === '' || typeof payload.exp !== 'number') {
+    if (typeof payload.jti !== 'string' || payload.jti === '' || !Number.isFinite(payload.exp)) {
       throw new Error('payload must have jti and exp');
     }
-    await this.revocation.revoke(payload.jti, payload.exp * 1000);
+    // Guards accept a token until exp + clock tolerance (max 300 s, set per module): keep it denied that long.
+    await this.revocation.revoke(
+      payload.jti,
+      ((payload.exp as number) + MAX_CLOCK_TOLERANCE_SEC) * 1000,
+    );
   }
 
   /** Signs the access token, then saves the new refresh token before returning it. */
