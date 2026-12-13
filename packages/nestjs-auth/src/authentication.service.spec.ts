@@ -362,11 +362,9 @@ describe('AuthenticationService.refreshSession', () => {
 
     clock = T0 + 9 * 60 * SEC;
     const s1 = await service.refreshSession(s0.refreshToken);
-    expect(s1.expiresIn).toBeLessThanOrEqual(60);
     expect(s1.expiresIn).toBe(60);
     expect(s1.refreshExpiresIn).toBe(60);
     const c1 = await verify(s1.accessToken);
-    expect((c1.exp as number) - (c1.iat as number)).toBeLessThanOrEqual(60);
     expect((c1.exp as number) - (c1.iat as number)).toBe(s1.expiresIn);
   });
 
