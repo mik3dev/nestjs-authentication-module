@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createPasswordHasher, generatePassphrase } from '@mik3dev/auth-password';
+
+test('ESM: hash, verify, needsRehash, passphrase', async () => {
+  const hasher = createPasswordHasher();
+  const hash = await hasher.hash('correct horse battery staple');
+  assert.equal(await hasher.verify(hash, 'correct horse battery staple'), true);
+  assert.equal(await hasher.verify(hash, 'wrong password'), false);
+  assert.equal(hasher.needsRehash(hash), false);
+  assert.equal(generatePassphrase().split('-').length, 6);
+});

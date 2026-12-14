@@ -314,6 +314,12 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.4)(@vitest/coverage-v8@5.1.2)(vite@8.4.1(@types/node@24.19.4))
 
+  tests/auth-password-floor:
+    dependencies:
+      '@mik3dev/auth-password':
+        specifier: workspace:*
+        version: link:../../packages/auth-password
+
   tests/compat-nest11:
     dependencies:
       '@mik3dev/nestjs-auth':

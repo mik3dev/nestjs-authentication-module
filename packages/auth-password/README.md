@@ -1,5 +1,176 @@
 # @mik3dev/auth-password
 
-Framework-agnostic password hashing (native argon2id), policy and generators. Requires Node >= 24.7.0.
+> **Status: alpha.** The API will change before 1.0.
 
-Alpha. Documentation lands with the public API.
+Framework-agnostic password hashing with the native `crypto.argon2` (argon2id), a NIST-style password policy, a HIBP breach checker and unbiased generators. Zero runtime dependencies. It does not depend on NestJS or on `@mik3dev/nestjs-auth`.
+
+- argon2id (RFC 9106) with a self-describing PHC string, per-hash parameters and `needsRehash`
+- Optional peppers (HMAC-SHA-256 pre-hash) with rotation: the pepper id is stored in the hash (`pv=<id>`)
+- Constant-cost misses: unknown user, malformed hash and unknown pepper all cost one argon2 run (`verifyDummy`)
+- Async argon2 only, behind a FIFO concurrency cap, so it never blocks the event loop
+- Password policy by length, no composition rules (NIST SP 800-63B), optional k-anonymity breach check
+- Rejection-sampled password and EFF-wordlist passphrase generators (`crypto.randomInt`)
+
+## Installation
+
+```bash
+pnpm add @mik3dev/auth-password
+```
+
+Requires **Node >= 24.7.0**. `crypto.argon2` landed in Node 24.7.0 and is still marked stability 1 (experimental) upstream, so its surface may change in a Node minor. `createPasswordHasher` throws `@mik3dev/auth-password requires Node >= 24.7.0 (crypto.argon2)` on an older Node. Dual ESM/CJS.
+
+## Hashing
+
+```ts
+import { createPasswordHasher } from '@mik3dev/auth-password';
+
+const hasher = createPasswordHasher();
+
+const hash = await hasher.hash(password); // $argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>
+await hasher.verify(hash, password); // true | false
+hasher.needsRehash(hash); // true when parameters or pepper are not the current ones
+await hasher.verifyDummy(password); // always false, same cost as a real verify
+```
+
+Defaults are the OWASP minimum (m = 19456 KiB, t = 2, p = 1; about 26 ms on a laptop). Options:
+
+| Option | Default | Bounds |
+|---|---|---|
+| `memoryKiB` | 19456 | 19456 to 1048576 |
+| `passes` | 2 | 2 to 64 |
+| `parallelism` | 1 | 1 to 16 |
+| `peppers` | none | see [Peppers](#peppers) |
+| `allowUnpepperedHashes` | `false` | boolean, migration only |
+| `maxConcurrency` | `os.availableParallelism()` | integer 1 to 256 |
+
+Behaviour worth knowing:
+
+- Passwords are NFKC-normalized, must be non-empty and at most 1024 UTF-8 bytes after normalization. `hash` throws `invalid password` otherwise; `verify` returns `false`.
+- Salt is 16 random bytes, tag 32 bytes, argon2id v=0x13.
+- `verify` never throws on a bad hash: malformed, non-argon2id, out-of-bounds or unknown-pepper hashes return `false` after a dummy argon2 run, so timing does not reveal why. A stored hash may use up to m = 262144 KiB and t = 16 (or your configured values if higher), so a tampered row cannot make a verify allocate gigabytes.
+- **Unknown option keys are rejected by every factory** (hasher, pepper entries, policy, HIBP, generators), even keys set to `undefined`. A typo such as `memoryKib` fails at boot instead of silently using the default.
+- **Errors carry constant messages** (`invalid password hasher options`, `invalid password`, `breach check failed`) and never include the password, a pepper, a hash or an option value.
+
+### Login flow
+
+Look up the user first, and always spend one argon2 run, so a missing account is not distinguishable by timing:
+
+```ts
+async function login(email: string, password: string) {
+  const user = await users.findByEmail(email);
+  const ok = user ? await hasher.verify(user.passwordHash, password) : await hasher.verifyDummy(password);
+  if (!user || !ok) throw new UnauthorizedException(); // one generic response for both
+
+  if (hasher.needsRehash(user.passwordHash)) {
+    await users.savePasswordHash(user.id, await hasher.hash(password)); // upgrade in place
+  }
+  return auth.issueSession(user.id, { amr: ['pwd'] }); // AuthenticationService from @mik3dev/nestjs-auth
+}
+```
+
+### Nest provider
+
+There is no Nest module yet (`PasswordModule` arrives in phase 7). Until then, provide the hasher yourself:
+
+```ts
+export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
+
+@Module({
+  providers: [
+    {
+      provide: PASSWORD_HASHER,
+      useValue: createPasswordHasher({ peppers: [{ id: 'p1', secret: Buffer.from(process.env.PEPPER_P1!, 'base64') }] }),
+    },
+  ],
+  exports: [PASSWORD_HASHER],
+})
+export class PasswordsModule {}
+```
+
+### Peppers
+
+A pepper is a secret of at least 32 bytes kept outside the database. The password is HMAC-SHA-256'd with it before argon2, and the hash records which one (`pv=<id>`). Ids match `[A-Za-z0-9_-]{1,32}`; exactly one pepper is `current` (a single entry is current by default).
+
+```ts
+createPasswordHasher({
+  peppers: [
+    { id: 'p2', secret: newSecret, current: true }, // new hashes
+    { id: 'p1', secret: oldSecret }, // still verifies existing hashes
+  ],
+});
+```
+
+Runbook:
+
+1. Generate 32 random bytes (`crypto.randomBytes(32)`) and store them in a secret manager, never in the repo or the database.
+2. **Rotate:** add the new pepper as `current`, keep the old ids configured. `needsRehash` is `true` for hashes under an old id, so users move over on their next login (the login flow above).
+3. **Retire:** remove an id only after no stored hash uses it. A hash whose pepper id is not configured never verifies, so removing an id locks out every user not yet rehashed.
+4. **Adding a first pepper over existing users:** their hashes have no `pv`, and a hasher with peppers refuses them by default. Set `allowUnpepperedHashes: true` during the migration (they verify, and `needsRehash` returns `true`), then remove the flag once they have rehashed.
+
+### Sizing `maxConcurrency`
+
+Each argon2 run is one libuv threadpool job holding `memoryKiB` of memory. All hasher calls share one FIFO semaphore of `maxConcurrency` slots; extra calls wait their turn instead of flooding the pool.
+
+- Peak memory is about `maxConcurrency x memoryKiB` (default: cores x 19 MiB).
+- The libuv pool (`UV_THREADPOOL_SIZE`, default 4) is also used by `fs`, `dns` and `zlib`. If `maxConcurrency` exceeds it, argon2 can starve those. Either set `UV_THREADPOOL_SIZE` to at least `maxConcurrency`, or lower `maxConcurrency` to about `UV_THREADPOOL_SIZE - 1`.
+
+### Hashes from other libraries
+
+Standard `$argon2id$v=19$m=..,t=..,p=..$salt$tag` strings from other libraries verify when they pass the strict PHC parse and their parameters are within the stored-hash ceiling (anything else returns `false`), and `needsRehash` flags them when weaker than yours. Passwords are NFKC-normalized before hashing here. A hash made elsewhere from a **non-ASCII password without NFKC normalization** may never verify; affected users must reset their password. ASCII passwords are unaffected.
+
+## Policy
+
+```ts
+import { checkPassword, hibpBreachChecker } from '@mik3dev/auth-password';
+
+const result = await checkPassword(password, {
+  minLength: 15, // default 8
+  forbiddenWords: [username, emailLocalPart], // words under 4 code points are ignored
+  breachChecker: hibpBreachChecker(),
+});
+// { ok: false, problems: ['too_short' | 'too_long' | 'contains_forbidden_word' | 'breached'] }
+```
+
+Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. NIST requires at least 8 characters and recommends 15 or more where the password is the only factor, so set `minLength: 15` for password-only logins. `maxLength` defaults to 64 and cannot go below 64. The breach check runs only when the other checks pass.
+
+### HIBP breach check
+
+`hibpBreachChecker` uses the Have I Been Pwned range API with k-anonymity: only the first 5 hex characters of the SHA-1 of the password leave your server, over HTTPS, with `Add-Padding`. The response is size-capped (1 MiB), validated line by line, and redirects are refused.
+
+| Option | Default |
+|---|---|
+| `timeoutMs` | 2000 (whole request, body included) |
+| `failClosed` | `false`: any failure counts as "not breached" |
+| `minCount` | 1: breach count that counts as breached |
+| `onError` | none |
+| `fetch` | global `fetch` (for tests) |
+
+It is **fail-open by default**: if HIBP is down or slow, sign-ups still work. Wire `onError` to your logger. It receives a generic `Error` (`breach check failed: <reason>`) and never the password, its hash or the hash prefix. With `failClosed: true`, failures reject with `Error('breach check failed')`.
+
+```ts
+import { Logger } from '@nestjs/common';
+
+const logger = new Logger('PasswordPolicy');
+const breachChecker = hibpBreachChecker({ onError: (error) => logger.warn(String(error)) });
+```
+
+## Generators
+
+```ts
+import { generatePassphrase, generatePassword } from '@mik3dev/auth-password';
+
+generatePassword(); // 20 chars from A-Z a-z 0-9 (about 119 bits)
+generatePassword({ length: 32, alphabet: 'abcdef0123456789' });
+generatePassphrase(); // 6 EFF words joined by '-' (about 77 bits)
+generatePassphrase({ words: 8, separator: ' ' });
+```
+
+`generatePassword`: `length` 8 to 1024 (default 20), `alphabet` of at least 2 unique code points. `generatePassphrase`: `words` 4 to 64 (default 6), `separator` up to 8 code points. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias.
+
+## Attribution
+
+The passphrase wordlist is the [EFF large wordlist](https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt) (7776 words), (c) Electronic Frontier Foundation, licensed [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/). Changes: dice indices removed. See `NOTICE`.
+
+## License
+
+MIT

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3 and 4 (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io) are done.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4 and 5 (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators) are done.
 
 ## Commands
 
@@ -16,6 +16,7 @@ pnpm lint && pnpm typecheck && pnpm test   # also run by the husky pre-commit ho
 pnpm build                                  # tsdown dual ESM/CJS build of both packages -> packages/*/dist
 pnpm --filter @mik3dev/auth-crypto check:package   # publint + attw + every dist import is a declared dep
 pnpm --filter @mik3dev/nestjs-auth check:package   # same, for the Nest package
+pnpm --filter @mik3dev/auth-password check:package  # same, for the password package
 pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps against the built dist; build first
 pnpm audit --prod --audit-level high        # blocking in CI
 
@@ -24,12 +25,13 @@ npx vitest run remote-jwks                    # in packages/auth-crypto
 npx vitest run guards.spec -t "rejects a token without exp"
 ```
 
-Coverage thresholds are 80% on every metric (`vitest.config.ts` in each package). Run `check:package` for both packages (`@mik3dev/auth-crypto` and `@mik3dev/nestjs-auth`).
+Coverage thresholds are 80% on every metric (`vitest.config.ts` in each package). Run `check:package` for all three packages (`@mik3dev/auth-crypto`, `@mik3dev/nestjs-auth`, `@mik3dev/auth-password`).
 
 ## Architecture (packages/)
 
-Two packages:
+Three packages:
 - `auth-crypto` is framework-agnostic and the only place that touches `jose` (its only runtime dependency). It has `importKey`, `StaticKeyStore` / `MemoryKeyStore`, `signJwt` / `verifyJwt`, the key resolvers, `toPublicJwks` and `RemoteJwks`.
+- `auth-password` is framework-agnostic, has **no runtime dependencies** and needs Node >= 24.7.0 (`engines`; `crypto.argon2`, stability 1). It does not depend on the other packages. See "Password package" below.
 - `nestjs-auth/src` has two dynamic modules, both built the same way:
   - `AuthenticationModule` is the **issuer**. It issues sessions (`AuthenticationService.issueSession` / `refreshSession` / `revokeSession` / `revokeAllSessions` / `revokeAccessToken`) and serves `GET /.well-known/jwks.json`.
   - `AuthenticationClientModule` is the **resource server**. It only validates tokens, using local `keys` or a remote `jwksUrl`.
@@ -40,6 +42,14 @@ How the modules are built:
 - There is no Passport, `@nestjs/jwt` or jwks-rsa. Native guards (`JwtAuthGuard`, `JwtClientAuthGuard`) use a `TokenVerifier` (`verification/`) that is its own provider token per guard (issuer access, client access), so both modules can live in one app.
 - Options are validated at boot by `options.validation.ts` (shape) and by auth-crypto (keys), which fail closed and never print key material.
 - auth-crypto is resolved from source in dev through tsconfig `paths` + the Vitest alias. tsdown keeps it `external`, and `check:package` verifies every dist import is a declared dep.
+
+Password package (`packages/auth-password/src`, security-critical):
+- `crypto.argon2` is touched only in `argon2.ts` (async callback form, never `argon2Sync` in `src/`; `assertArgon2Available` throws `@mik3dev/auth-password requires Node >= 24.7.0 (crypto.argon2)`). Every call goes through one FIFO semaphore (`maxConcurrency`, default `os.availableParallelism()`, 1-256).
+- Hashes are PHC strings (`phc.ts`): strict parse of argon2id v=19 only, canonical re-format, no extra or reordered params. A stored hash is capped at m <= max(configured, 262144 KiB) and t <= max(configured, 16), so a tampered row cannot force a huge allocation. `verify` never throws on a bad hash: malformed, over-ceiling, or unknown pepper id all run a dummy argon2 and return `false`.
+- Pepper: `peppers` option (`id` `[A-Za-z0-9_-]{1,32}`, secret >= 32 bytes, one `current`), message = HMAC-SHA-256(secret, NFKC password), recorded as `pv=<id>`. A hash without `pv` is refused when peppers are configured unless `allowUnpepperedHashes` (migration only). `needsRehash` is true for weaker params or a `pv` that is not the current id.
+- Passwords: NFKC, non-empty, <= 1024 UTF-8 bytes after NFKC. Defaults m 19456 / t 2 / p 1; bounds m 19456-1048576, t 2-64, p 1-16. Every factory rejects unknown option keys (own string and symbol keys, even set to `undefined`) with a constant message; errors never contain the password, pepper, hash or option values.
+- HIBP (`hibp.ts`) is k-anonymity (5-char SHA-1 prefix, `Add-Padding`, no redirects, 1 MiB cap, strict line parse) and **fail-open** by default (`failClosed` opt-in); `onError` gets a generic error, never the password, hash or prefix. Policy is length only (no composition rules).
+- `eff-wordlist.ts` is a newline-separated **template literal** split at load, not a string array: `scripts/check-dist-imports.mjs` regex-scans dist for quoted `from` / `import` specifiers and false-positives on quoted words like "from" and "import" in an array. EFF large wordlist is CC BY 3.0 US (`NOTICE`).
 
 Token rules (security-critical, keep consistent across files):
 - `verification/claims.ts` + the `typ` rule (`TypRule` in auth-crypto): strict (default) requires header `typ: at+jwt` and `sub` (non-empty), `exp`, `iat` and `jti`. `allowGenericTyp` (client only) accepts `typ` `at+jwt`, `JWT` or missing (a present non-string `typ` is a mismatch) with `iat` / `jti` optional (type-checked if present). Any other `typ` is always rejected, and generic mode requires a present `token_use` to be `'access'` (`'id'`, `'refresh'`, anything else is rejected; absent passes, so configure `audience`). Removed options fail boot: client `allowMissingTokenUse` (use `allowGenericTyp`), issuer `allowGenericTyp` (client-only), even when set to `undefined`. Access tokens use RFC 9068 `typ`/`jti` but no `client_id`. There is no refresh guard and no refresh JWT.
@@ -75,6 +85,7 @@ Token rules (security-critical, keep consistent across files):
   - `blockExoticSubdeps`
   - `strictDepBuilds` (`@swc/core` build denied)
   - `autoInstallPeers: false`: peers are installed only where declared, so `vite` (vitest's peer) is a devDependency of both packages and the optional peer `@nestjs/websockets` is a devDependency of nestjs-auth only. `check-dist-imports.mjs` accepts an optional peer only as a dynamic `import()`. The compat apps also depend on `@nestjs/websockets` of their major.
+- Node floors differ: the repo floor is `>=22.12.0`, but `auth-password` needs `>=24.7.0`. In CI the Node 22 matrix job skips its tests (`--filter "!@mik3dev/auth-password"`); the `runtime-floor` job runs the Nest compat floor on 22.12.0, then `tests/auth-password-floor` (ESM + CJS smoke, also run by `pnpm test:compat`) on 24.7.0.
 - Peer ranges are `^11.0.0 || ^12.0.0`. Keep anything Nest-specific compatible with both.
 
 ## Repo rules
