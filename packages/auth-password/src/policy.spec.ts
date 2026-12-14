@@ -48,11 +48,11 @@ describe('checkPassword length', () => {
   });
 
   it('treats over 1024 bytes as too_long even with a large maxLength', async () => {
-    const r = await checkPassword('a'.repeat(1025), { maxLength: 4096 });
+    const r = await checkPassword('a'.repeat(1025), { maxLength: 1024 });
     expect(r).toEqual({ ok: false, problems: ['too_long'] });
-    const multi = await checkPassword('€'.repeat(400), { maxLength: 4096 });
+    const multi = await checkPassword('€'.repeat(400), { maxLength: 1024 });
     expect(multi.problems).toEqual(['too_long']);
-    expect((await checkPassword('a'.repeat(1024), { maxLength: 4096 })).ok).toBe(true);
+    expect((await checkPassword('a'.repeat(1024), { maxLength: 1024 })).ok).toBe(true);
   });
 
   it('does not throw on huge input', async () => {
@@ -94,6 +94,7 @@ describe('checkPassword options validation', () => {
     ['minLength float', { minLength: 8.5 }],
     ['minLength string', { minLength: '8' }],
     ['maxLength 63', { maxLength: 63 }],
+    ['maxLength 1025', { maxLength: 1025 }],
     ['maxLength < minLength', { minLength: 100, maxLength: 80 }],
     ['unknown key', { minLenght: 8 }],
     ['symbol key', { [Symbol('x')]: 1 }],

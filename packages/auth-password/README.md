@@ -42,12 +42,16 @@ Defaults are the OWASP minimum (m = 19456 KiB, t = 2, p = 1; about 26 ms on a la
 | `peppers` | none | see [Peppers](#peppers) |
 | `allowUnpepperedHashes` | `false` | boolean, migration only |
 | `maxConcurrency` | `min(os.availableParallelism(), UV_THREADPOOL_SIZE - 1)`, at least 1 | integer 1 to 256 |
+| `maxStoredMemoryKiB` | 262144 (256 MiB) | 19456 to 1048576 |
+| `maxStoredPasses` | 16 | 2 to 64 |
 
 Behaviour worth knowing:
 
 - Passwords are NFKC-normalized, must be non-empty and at most 1024 UTF-8 bytes after normalization. Strings with lone surrogates are rejected too. `hash` throws `invalid password` otherwise; `verify` returns `false`.
 - Salt is 16 random bytes, tag 32 bytes, argon2id v=0x13.
-- `verify` never throws on a bad hash: malformed, non-argon2id, out-of-bounds or unknown-pepper hashes return `false` after a dummy argon2 run, so timing does not reveal why. Equal cost holds when the stored hash uses the current params: a legacy hash with weaker params verifies faster until it is rehashed on login (use `needsRehash`). A stored hash may use up to m = 262144 KiB and t = 16 (or your configured values if higher), so a tampered row cannot make a verify allocate gigabytes.
+- `verify` never throws on a bad hash: malformed, non-argon2id, out-of-bounds or unknown-pepper hashes return `false` after a dummy argon2 run, so timing does not reveal why. Equal cost holds when the stored hash uses the current params: a legacy hash with weaker params verifies faster until it is rehashed on login (use `needsRehash`). A stored hash may use up to m = 262144 KiB and t = 16 (or your configured values if higher), so a tampered row cannot make a verify allocate gigabytes. The ceilings are `max(memoryKiB, maxStoredMemoryKiB)` and `max(passes, maxStoredPasses)`: lowering `memoryKiB` / `passes` below values already stored above 256 MiB / t=16 needs `maxStoredMemoryKiB` / `maxStoredPasses`, or those users get `false`. Peak memory is about `maxConcurrency` x max(`memoryKiB`, stored m up to the stored ceiling): a planted or legacy row can make one verify use up to 256 MiB (or your ceiling).
+- **Rate limit login attempts before `verify`.** The argon2 queue is FIFO and never rejects, so a flood grows latency without bound.
+- `needsRehash` is also `true` when a stored salt is under 16 bytes or a tag under 32 bytes.
 - **Unknown option keys are rejected by every factory** (hasher, pepper entries, policy, HIBP, generators), even keys set to `undefined`. A typo such as `memoryKib` fails at boot instead of silently using the default.
 - **Errors carry constant messages** (`invalid password hasher options`, `invalid password`, `breach check failed`) and never include the password, a pepper, a hash or an option value.
 
@@ -131,7 +135,7 @@ const result = await checkPassword(password, {
 // { ok: false, problems: ['too_short' | 'too_long' | 'contains_forbidden_word' | 'breached'] }
 ```
 
-Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. NIST requires at least 8 characters and recommends 15 or more where the password is the only factor, so set `minLength: 15` for password-only logins. `maxLength` defaults to 64 and cannot go below 64. The breach check runs only when the other checks pass.
+Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. NIST requires at least 8 characters and recommends 15 or more where the password is the only factor, so set `minLength: 15` for password-only logins. `maxLength` defaults to 64 and must be between 64 and 1024. Policy options are validated on each `checkPassword` call, not at boot. The breach check runs only when the other checks pass.
 
 ### HIBP breach check
 

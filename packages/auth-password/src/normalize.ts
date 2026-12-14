@@ -11,8 +11,9 @@ export function nfkc(s: string): string {
  */
 export function normalizePassword(input: unknown): Buffer | undefined {
   if (typeof input !== 'string' || input.length === 0) return undefined;
-  // Cheap pre-bound before normalizing hostile input: NFKC never shrinks a
-  // string by more than 2x, so anything this long is over the byte cap anyway.
+  // Cheap pre-bound before normalizing hostile input: after NFKC, UTF-8 bytes >= UTF-16 code
+  // units before / 2 (composed output is never ASCII, so each composed code point keeps >= 2
+  // bytes; Hangul LVT 3 units -> 3 bytes), so anything this long is over the byte cap anyway.
   if (input.length > MAX_PASSWORD_BYTES * 2) return undefined;
   // A lone surrogate would encode as U+FFFD, so distinct passwords could hash identically.
   if (!input.isWellFormed()) return undefined;

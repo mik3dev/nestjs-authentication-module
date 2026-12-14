@@ -104,8 +104,8 @@ export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
     if (typeof password !== 'string' || password.length > MAX_PASSWORD_BYTES * 2) {
       throw failed('invalid password');
     }
-    // A lone surrogate would hash as U+FFFD (colliding with other inputs); policy never sends one.
-    if (!password.isWellFormed()) return false;
+    // A lone surrogate would hash as U+FFFD (colliding with other inputs): invalid like non-strings.
+    if (!password.isWellFormed()) throw failed('invalid password');
     const digest = createHash('sha1').update(nfkc(password), 'utf8').digest('hex').toUpperCase();
     const prefix = digest.slice(0, PREFIX_LEN);
     const suffix = digest.slice(PREFIX_LEN);

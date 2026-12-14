@@ -60,6 +60,8 @@ interface PasswordHasherOptions {
   peppers?: PepperInput[];
   allowUnpepperedHashes?: boolean; // default false (decided); only meaningful with peppers
   maxConcurrency?: number;          // default min(os.availableParallelism(), UV_THREADPOOL_SIZE − 1), ≥ 1 (decided, revised after final review); integer 1–256
+  maxStoredMemoryKiB?: number;      // default 262144; 19456–1048576; stored-hash memory ceiling = max(memoryKiB, this)
+  maxStoredPasses?: number;         // default 16; 2–64; stored-hash passes ceiling = max(passes, this)
 }
 interface PepperInput { id: string; secret: Uint8Array; current?: boolean }
 
@@ -90,7 +92,7 @@ $argon2id$v=19$m=19456,t=2,p=1,pv=<pepperId>$<salt b64>$<tag b64>
 ```
 Base64 without padding (PHC). Parsing is strict: exact field order, known keys only (`m,t,p` and optional `pv`; PHC `data` / `keyid` are malformed), salt 8–64 bytes, tag 16–64 bytes; anything else is malformed.
 
-**Bounds on params read from a stored hash** (my call, separate from option bounds): floor is Argon2's own minimum (t ≥ 1, p ≥ 1, m ≥ 8·p), so weaker or foreign hashes still verify and `needsRehash` reports them; ceiling is m ≤ max(current memoryKiB, 262144) (256 MiB), t ≤ max(current passes, 16), p ≤ 16. Above the ceiling = malformed, checked before argon2 runs, so one planted row cannot force a multi-GiB verify.
+**Bounds on params read from a stored hash** (my call, separate from option bounds): floor is Argon2's own minimum (t ≥ 1, p ≥ 1, m ≥ 8·p), so weaker or foreign hashes still verify and `needsRehash` reports them; ceiling is m ≤ max(current memoryKiB, maxStoredMemoryKiB) (default 256 MiB), t ≤ max(current passes, maxStoredPasses) (default 16), p ≤ 16 (options `maxStoredMemoryKiB` / `maxStoredPasses` exist so lowering cost below stored values above the defaults does not lock users out). Above the ceiling = malformed, checked before argon2 runs, so one planted row cannot force a multi-GiB verify.
 
 **Inbound interop** (my call): plain argon2id PHC strings from other libraries (`argon2` npm, CLI) verify when they carry only `m,t,p`. The password is always NFKC-normalized, with no raw-password fallback (it would double the cost and add a timing branch); README notes that a non-ASCII password hashed un-normalized elsewhere will not verify and must be reset.
 
@@ -103,7 +105,7 @@ Base64 without padding (PHC). Parsing is strict: exact field order, known keys o
 
 **Concurrency** (decided): every argon2 call (`hash`, `verify`, `verifyDummy`) goes through one internal semaphore per hasher, size `maxConcurrency`. Calls beyond it wait in a FIFO queue (never rejected), so memory is bounded at about `maxConcurrency × m` and a login burst cannot take every libuv thread from DNS / fs. README notes that `UV_THREADPOOL_SIZE` (default 4) also caps real parallelism and how to size both.
 
-**`needsRehash(hash)`** — `true` when: malformed; any of m/t/p below the current options; no `pv` but a current pepper exists; `pv` ≠ current pepper id; `pv` present but no peppers configured. Params above current are not a rehash reason (my call: avoids flapping during a rollback).
+**`needsRehash(hash)`** — `true` when: malformed; any of m/t/p below the current options; salt < 16 or tag < 32 bytes; no `pv` but a current pepper exists; `pv` ≠ current pepper id; `pv` present but no peppers configured. Params above current are not a rehash reason (my call: avoids flapping during a rollback).
 
 **`verifyDummy(password)`** — runs a full hash with current params on a fixed internal salt and returns `false`. Intended use: `user ? hasher.verify(user.hash, pw) : hasher.verifyDummy(pw)`.
 

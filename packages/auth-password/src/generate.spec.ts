@@ -40,6 +40,14 @@ describe('generatePassword', () => {
     expect(p).toContain('b');
   });
 
+  it('rejects non-well-formed, non-NFKC-stable and NFKC-colliding alphabets', () => {
+    expect(() => generatePassword({ alphabet: 'aａ' })).toThrow(PASSWORD_ERROR);
+    expect(() => generatePassword({ alphabet: '\uD800ab' })).toThrow(PASSWORD_ERROR);
+    expect(() => generatePassword({ alphabet: 'ﬁab' })).toThrow(PASSWORD_ERROR);
+    expect(() => generatePassword({ alphabet: 'ａb' })).toThrow(PASSWORD_ERROR);
+    expect(generatePassword({ alphabet: 'éa', length: 50 })).toMatch(/^[éa]+$/);
+  });
+
   it('rejects alphabets with fewer than 2 unique code points', () => {
     expect(() => generatePassword({ alphabet: 'a' })).toThrow(PASSWORD_ERROR);
     expect(() => generatePassword({ alphabet: 'aaaa' })).toThrow(PASSWORD_ERROR);

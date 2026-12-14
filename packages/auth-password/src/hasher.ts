@@ -27,6 +27,13 @@ export interface PasswordHasherOptions {
    * libuv thread for fs / dns / zlib. Integer 1 to 256.
    */
   maxConcurrency?: number;
+  /**
+   * Default 262144 (256 MiB); 19456 to 1048576. Stored hashes up to max(memoryKiB, this) verify;
+   * above it they are malformed (false). Raise it before lowering memoryKiB under stored costs.
+   */
+  maxStoredMemoryKiB?: number;
+  /** Default 16; 2 to 64. Stored passes ceiling is max(passes, this), same rule as memory. */
+  maxStoredPasses?: number;
 }
 
 export interface PasswordHasher {
@@ -58,8 +65,8 @@ const SALT_BYTES = 16;
 const TAG_BYTES = 32;
 const MIN_PEPPER_BYTES = 32;
 const PEPPER_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const STORED_MAX_M = 262144;
-const STORED_MAX_T = 16;
+const DEFAULT_STORED_MAX_M = 262144;
+const DEFAULT_STORED_MAX_T = 16;
 const MAX_CONCURRENCY = 256;
 // Fixed inputs for dummy work: only the cost matters, never the result.
 const DUMMY_SALT = Buffer.alloc(SALT_BYTES, 0x5a);
@@ -72,6 +79,8 @@ const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set([
   'peppers',
   'allowUnpepperedHashes',
   'maxConcurrency',
+  'maxStoredMemoryKiB',
+  'maxStoredPasses',
 ]);
 const PEPPER_KEYS: ReadonlySet<PropertyKey> = new Set(['id', 'secret', 'current']);
 
@@ -146,6 +155,8 @@ function resolveOptions(options: unknown): ResolvedOptions {
     1,
     MAX_CONCURRENCY,
   );
+  const maxStoredMemoryKiB = intOption(o.maxStoredMemoryKiB, DEFAULT_STORED_MAX_M, 19456, 1048576);
+  const maxStoredPasses = intOption(o.maxStoredPasses, DEFAULT_STORED_MAX_T, 2, 64);
   if (o.allowUnpepperedHashes !== undefined && typeof o.allowUnpepperedHashes !== 'boolean') {
     fail();
   }
@@ -159,8 +170,8 @@ function resolveOptions(options: unknown): ResolvedOptions {
     allowUnpepperedHashes: o.allowUnpepperedHashes === true,
     maxConcurrency,
     limits: Object.freeze({
-      maxM: Math.max(memoryKiB, STORED_MAX_M),
-      maxT: Math.max(passes, STORED_MAX_T),
+      maxM: Math.max(memoryKiB, maxStoredMemoryKiB),
+      maxT: Math.max(passes, maxStoredPasses),
     }),
   });
 }
@@ -186,6 +197,7 @@ function needsRehash(cfg: ResolvedOptions, hash: unknown): boolean {
     if (stored.m < cfg.memoryKiB || stored.t < cfg.passes || stored.p < cfg.parallelism) {
       return true;
     }
+    if (stored.salt.length < SALT_BYTES || stored.tag.length < TAG_BYTES) return true;
     return stored.pv !== cfg.current?.id;
   } catch {
     return true;

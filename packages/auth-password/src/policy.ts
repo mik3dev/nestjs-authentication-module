@@ -11,7 +11,7 @@ export interface PasswordCheckResult {
 export interface PasswordPolicyOptions {
   /** Default 8; integer >= 1. */
   minLength?: number;
-  /** Default 64; integer >= 64 and >= minLength. */
+  /** Default 64; integer >= 64, >= minLength and <= 1024. */
   maxLength?: number;
   /** Context words (username, email local part...). Words under 4 code points are ignored. */
   forbiddenWords?: string[];
@@ -54,6 +54,7 @@ function resolve(options: unknown): ResolvedPolicy {
   const o = input as Record<string, unknown>;
   const minLength = intOption(o.minLength, 8, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
+  if (maxLength > MAX_PASSWORD_BYTES) return fail();
   if (maxLength < minLength) return fail();
 
   let words: string[] = [];
@@ -89,7 +90,8 @@ export async function checkPassword(
   if (typeof password !== 'string' || !password.isWellFormed()) {
     return { ok: false, problems: ['too_short'] };
   }
-  // NFKC never shrinks a string by more than 2x: anything this long is over the byte cap.
+  // After NFKC, UTF-8 bytes >= UTF-16 code units before / 2 (composed output is never ASCII, so
+  // each composed code point keeps >= 2 bytes; Hangul LVT 3 units -> 3 bytes): this long is over the cap.
   if (password.length > MAX_PASSWORD_BYTES * 2) return { ok: false, problems: ['too_long'] };
 
   const normalized = nfkc(password);

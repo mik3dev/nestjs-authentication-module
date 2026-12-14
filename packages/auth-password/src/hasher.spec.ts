@@ -111,6 +111,12 @@ describe('options', () => {
     ['passes 65', { passes: 65 }],
     ['parallelism 0', { parallelism: 0 }],
     ['parallelism 17', { parallelism: 17 }],
+    ['maxStoredMemoryKiB 19455', { maxStoredMemoryKiB: 19455 }],
+    ['maxStoredMemoryKiB 1048577', { maxStoredMemoryKiB: 1048577 }],
+    ['maxStoredMemoryKiB 1.5', { maxStoredMemoryKiB: 262144.5 }],
+    ['maxStoredPasses 1', { maxStoredPasses: 1 }],
+    ['maxStoredPasses 65', { maxStoredPasses: 65 }],
+    ['maxStoredPasses string', { maxStoredPasses: '16' }],
     ['maxConcurrency 0', { maxConcurrency: 0 }],
     ['maxConcurrency 257', { maxConcurrency: 257 }],
     ['maxConcurrency 1.5', { maxConcurrency: 1.5 }],
@@ -278,6 +284,15 @@ describe('needsRehash', () => {
     expect(createPasswordHasher(raised).needsRehash(h)).toBe(true);
   });
 
+  it('is true for a salt under 16 bytes or a tag under 32 bytes', async () => {
+    const h = createPasswordHasher({ memoryKiB: 65536 });
+    await expect(h.verify(REF, 'password')).resolves.toBe(true);
+    expect(h.needsRehash(REF)).toBe(true);
+    expect(h.needsRehash(`$argon2id$v=19$m=19456,t=2,p=1$${b64(16)}$${b64(31)}`)).toBe(true);
+    expect(h.needsRehash(`$argon2id$v=19$m=19456,t=2,p=1$${b64(15)}$${b64(32)}`)).toBe(true);
+    expect(createPasswordHasher().needsRehash(stored('m=19456,t=2,p=1'))).toBe(false);
+  });
+
   it('is false when params are lowered', async () => {
     const strong = createPasswordHasher({ memoryKiB: 20000, passes: 3, parallelism: 2 });
     const h = await strong.hash(PW);
@@ -307,6 +322,29 @@ describe('stored-hash bounds', () => {
   it('rejects t above the ceiling without running argon2 at that cost', async () => {
     const hasher = createPasswordHasher();
     await expect(hasher.verify(stored('m=19456,t=17,p=1'), PW)).resolves.toBe(false);
+    expect(state.calls).toEqual([{ memory: 19456, passes: 2, parallelism: 1 }]);
+  });
+});
+
+describe('stored ceilings', () => {
+  it('rejects a hash above the default passes ceiling, accepts it with maxStoredPasses', async () => {
+    const h = await createPasswordHasher({ passes: 32 }).hash(PW);
+    await expect(createPasswordHasher().verify(h, PW)).resolves.toBe(false);
+    const lowered = createPasswordHasher({ maxStoredPasses: 32 });
+    await expect(lowered.verify(h, PW)).resolves.toBe(true);
+    expect(state.calls.at(-1)).toMatchObject({ passes: 32 });
+    expect(lowered.needsRehash(h)).toBe(false);
+  });
+
+  it('rejects a hash above the default memory ceiling unless maxStoredMemoryKiB covers it', () => {
+    const h = stored('m=524288,t=2,p=1');
+    expect(createPasswordHasher().needsRehash(h)).toBe(true);
+    expect(createPasswordHasher({ maxStoredMemoryKiB: 524288 }).needsRehash(h)).toBe(false);
+    expect(createPasswordHasher({ maxStoredMemoryKiB: 524287 }).needsRehash(h)).toBe(true);
+  });
+
+  it('does not run argon2 at the stored cost above the default memory ceiling', async () => {
+    await expect(createPasswordHasher().verify(stored('m=524288,t=2,p=1'), PW)).resolves.toBe(false);
     expect(state.calls).toEqual([{ memory: 19456, passes: 2, parallelism: 1 }]);
   });
 });

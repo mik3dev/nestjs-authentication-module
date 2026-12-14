@@ -5,3 +5,4 @@ export type { PasswordCheckResult, PasswordPolicyOptions, PasswordProblem } from
 export { hibpBreachChecker } from './hibp';
 export type { BreachChecker, HibpOptions } from './hibp';
 export { generatePassphrase, generatePassword } from './generate';
+export type { PassphraseGeneratorOptions, PasswordGeneratorOptions } from './generate';

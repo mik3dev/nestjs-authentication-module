@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { EFF_LARGE_WORDLIST } from './eff-wordlist';
+import { nfkc } from './normalize';
 
 const OPTIONS_ERROR = 'invalid password generator options';
 
@@ -60,9 +61,11 @@ export function generatePassword(options?: PasswordGeneratorOptions): string {
   const o = readOptions(options, PASSWORD_KEYS);
   const length = intOption(o.length, DEFAULT_LENGTH, MIN_LENGTH, MAX_LENGTH);
   if (o.alphabet !== undefined && typeof o.alphabet !== 'string') fail();
-  const symbols = Array.from(
-    new Set(Array.from((o.alphabet as string | undefined) ?? DEFAULT_ALPHABET)),
-  );
+  const alphabet = (o.alphabet as string | undefined) ?? DEFAULT_ALPHABET;
+  if (!alphabet.isWellFormed()) fail();
+  const symbols = Array.from(new Set(Array.from(alphabet)));
+  // Passwords are NFKC-normalized downstream: every symbol must survive it unchanged and stay distinct.
+  if (symbols.some((s) => nfkc(s) !== s)) fail();
   if (symbols.length < 2) fail();
   return pick(symbols, length).join('');
 }

@@ -230,10 +230,20 @@ describe('hibpBreachChecker generic failures', () => {
     expect((onError.mock.calls[0]?.[0] as Error).message).not.toContain('pwnedpasswords');
   });
 
-  it('returns false without a request for a lone surrogate', async () => {
+  it('treats a lone surrogate as invalid input: no request, fail-open false, onError', async () => {
     const f = fakeFetch('');
-    expect(await hibpBreachChecker({ fetch: f as never }).isBreached('\uD800abc')).toBe(false);
-    expect(await hibpBreachChecker({ fetch: f as never, failClosed: true }).isBreached('\uDC00abc')).toBe(false);
+    const onError = vi.fn();
+    expect(await hibpBreachChecker({ fetch: f as never, onError }).isBreached('\uD800abc')).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toContain('breach check failed');
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('throws for a lone surrogate when failClosed', async () => {
+    const f = fakeFetch('');
+    await expect(
+      hibpBreachChecker({ fetch: f as never, failClosed: true }).isBreached('\uDC00abc'),
+    ).rejects.toThrow('breach check failed');
     expect(f).not.toHaveBeenCalled();
   });
 });
