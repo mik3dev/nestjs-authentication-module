@@ -1,0 +1,142 @@
+import { describe, expect, it, vi } from 'vitest';
+import { checkPassword } from './policy';
+
+const OPTIONS_ERROR = 'invalid password policy options';
+
+describe('checkPassword length', () => {
+  it('rejects 7 code points and accepts 8', async () => {
+    expect(await checkPassword('a'.repeat(7))).toEqual({ ok: false, problems: ['too_short'] });
+    expect(await checkPassword('a'.repeat(8))).toEqual({ ok: true, problems: [] });
+  });
+
+  it('rejects 65 and accepts 64 by default', async () => {
+    expect((await checkPassword('a'.repeat(64))).ok).toBe(true);
+    expect(await checkPassword('a'.repeat(65))).toEqual({ ok: false, problems: ['too_long'] });
+  });
+
+  it('honours maxLength', async () => {
+    expect((await checkPassword('a'.repeat(100), { maxLength: 128 })).ok).toBe(true);
+  });
+
+  it('counts code points, not UTF-16 units', async () => {
+    expect((await checkPassword('🔒'.repeat(8))).ok).toBe(true);
+    expect((await checkPassword('🔒'.repeat(7))).problems).toEqual(['too_short']);
+  });
+
+  it('accepts spaces-only of sufficient length', async () => {
+    expect((await checkPassword(' '.repeat(8))).ok).toBe(true);
+  });
+
+  it('applies NFKC before counting', async () => {
+    // 'ﬁ' normalizes to 'fi' (2 code points): 4 of them = 8
+    expect((await checkPassword('ﬁ'.repeat(4))).ok).toBe(true);
+    expect((await checkPassword('ﬁ'.repeat(3))).problems).toEqual(['too_short']);
+  });
+
+  it('treats non-strings as too_short', async () => {
+    for (const bad of [undefined, null, 12345678, {}, ['aaaaaaaa']]) {
+      expect(await checkPassword(bad as never)).toEqual({ ok: false, problems: ['too_short'] });
+    }
+  });
+
+  it('treats over 1024 bytes as too_long even with a large maxLength', async () => {
+    const r = await checkPassword('a'.repeat(1025), { maxLength: 4096 });
+    expect(r).toEqual({ ok: false, problems: ['too_long'] });
+    const multi = await checkPassword('€'.repeat(400), { maxLength: 4096 });
+    expect(multi.problems).toEqual(['too_long']);
+    expect((await checkPassword('a'.repeat(1024), { maxLength: 4096 })).ok).toBe(true);
+  });
+
+  it('does not throw on huge input', async () => {
+    expect((await checkPassword('a'.repeat(1_000_000))).problems).toEqual(['too_long']);
+  });
+});
+
+describe('checkPassword forbiddenWords', () => {
+  it('matches case-insensitively as a substring', async () => {
+    const r = await checkPassword('xxALICExxyy', { forbiddenWords: ['Alice'] });
+    expect(r).toEqual({ ok: false, problems: ['contains_forbidden_word'] });
+  });
+
+  it('ignores words shorter than 4 code points', async () => {
+    expect((await checkPassword('xxalxxyy', { forbiddenWords: ['al'] })).ok).toBe(true);
+    expect((await checkPassword('xxabcxxyy', { forbiddenWords: ['abc'] })).ok).toBe(true);
+    expect((await checkPassword('xxabcdxxyy', { forbiddenWords: ['abcd'] })).ok).toBe(false);
+  });
+
+  it('counts code points for the minimum word length', async () => {
+    expect((await checkPassword('xx🔒🔒🔒xxyy', { forbiddenWords: ['🔒🔒🔒'] })).ok).toBe(true);
+    expect((await checkPassword('xx🔒🔒🔒🔒xxyy', { forbiddenWords: ['🔒🔒🔒🔒'] })).ok).toBe(false);
+  });
+
+  it('normalizes words with NFKC', async () => {
+    const r = await checkPassword('xxxxfinancexxxx', { forbiddenWords: ['ﬁnance'] });
+    expect(r.problems).toEqual(['contains_forbidden_word']);
+  });
+
+  it('reports length and word problems together', async () => {
+    const r = await checkPassword('alice', { forbiddenWords: ['alice'] });
+    expect(r.problems).toEqual(['too_short', 'contains_forbidden_word']);
+  });
+});
+
+describe('checkPassword options validation', () => {
+  it.each([
+    ['minLength 0', { minLength: 0 }],
+    ['minLength float', { minLength: 8.5 }],
+    ['minLength string', { minLength: '8' }],
+    ['maxLength 63', { maxLength: 63 }],
+    ['maxLength < minLength', { minLength: 100, maxLength: 80 }],
+    ['unknown key', { minLenght: 8 }],
+    ['symbol key', { [Symbol('x')]: 1 }],
+    ['forbiddenWords not array', { forbiddenWords: 'alice' }],
+    ['forbiddenWords non-string', { forbiddenWords: [1] }],
+    ['forbiddenWords sparse', { forbiddenWords: new Array(2) }],
+    ['breachChecker not object', { breachChecker: 5 }],
+    ['breachChecker no isBreached', { breachChecker: {} }],
+    ['options array', []],
+    ['options null', null],
+  ])('throws for %s', async (_n, options) => {
+    await expect(checkPassword('a'.repeat(10), options as never)).rejects.toThrow(OPTIONS_ERROR);
+  });
+
+  it('does not echo option values', async () => {
+    await expect(checkPassword('x', { forbiddenWords: [123456789] } as never)).rejects.toThrow(
+      new Error(OPTIONS_ERROR),
+    );
+  });
+});
+
+describe('checkPassword breachChecker', () => {
+  it('is not called when another problem exists', async () => {
+    const isBreached = vi.fn().mockResolvedValue(true);
+    await checkPassword('short', { breachChecker: { isBreached } });
+    await checkPassword('alicealice', {
+      forbiddenWords: ['alice'],
+      breachChecker: { isBreached },
+    });
+    expect(isBreached).not.toHaveBeenCalled();
+  });
+
+  it('adds breached when the checker says so', async () => {
+    const isBreached = vi.fn().mockResolvedValue(true);
+    const r = await checkPassword('password1234', { breachChecker: { isBreached } });
+    expect(r).toEqual({ ok: false, problems: ['breached'] });
+    expect(isBreached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is ok when not breached', async () => {
+    const r = await checkPassword('password1234', {
+      breachChecker: { isBreached: async () => false },
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it('propagates a rejecting checker', async () => {
+    await expect(
+      checkPassword('password1234', {
+        breachChecker: { isBreached: () => Promise.reject(new Error('breach check failed')) },
+      }),
+    ).rejects.toThrow('breach check failed');
+  });
+});
