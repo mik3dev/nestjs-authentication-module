@@ -1,19 +1,18 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 
-/** The `WsException` class of `@nestjs/websockets` (an optional peer, never bundled). */
+/** The `WsException` class of `@nestjs/websockets` (an optional peer, loaded lazily). */
 export type WsExceptionClass = new (error: string | object) => Error;
 
-/** Loads the app's own `@nestjs/websockets`; `import()` shares the instance Nest loaded. */
+/** Loads the app's `@nestjs/websockets`; `import()` shares the instance Nest loaded. */
 export type WebsocketsLoader = () => Promise<unknown>;
 
-/**
- * Not a declared (peer) dependency: pnpm installs even optional peers in this workspace, and the
- * library must not pull in @nestjs/websockets. The specifier is a variable so the bundler leaves
- * the import alone; it resolves from the app's node_modules when the app uses socket.io.
- */
-const WEBSOCKETS_MODULE: string = ['@nestjs', 'websockets'].join('/');
+const loadWebsockets: WebsocketsLoader = () => import('@nestjs/websockets');
 
-const loadWebsockets: WebsocketsLoader = () => import(WEBSOCKETS_MODULE);
+function ownProp(source: unknown, key: string): unknown {
+  return typeof source === 'object' && source !== null && Object.hasOwn(source, key)
+    ? (source as Record<string, unknown>)[key]
+    : undefined;
+}
 
 /** The module's `WsException` class, or `undefined` when it is not installed or unusable. */
 export async function resolveWsException(
@@ -21,10 +20,8 @@ export async function resolveWsException(
 ): Promise<WsExceptionClass | undefined> {
   try {
     const mod = await load();
-    const ctor: unknown =
-      typeof mod === 'object' && mod !== null && Object.hasOwn(mod, 'WsException')
-        ? (mod as { WsException: unknown }).WsException
-        : undefined;
+    // A CJS build (Nest 11) imported from ESM may expose its exports only on `default`.
+    const ctor = ownProp(mod, 'WsException') ?? ownProp(ownProp(mod, 'default'), 'WsException');
     return typeof ctor === 'function' ? (ctor as WsExceptionClass) : undefined;
   } catch {
     return undefined;
@@ -38,7 +35,10 @@ let cached: Promise<WsExceptionClass | undefined> | undefined;
  * client, so 401 / 403 become `WsException('Unauthorized' | 'Forbidden')`. Without
  * `@nestjs/websockets` the HTTP exception is kept. Other errors pass through unchanged.
  */
-export async function toWsDenial(error: unknown): Promise<unknown> {
+export async function toWsDenial(
+  error: unknown,
+  resolve: () => Promise<WsExceptionClass | undefined> = cachedWsException,
+): Promise<unknown> {
   const message =
     error instanceof UnauthorizedException
       ? 'Unauthorized'
@@ -46,7 +46,11 @@ export async function toWsDenial(error: unknown): Promise<unknown> {
         ? 'Forbidden'
         : undefined;
   if (message === undefined) return error;
-  cached ??= resolveWsException();
-  const WsException = await cached;
+  const WsException = await resolve();
   return WsException ? new WsException(message) : error;
+}
+
+function cachedWsException(): Promise<WsExceptionClass | undefined> {
+  cached ??= resolveWsException();
+  return cached;
 }

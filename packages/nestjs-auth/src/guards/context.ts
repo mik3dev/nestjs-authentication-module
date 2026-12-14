@@ -23,6 +23,13 @@ function ownValue(source: unknown, key: string): unknown {
 /** Socket users stored by this library; only these are ever cleared (never an app-set user). */
 const storedUsers = new WeakSet<object>();
 
+/**
+ * socket.io: the user verified for each message, keyed by the message payload (the same
+ * `args[1]` object reaches the guards and the param decorators). `@CurrentUser()` reads only
+ * this, so concurrent or `@Public()` messages never see another message's user.
+ */
+const messageUsers = new WeakMap<object, unknown>();
+
 /** True for a GraphQL subscription (resolver `info.operation.operation`, own properties only). */
 function isSubscription(context: ExecutionContext): boolean {
   const operation = ownValue(context.getArgByIndex(3), 'operation');
@@ -81,9 +88,12 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
         request: ownValue(client, 'handshake'),
         csrfAlwaysCheck: true,
         setUser: (user) => {
+          // Connection level: the last verified user of the socket, not proof for a message.
           if (!isObject(client.data)) client.data = {};
           (client.data as Bag).user = user;
           if (isObject(user)) storedUsers.add(user);
+          const payload: unknown = context.switchToWs().getData();
+          if (isObject(payload)) messageUsers.set(payload, user);
         },
       };
     }
@@ -92,15 +102,20 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
   }
 }
 
-/** Reads the verified user (http, graphql, ws; own properties only). rpc is unsupported. */
+/**
+ * Reads the verified user: http / graphql `request.user` (own property), ws the user verified for
+ * this message's payload. rpc is unsupported.
+ */
 export function readUser(context: ExecutionContext): unknown {
   switch (context.getType<string>()) {
     case 'http':
       return ownValue(context.switchToHttp().getRequest<unknown>(), 'user');
     case 'graphql':
       return ownValue(graphqlRequest(context), 'user');
-    case 'ws':
-      return ownValue(ownValue(context.switchToWs().getClient<unknown>(), 'data'), 'user');
+    case 'ws': {
+      const payload: unknown = context.switchToWs().getData();
+      return isObject(payload) ? messageUsers.get(payload) : undefined;
+    }
     default:
       return undefined;
   }

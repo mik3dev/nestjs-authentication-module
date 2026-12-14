@@ -11,13 +11,14 @@ interface Stub {
   args?: unknown[];
   client?: unknown;
   rpc?: unknown;
+  data?: unknown;
 }
 
 function ctx(s: Stub): ExecutionContext {
   return {
     getType: () => s.type,
     switchToHttp: () => ({ getRequest: () => s.request }),
-    switchToWs: () => ({ getClient: () => s.client }),
+    switchToWs: () => ({ getClient: () => s.client, getData: () => s.data }),
     switchToRpc: () => ({ getContext: () => s.rpc }),
     getArgByIndex: (i: number) => s.args?.[i],
     getHandler: () => () => undefined,
@@ -105,8 +106,23 @@ describe('readUser', () => {
   it('reads http, graphql and ws; rpc (unsupported by the guards) is undefined', () => {
     expect(readUser(ctx({ type: 'http', request: { user: 1 } }))).toBe(1);
     expect(readUser(ctx({ type: 'graphql', args: [0, 0, { req: { user: 2 } }] }))).toBe(2);
-    expect(readUser(ctx({ type: 'ws', client: { data: { user: 3 } } }))).toBe(3);
+    const payload = {};
+    const client: Record<string, unknown> = { handshake: {} };
+    resolveTarget(ctx({ type: 'ws', client, data: payload }))!.setUser(3);
+    expect(readUser(ctx({ type: 'ws', client, data: payload }))).toBe(3);
     expect(readUser(ctx({ type: 'rpc', rpc: { user: 4 } }))).toBeUndefined();
+  });
+
+  it('ws is per message: only the payload the guard verified sees the user', () => {
+    const client: Record<string, unknown> = { handshake: {} };
+    const verified = { n: 1 };
+    resolveTarget(ctx({ type: 'ws', client, data: verified }))!.setUser({ sub: 'a' });
+    expect(client.data).toEqual({ user: { sub: 'a' } });
+    expect(readUser(ctx({ type: 'ws', client, data: { n: 2 } }))).toBeUndefined();
+    expect(readUser(ctx({ type: 'ws', client: { data: { user: 3 } }, data: {} }))).toBeUndefined();
+    resolveTarget(ctx({ type: 'ws', client, data: 'text' }))!.setUser({ sub: 'b' });
+    expect(readUser(ctx({ type: 'ws', client, data: 'text' }))).toBeUndefined();
+    expect(readUser(ctx({ type: 'ws', client, data: verified }))).toEqual({ sub: 'a' });
   });
 
   it('ignores an inherited user', () => {

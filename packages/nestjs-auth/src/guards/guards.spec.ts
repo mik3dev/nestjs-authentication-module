@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { WsException } from '@nestjs/websockets';
 import request from 'supertest';
 import { AuthenticationModule } from '../authentication.module';
 import { AuthenticationClientModule } from '../authentication-client.module';
@@ -25,6 +26,7 @@ import {
 } from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
 import { GlobalAuthGuard } from './auth.guard';
+import { readUser } from './context';
 import { UseClientAuth, UseIssuerAuth } from './use-auth.decorators';
 import { Public, Roles } from '../decorators';
 import { ACCESS_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS, AUTH_MODULE_OPTIONS } from '../tokens';
@@ -52,12 +54,16 @@ const context = (req: Request, target: StubTarget = {}) =>
     switchToHttp: () => ({ getRequest: () => req }),
   }) as unknown as ExecutionContext;
 
-const wsContext = (client: Record<string, unknown>, target: StubTarget = {}) =>
+const wsContext = (
+  client: Record<string, unknown>,
+  target: StubTarget = {},
+  payload: unknown = {},
+) =>
   ({
     getType: () => 'ws',
     getHandler: () => target.handler ?? noop,
     getClass: () => target.cls ?? NoMeta,
-    switchToWs: () => ({ getClient: () => client }),
+    switchToWs: () => ({ getClient: () => client, getData: () => payload }),
   }) as unknown as ExecutionContext;
 
 const rpcContext = (target: StubTarget = {}) =>
@@ -759,12 +765,10 @@ describe('guard pipeline', () => {
       expect((client.data as { user: unknown }).user).toMatchObject({ sub: 'u1' });
     });
 
-    it('without @nestjs/websockets installed, a denial falls back to UnauthorizedException and client.data.user stays unset', async () => {
+    it('without a token the guard throws WsException and client.data.user stays unset', async () => {
       const guard = await issuerGuard();
       const client: Record<string, unknown> = { handshake: { auth: {}, headers: {} } };
-      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
-        UnauthorizedException,
-      );
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
       expect(client.data).toBeUndefined();
     });
 
@@ -776,9 +780,7 @@ describe('guard pipeline', () => {
       await guard.canActivate(wsContext(client));
       expect((client.data as { user?: unknown }).user).toBeDefined();
       client.handshake = { auth: {}, headers: {} };
-      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
-        UnauthorizedException,
-      );
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
       expect((client.data as { user?: unknown }).user).toBeUndefined();
     });
 
@@ -806,6 +808,45 @@ describe('guard pipeline', () => {
       expect((client.data as { user?: unknown }).user).toBeDefined();
     });
 
+    it('concurrent A valid + B failing on one socket: A still reads its own user', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      const a = wsContext(client, {}, { msg: 'a' });
+      const b = wsContext(client, {}, { msg: 'b' });
+      const pendingA = guard.canActivate(a);
+      client.handshake = { auth: {}, headers: {} };
+      const pendingB = guard.canActivate(b);
+      const [resultA, resultB] = await Promise.allSettled([pendingA, pendingB]);
+      expect(resultA).toEqual({ status: 'fulfilled', value: true });
+      expect(resultB.status === 'rejected' && resultB.reason).toBeInstanceOf(WsException);
+      expect(readUser(a)).toMatchObject({ sub: 'u1' });
+      expect(readUser(b)).toBeUndefined();
+    });
+
+    it('@CurrentUser on a @Public message after a verified one is undefined', async () => {
+      const global = await globalGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await global.canActivate(wsContext(client, {}, { msg: 1 }));
+      const open = wsContext(client, publicRoute, { msg: 2 });
+      expect(await global.canActivate(open)).toBe(true);
+      expect(readUser(open)).toBeUndefined();
+    });
+
+    it('a primitive payload never carries a user', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      const text = wsContext(client, {}, 'hello');
+      expect(await guard.canActivate(text)).toBe(true);
+      expect(readUser(text)).toBeUndefined();
+      expect((client.data as { user?: unknown }).user).toMatchObject({ sub: 'u1' });
+    });
+
     it('a user the app set survives a failed message', async () => {
       const guard = await issuerGuard();
       const appUser = { sub: 'app' };
@@ -813,9 +854,7 @@ describe('guard pipeline', () => {
         handshake: { auth: {}, headers: {} },
         data: { user: appUser },
       };
-      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
-        UnauthorizedException,
-      );
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
       expect((client.data as { user?: unknown }).user).toBe(appUser);
     });
 
@@ -846,9 +885,7 @@ describe('guard pipeline', () => {
       });
       const token = await tokenFor();
       const client: Record<string, unknown> = { handshake: { headers: { cookie: `at=${token}` } } };
-      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(
-        ForbiddenException,
-      );
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
       expect(client.data).toBeUndefined();
     });
   });
