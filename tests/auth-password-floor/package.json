@@ -1,0 +1,11 @@
+{
+  "name": "auth-password-floor",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test test.mjs test.cjs"
+  },
+  "dependencies": {
+    "@mik3dev/auth-password": "workspace:*"
+  }
+}
