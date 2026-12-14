@@ -58,7 +58,7 @@ jobs:
   runtime-floor:
     # engines.node floor. The toolchain (tsdown, eslint, vitest) needs newer Node,
     # so build on 24 and only run the built package on 22.12.0.
-    name: Runtime floor (Node 22.12.0)
+    name: Runtime floors (Node 22.12.0, 24.7.0)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
