@@ -1,5 +1,5 @@
-import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
-import { ModulesContainer } from '@nestjs/core';
+import { Inject, Logger, Module, type DynamicModule, type OnModuleInit, type Provider } from '@nestjs/common';
+import { APP_GUARD, ModulesContainer, Reflector } from '@nestjs/core';
 import {
   assertDistinctKeys,
   importKey,
@@ -14,12 +14,16 @@ import {
 import type { AuthClientModuleAsyncOptions, AuthClientModuleOptions } from './interfaces';
 import { assertAuthClientModuleOptions } from './options.validation';
 import { JwtClientAuthGuard } from './guards';
-import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP, type ClaimRule } from './verification/claims';
 import { TokenVerifier } from './verification/token-verifier';
-import { assertSingleRegistration } from './single-registration';
-import { AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER } from './tokens';
+import {
+  assertSingleGlobalGuard,
+  assertSingleRegistration,
+  warnCookieWithoutOrigins,
+} from './single-registration';
+import { AUTH_CLIENT_OPTIONS, CLIENT_GUARD_CONFIG, CLIENT_TOKEN_VERIFIER } from './tokens';
+import { GlobalAuthGuard, guardSettings, type GuardSettings } from './guards/auth.guard';
 
 /** Imports the configured public keys; bad keys and duplicate kids fail boot. */
 async function importPublicKeys(inputs: KeyInput[], logger: Logger): Promise<ManagedKey[]> {
@@ -62,7 +66,6 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
       typ,
     },
     rule,
-    fromBearerHeader,
     logger,
     o.revocationStore,
   );
@@ -73,13 +76,30 @@ async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVe
  * and never issues them.
  */
 @Module({})
-export class AuthenticationClientModule {
+export class AuthenticationClientModule implements OnModuleInit {
   /**
    * Fails boot when the module is registered more than once in one application. Module classes
    * are instantiated after the scan, so the container is complete and `compile()` fails too.
    */
-  constructor(modules: ModulesContainer) {
+  constructor(
+    private readonly modules: ModulesContainer,
+    @Inject(AUTH_CLIENT_OPTIONS) private readonly options: AuthClientModuleOptions,
+  ) {
     assertSingleRegistration(modules, AuthenticationClientModule);
+  }
+
+  /** Boot checks that need the resolved options: one default-on global guard, cookie warning. */
+  onModuleInit(): void {
+    assertSingleGlobalGuard(
+      this.modules,
+      AuthenticationClientModule,
+      this.options.globalGuard !== false,
+    );
+    warnCookieWithoutOrigins(
+      this,
+      this.options.extractors,
+      new Logger(AuthenticationClientModule.name),
+    );
   }
 
   /** Registers the module with static options (shape validated immediately, keys at boot). */
@@ -123,10 +143,36 @@ export class AuthenticationClientModule {
           useFactory: createClientVerifier,
           inject: [AUTH_CLIENT_OPTIONS],
         },
+        {
+          provide: CLIENT_GUARD_CONFIG,
+          useFactory: guardSettings,
+          inject: [AUTH_CLIENT_OPTIONS],
+        },
+        {
+          // Always provided; a no-op when globalGuard is false.
+          provide: APP_GUARD,
+          useFactory: (
+            o: AuthClientModuleOptions,
+            verifier: TokenVerifier,
+            settings: GuardSettings,
+            reflector: Reflector,
+          ) =>
+            new GlobalAuthGuard(
+              {
+                verifier,
+                ...settings,
+                honorPublic: true,
+                enabled: o.globalGuard !== false,
+                module: 'client',
+              },
+              reflector,
+            ),
+          inject: [AUTH_CLIENT_OPTIONS, CLIENT_TOKEN_VERIFIER, CLIENT_GUARD_CONFIG, Reflector],
+        },
         JwtClientAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER],
+      exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER, CLIENT_GUARD_CONFIG],
     };
   }
 }

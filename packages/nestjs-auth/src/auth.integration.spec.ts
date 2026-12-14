@@ -17,31 +17,33 @@ import request from 'supertest';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { AuthenticationService } from './authentication.service';
-import { JwtAuthGuard, JwtClientAuthGuard } from './guards';
-import { GetUser } from './decorators';
+import { JwtAuthGuard, JwtClientAuthGuard, UseClientAuth } from './guards';
+import { CurrentUser, Public, RequireAmr, Roles } from './decorators';
+import { fromBearerHeader, fromCookie } from './verification/extractors';
 import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
 
+@Public()
 @Controller()
 class IssuerController {
   constructor(private readonly auth: AuthenticationService) {}
 
   @Get('me')
   @UseGuards(JwtAuthGuard)
-  me(@GetUser() user: JwtPayload) {
+  me(@CurrentUser() user: JwtPayload) {
     return user;
   }
 
   @Get('me/sub')
   @UseGuards(JwtAuthGuard)
-  sub(@GetUser('sub') sub: string) {
+  sub(@CurrentUser('sub') sub: string) {
     return { sub };
   }
 
   @Get('anonymous')
-  anonymous(@GetUser() user: unknown) {
+  anonymous(@CurrentUser() user: unknown) {
     return { hasUser: user !== undefined };
   }
 
@@ -69,11 +71,12 @@ const accessToken = async (
   claims?: Record<string, unknown>,
 ) => (await auth.issueSession(sub, { amr: ['pwd'], claims })).accessToken;
 
+@Public()
 @Controller()
 class ResourceController {
   @Get('orders')
   @UseGuards(JwtClientAuthGuard)
-  orders(@GetUser('sub') sub: string) {
+  orders(@CurrentUser('sub') sub: string) {
     return { owner: sub };
   }
 }
@@ -115,7 +118,7 @@ describe('issuer application', () => {
     expect(res.body).not.toHaveProperty('token_use');
   });
 
-  it('GetUser(property) returns one claim', async () => {
+  it('CurrentUser(property) returns one claim', async () => {
     const token = await accessToken(auth, 'u1');
     const res = await request(app.getHttpServer())
       .get('/me/sub')
@@ -124,7 +127,7 @@ describe('issuer application', () => {
     expect(res.body).toEqual({ sub: 'u1' });
   });
 
-  it('GetUser returns undefined on unguarded routes', async () => {
+  it('CurrentUser returns undefined on unguarded routes', async () => {
     const res = await request(app.getHttpServer()).get('/anonymous').expect(200);
     expect(res.body).toEqual({ hasUser: false });
   });
@@ -512,7 +515,7 @@ describe('guarded controller in a feature module that does not import the auth m
   class FeatureIssuerController {
     @Get()
     @UseGuards(JwtAuthGuard)
-    me(@GetUser('sub') sub: string) {
+    me(@CurrentUser('sub') sub: string) {
       return { sub };
     }
   }
@@ -523,7 +526,7 @@ describe('guarded controller in a feature module that does not import the auth m
   class FeatureClientController {
     @Get()
     @UseGuards(JwtClientAuthGuard)
-    me(@GetUser('sub') sub: string) {
+    me(@CurrentUser('sub') sub: string) {
       return { sub };
     }
   }
@@ -562,7 +565,7 @@ describe('guarded controller in a feature module that does not import the auth m
 describe('one registration per application', () => {
   const issuerReg = (issuer: string) => AuthenticationModule.register({ ...serverOptions, issuer });
   const clientReg = (issuer: string) =>
-    AuthenticationClientModule.register({ ...clientOptions, issuer });
+    AuthenticationClientModule.register({ ...clientOptions, issuer, globalGuard: false });
   const featureWith = (imported: object) => {
     @Module({ imports: [imported as never] })
     class Feature {}
@@ -616,14 +619,14 @@ describe('access-token revocation end to end', () => {
 
     @Get('me')
     @UseGuards(JwtAuthGuard)
-    me(@GetUser() user: JwtPayload) {
+    me(@CurrentUser() user: JwtPayload) {
       return { sub: user.sub };
     }
 
     @Post('logout-access')
     @HttpCode(204)
     @UseGuards(JwtAuthGuard)
-    logout(@GetUser() user: JwtPayload) {
+    logout(@CurrentUser() user: JwtPayload) {
       return this.auth.revokeAccessToken(user);
     }
   }
@@ -658,5 +661,125 @@ describe('access-token revocation end to end', () => {
       .get('/me')
       .auth(await accessToken(auth, 'u1'), { type: 'bearer' })
       .expect(200);
+  });
+});
+
+describe('issuer and resource server in one app', () => {
+  const ORIGIN = 'https://app.test';
+
+  @Controller()
+  class MixedController {
+    // Closed by the issuer's global guard (Bearer or the `at` cookie).
+    @Get('me')
+    me(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    @Post('settings')
+    settings(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    @Get('secure')
+    @RequireAmr('mfa')
+    secure(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    @Get('admin')
+    @Roles('admin')
+    admin(@CurrentUser('sub') sub: string) {
+      return { sub };
+    }
+
+    // Client tokens: the marker skips the issuer's global guard and runs the resource-server guard.
+    @Get('orders')
+    @UseClientAuth()
+    orders(@CurrentUser('sub') sub: string) {
+      return { owner: sub };
+    }
+  }
+
+  @Module({
+    imports: [
+      AuthenticationModule.register({
+        ...serverOptions,
+        extractors: [fromBearerHeader, fromCookie('at', { allowedOrigins: [ORIGIN] })],
+      }),
+      AuthenticationClientModule.register({ ...clientOptions, globalGuard: false }),
+    ],
+    controllers: [MixedController],
+  })
+  class MixedApp {}
+
+  let app: INestApplication;
+  let auth: AuthenticationService;
+  beforeAll(async () => {
+    app = await start(MixedApp);
+    auth = app.get(AuthenticationService);
+  });
+  afterAll(() => app.close());
+
+  it('closes routes by default and accepts a Bearer token', async () => {
+    await request(app.getHttpServer()).get('/me').expect(401);
+    const token = await accessToken(auth, 'u1');
+    await get(app, '/me', token).expect(200, { sub: 'u1' });
+  });
+
+  it('a client-token route uses @UseClientAuth()', async () => {
+    await request(app.getHttpServer()).get('/orders').expect(401);
+    const token = await accessToken(auth, 'u1');
+    await get(app, '/orders', token).expect(200, { owner: 'u1' });
+  });
+
+  it('cookie flow: safe method passes, POST needs an allowed Origin or same-origin', async () => {
+    const server = app.getHttpServer();
+    const cookie = `at=${await accessToken(auth, 'u1')}`;
+    await request(server).get('/me').set('Cookie', cookie).expect(200);
+    await request(server).post('/settings').set('Cookie', cookie).expect(403);
+    await request(server)
+      .post('/settings')
+      .set('Cookie', cookie)
+      .set('Origin', 'https://evil.test')
+      .expect(403);
+    await request(server).post('/settings').set('Cookie', cookie).set('Origin', ORIGIN).expect(201);
+    await request(server)
+      .post('/settings')
+      .set('Cookie', cookie)
+      .set('Sec-Fetch-Site', 'same-origin')
+      .expect(201);
+  });
+
+  it('a Bearer token is never CSRF-checked', async () => {
+    const token = await accessToken(auth, 'u1');
+    await request(app.getHttpServer())
+      .post('/settings')
+      .auth(token, { type: 'bearer' })
+      .expect(201);
+  });
+
+  it('@RequireAmr("mfa"): 403 with amr [pwd], 200 with [pwd, mfa]', async () => {
+    const pwd = (await auth.issueSession('u1', { amr: ['pwd'] })).accessToken;
+    const mfa = (await auth.issueSession('u1', { amr: ['pwd', 'mfa'] })).accessToken;
+    await get(app, '/secure', pwd).expect(403);
+    await get(app, '/secure', mfa).expect(200, { sub: 'u1' });
+  });
+
+  it('@Roles: 403 without the role, 200 with it', async () => {
+    const plain = (await auth.issueSession('u1', { amr: ['pwd'] })).accessToken;
+    const admin = (await auth.issueSession('u1', { amr: ['pwd'], roles: ['admin'] })).accessToken;
+    await get(app, '/admin', plain).expect(403);
+    await get(app, '/admin', admin).expect(200);
+  });
+
+  it('both modules with the global guard on fail at init', async () => {
+    @Module({
+      imports: [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register(clientOptions),
+      ],
+    })
+    class BothOn {}
+    await expect(start(BothOn)).rejects.toThrow(/both install the global guard/);
   });
 });

@@ -1,6 +1,17 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { Injectable, Logger, Module, UnauthorizedException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Injectable,
+  Logger,
+  Module,
+  UnauthorizedException,
+  type INestApplication,
+} from '@nestjs/common';
+import request from 'supertest';
+import { Public } from './decorators';
+import { fromCookie } from './verification/extractors';
 import { KeyError } from '@mik3dev/auth-crypto';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { JwtClientAuthGuard } from './guards';
@@ -12,7 +23,13 @@ const jwksOptions = {
   issuer: 'test-issuer',
   audience: 'test-audience',
 };
-const context = (req: object) => ({ switchToHttp: () => ({ getRequest: () => req }) }) as never;
+const context = (req: object) =>
+  ({
+    getType: () => 'http',
+    getHandler: () => () => undefined,
+    getClass: () => Object,
+    switchToHttp: () => ({ getRequest: () => req }),
+  }) as never;
 const compile = (dynamicModule: object) =>
   Test.createTestingModule({ imports: [dynamicModule as never] }).compile();
 
@@ -165,5 +182,92 @@ describe('AuthenticationClientModule', () => {
         }),
       ),
     ).rejects.toThrow('issuer');
+  });
+});
+
+describe('AuthenticationClientModule global guard', () => {
+  @Controller('plain')
+  class PlainController {
+    @Get()
+    plain() {
+      return { ok: true };
+    }
+  }
+  @Public()
+  @Controller('open')
+  class OpenController {
+    @Get()
+    open() {
+      return { ok: true };
+    }
+  }
+
+  const boot = async (imports: object[]) => {
+    @Module({ imports: imports as never[], controllers: [PlainController, OpenController] })
+    class AppModule {}
+    const ref = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const app = ref.createNestApplication({ logger: false });
+    await app.init();
+    return app;
+  };
+  const withApp = async (imports: object[], run: (app: INestApplication) => Promise<void>) => {
+    const app = await boot(imports);
+    try {
+      await run(app);
+    } finally {
+      await app.close();
+    }
+  };
+
+  it('on by default: plain route 401, @Public 200', async () => {
+    await withApp([AuthenticationClientModule.register(clientOptions)], async app => {
+      await request(app.getHttpServer()).get('/plain').expect(401);
+      await request(app.getHttpServer()).get('/open').expect(200);
+    });
+  });
+
+  it('globalGuard: false leaves routes open', async () => {
+    await withApp([AuthenticationClientModule.register({ ...clientOptions, globalGuard: false })], async app => {
+      await request(app.getHttpServer()).get('/plain').expect(200);
+    });
+  });
+
+  it('registerAsync factory returning globalGuard: false leaves routes open', async () => {
+    const imports = [
+      AuthenticationClientModule.registerAsync({ useFactory: () => ({ ...clientOptions, globalGuard: false }) }),
+    ];
+    await withApp(imports, async app => {
+      await request(app.getHttpServer()).get('/plain').expect(200);
+    });
+  });
+
+  it('warns once for a CSRF cookie extractor without allowedOrigins, not otherwise', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const cookieWarnings = () =>
+      warn.mock.calls.filter(([m]) => String(m).startsWith('Cookie extractor without allowedOrigins'));
+    await withApp(
+      [AuthenticationClientModule.register({ ...clientOptions, globalGuard: false, extractors: [fromCookie('at')] })],
+      async () => undefined,
+    );
+    expect(cookieWarnings()).toEqual([
+      [
+        'Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused',
+      ],
+    ]);
+    warn.mockClear();
+    await withApp(
+      [
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          globalGuard: false,
+          extractors: [
+            fromCookie('at', { allowedOrigins: ['https://app.test'] }),
+            fromCookie('rt', { csrf: false }),
+          ],
+        }),
+      ],
+      async () => undefined,
+    );
+    expect(cookieWarnings()).toHaveLength(0);
   });
 });

@@ -15,6 +15,28 @@ function registerCases({ test, before, after }, { buildApp, nest, auth, request 
     await request(server).get('/me').expect(401);
   });
 
+  test('global guard: /me is closed by default and /health is public', async () => {
+    await request(server).get('/me').expect(401);
+    const res = await request(server).get('/health').expect(200);
+    assert.deepEqual(res.body, { ok: true });
+  });
+
+  test('@Roles: 403 without the role, 200 with it', async () => {
+    const service = app.get(auth.AuthenticationService);
+    const plain = await service.issueSession('u1', { amr: ['pwd'] });
+    await request(server).get('/admin').expect(401);
+    await request(server)
+      .get('/admin')
+      .set('Authorization', `Bearer ${plain.accessToken}`)
+      .expect(403);
+    const admin = await service.issueSession('u1', { amr: ['pwd'], roles: ['admin'] });
+    const ok = await request(server)
+      .get('/admin')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+    assert.deepEqual(ok.body.roles, ['admin']);
+  });
+
   test('signed access token is accepted and user is injected', async () => {
     const session = await app.get(auth.AuthenticationService).issueSession('u1', { amr: ['pwd'] });
     const token = session.accessToken;

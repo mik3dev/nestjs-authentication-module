@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import {
   Controller,
   Get,
+  ForbiddenException,
+  ImATeapotException,
   Logger,
   Module,
   UnauthorizedException,
@@ -10,7 +12,9 @@ import {
   type ExecutionContext,
   type INestApplication,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { WsException } from '@nestjs/websockets';
 import request from 'supertest';
 import { AuthenticationModule } from '../authentication.module';
 import { AuthenticationClientModule } from '../authentication-client.module';
@@ -21,18 +25,62 @@ import {
   type TokenRevocationStore,
 } from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
+import { GlobalAuthGuard } from './auth.guard';
+import { readUser } from './context';
+import { UseClientAuth, UseIssuerAuth } from './use-auth.decorators';
+import { Public, Roles } from '../decorators';
+import { ACCESS_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS, AUTH_MODULE_OPTIONS } from '../tokens';
+import type { TokenVerifier } from '../verification/token-verifier';
+import { extractorSet } from '../verification/token-verifier';
+import { fromBearerHeader, fromCookie } from '../verification/extractors';
 import { clientOptions, ed25519Pair, serverOptions } from '../__fixtures__/keys';
 import { bearer, claims, signRaw } from '../__fixtures__/tokens';
 
 type Request = Record<string, unknown> & { user?: unknown };
 
-const context = (req: Request) =>
-  ({ switchToHttp: () => ({ getRequest: () => req }) }) as unknown as ExecutionContext;
+class NoMeta {}
+function noop(): void {}
+
+interface StubTarget {
+  handler?: (...args: never[]) => unknown;
+  cls?: new (...args: never[]) => unknown;
+}
+
+const context = (req: Request, target: StubTarget = {}) =>
+  ({
+    getType: () => 'http',
+    getHandler: () => target.handler ?? noop,
+    getClass: () => target.cls ?? NoMeta,
+    switchToHttp: () => ({ getRequest: () => req }),
+  }) as unknown as ExecutionContext;
+
+const wsContext = (
+  client: Record<string, unknown>,
+  target: StubTarget = {},
+  payload: unknown = {},
+) =>
+  ({
+    getType: () => 'ws',
+    getHandler: () => target.handler ?? noop,
+    getClass: () => target.cls ?? NoMeta,
+    switchToWs: () => ({ getClient: () => client, getData: () => payload }),
+  }) as unknown as ExecutionContext;
+
+const rpcContext = (target: StubTarget = {}) =>
+  ({
+    getType: () => 'rpc',
+    getHandler: () => target.handler ?? noop,
+    getClass: () => target.cls ?? NoMeta,
+  }) as unknown as ExecutionContext;
 
 /** Runs a guard; resolves to the error it threw, or to the request it authenticated. */
-async function run(guard: CanActivate, req: Request): Promise<Request | Error> {
+async function run(
+  guard: CanActivate,
+  req: Request,
+  target: StubTarget = {},
+): Promise<Request | Error> {
   try {
-    expect(await guard.canActivate(context(req))).toBe(true);
+    expect(await guard.canActivate(context(req, target))).toBe(true);
     return req;
   } catch (error) {
     return error as Error;
@@ -270,6 +318,7 @@ describe('issuer and client modules in one app', () => {
   // Same iss/aud on both sides: only the keys tell the two token sources apart.
   const clientPair = ed25519Pair();
 
+  @Public()
   @Controller()
   class BothController {
     @Get('issuer')
@@ -291,6 +340,7 @@ describe('issuer and client modules in one app', () => {
       AuthenticationClientModule.register({
         ...clientOptions,
         keys: [{ publicKey: clientPair.publicKey }],
+        globalGuard: false,
       }),
     ],
     controllers: [BothController],
@@ -318,6 +368,73 @@ describe('issuer and client modules in one app', () => {
     await call('/client', foreign).expect(200);
     await call('/client', issued).expect(401);
     await call('/issuer', foreign).expect(401);
+  });
+});
+
+describe('@UseClientAuth() in a two-module app (issuer global guard on)', () => {
+  const clientPair = ed25519Pair();
+
+  @Controller()
+  class MarkedController {
+    @Get('orders')
+    @UseClientAuth()
+    @Roles('admin')
+    orders() {
+      return { ok: true };
+    }
+
+    @Get('mine')
+    @UseIssuerAuth()
+    mine() {
+      return { ok: true };
+    }
+  }
+
+  @Module({
+    imports: [
+      AuthenticationModule.register(serverOptions),
+      AuthenticationClientModule.register({
+        ...clientOptions,
+        keys: [{ publicKey: clientPair.publicKey }],
+        globalGuard: false,
+      }),
+    ],
+    controllers: [MarkedController],
+  })
+  class MarkedApp {}
+
+  let app: INestApplication;
+  beforeAll(async () => {
+    const ref = await Test.createTestingModule({ imports: [MarkedApp] }).compile();
+    app = ref.createNestApplication({ logger: false });
+    await app.init();
+  });
+  afterAll(() => app.close());
+
+  const call = (path: string, token?: string) => {
+    const req = request(app.getHttpServer()).get(path);
+    return token === undefined ? req : req.auth(token, { type: 'bearer' });
+  };
+
+  it('client token without admin 403, with admin 200, issuer token 401, no token 401', async () => {
+    const sign = (roles: string[]) =>
+      signRaw(claims({ roles }), { privateKey: clientPair.privateKey });
+    const { accessToken: issued } = await app
+      .get(AuthenticationService)
+      .issueSession('u1', { amr: ['pwd'], roles: ['admin'] });
+    await call('/orders', await sign(['user'])).expect(403);
+    await call('/orders', await sign(['admin'])).expect(200);
+    await call('/orders', issued).expect(401);
+    await call('/orders').expect(401);
+  });
+
+  it('@UseIssuerAuth() under the issuer global guard still authenticates with issuer keys', async () => {
+    const { accessToken: issued } = await app
+      .get(AuthenticationService)
+      .issueSession('u1', { amr: ['pwd'] });
+    await call('/mine', issued).expect(200);
+    await call('/mine', await signRaw(claims(), { privateKey: clientPair.privateKey })).expect(401);
+    await call('/mine').expect(401);
   });
 });
 
@@ -401,5 +518,419 @@ describe('access-token revocation', () => {
     const token = await signRaw(claims({ jti: undefined }), { header: { typ: 'JWT' } });
     expect(await run(guard, bearer(token))).not.toBeInstanceOf(Error);
     expect(isRevoked).not.toHaveBeenCalled();
+  });
+});
+
+describe('guard pipeline', () => {
+  class Routes {
+    @Roles('admin')
+    admin(): void {}
+    open(): void {}
+  }
+  const adminRoute = { handler: Routes.prototype.admin, cls: Routes };
+
+  @Public()
+  class PublicRoutes {
+    open(): void {}
+  }
+  const publicRoute = { handler: PublicRoutes.prototype.open, cls: PublicRoutes };
+
+  const issuerGuard = (extra: Partial<typeof serverOptions> & Record<string, unknown> = {}) =>
+    guardFrom(AuthenticationModule.register({ ...serverOptions, ...extra }), JwtAuthGuard);
+  const tokenFor = (extra: Record<string, unknown> = {}) => signRaw(claims(extra));
+
+  async function globalGuard(
+    over: { enabled?: boolean; validateUser?: never; module?: 'issuer' | 'client' } = {},
+  ) {
+    const ref = await Test.createTestingModule({
+      imports: [AuthenticationModule.register(serverOptions)],
+    }).compile();
+    const verifier = ref.get<TokenVerifier>(ACCESS_TOKEN_VERIFIER);
+    return new GlobalAuthGuard(
+      {
+        verifier,
+        extractors: extractorSet(),
+        honorPublic: true,
+        enabled: over.enabled ?? true,
+        validateUser: over.validateUser,
+        module: over.module ?? 'issuer',
+      },
+      new Reflector(),
+    );
+  }
+
+  it('per-route guard enforces @Roles: admin allowed, user 403, no token 401', async () => {
+    const guard = await issuerGuard();
+    const ok = await run(guard, bearer(await tokenFor({ roles: ['admin'] })), adminRoute);
+    expect(ok).not.toBeInstanceOf(Error);
+    const denied = await run(guard, bearer(await tokenFor({ roles: ['user'] })), adminRoute);
+    expect(denied).toBeInstanceOf(ForbiddenException);
+    expect((denied as Error).message).toBe('Forbidden');
+    expect(rejected(await run(guard, { headers: {} }, adminRoute))).toBe(true);
+  });
+
+  it('@Public class: public under the global guard, 401 under the per-route guard', async () => {
+    const global = await globalGuard();
+    const req: Request = { headers: {} };
+    expect(await global.canActivate(context(req, publicRoute))).toBe(true);
+    expect(req.user).toBeUndefined();
+    const perRoute = await issuerGuard();
+    expect(rejected(await run(perRoute, { headers: {} }, publicRoute))).toBe(true);
+  });
+
+  it('an inherited class @Public is ignored where @Roles applies (fail closed)', async () => {
+    class Base {}
+    class Sub extends Base {
+      @Roles('admin')
+      m(): void {}
+    }
+    // Applied after Sub exists, so the decoration-time check cannot see the subclass.
+    Public()(Base);
+    const route = { handler: Sub.prototype.m, cls: Sub };
+    const global = await globalGuard();
+    expect(rejected(await run(global, { headers: {} }, route))).toBe(true);
+    const user = await run(global, bearer(await tokenFor({ roles: ['user'] })), route);
+    expect(user).toBeInstanceOf(ForbiddenException);
+    const admin = await run(global, bearer(await tokenFor({ roles: ['admin'] })), route);
+    expect(admin).not.toBeInstanceOf(Error);
+  });
+
+  it("a global guard skips only the other module's marker; its own marker runs the pipeline", async () => {
+    class Marked {
+      @UseClientAuth()
+      client(): void {}
+      @UseIssuerAuth()
+      issuer(): void {}
+    }
+    const clientRoute = { handler: Marked.prototype.client, cls: Marked };
+    const issuerRoute = { handler: Marked.prototype.issuer, cls: Marked };
+    const issuerGlobal = await globalGuard();
+    expect(await issuerGlobal.canActivate(context({ headers: {} }, clientRoute))).toBe(true);
+    expect(rejected(await run(issuerGlobal, { headers: {} }, issuerRoute))).toBe(true);
+    const clientGlobal = await globalGuard({ module: 'client' });
+    expect(await clientGlobal.canActivate(context({ headers: {} }, issuerRoute))).toBe(true);
+    expect(rejected(await run(clientGlobal, { headers: {} }, clientRoute))).toBe(true);
+  });
+
+  it('global guard without @Public still requires a token', async () => {
+    const global = await globalGuard();
+    await expect(global.canActivate(context({ headers: {} }, adminRoute))).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('enabled: false lets requests through without a token and leaves request.user unset', async () => {
+    const global = await globalGuard({ enabled: false });
+    const req: Request = { headers: {} };
+    expect(await global.canActivate(context(req, adminRoute))).toBe(true);
+    expect(req.user).toBeUndefined();
+  });
+
+  describe('cookie tokens and CSRF', () => {
+    const cookieOnly = [fromCookie('at', { allowedOrigins: ['https://app.test'] })];
+    const cookieReq = (token: string, method: string, headers: Record<string, string> = {}) => ({
+      method,
+      headers: { cookie: `at=${token}`, ...headers },
+    });
+
+    it('POST without Origin is 403; with an allowed Origin allowed; GET without Origin allowed', async () => {
+      const guard = await issuerGuard({ extractors: cookieOnly });
+      const token = await tokenFor();
+      expect(await run(guard, cookieReq(token, 'POST'))).toBeInstanceOf(ForbiddenException);
+      expect(
+        await run(guard, cookieReq(token, 'POST', { origin: 'https://app.test' })),
+      ).not.toBeInstanceOf(Error);
+      expect(await run(guard, cookieReq(token, 'GET'))).not.toBeInstanceOf(Error);
+    });
+
+    it('a Bearer token on POST without Origin is not subject to CSRF', async () => {
+      const guard = await issuerGuard({ extractors: [fromBearerHeader, ...cookieOnly] });
+      const token = await tokenFor();
+      const req = { method: 'POST', headers: { authorization: `Bearer ${token}` } };
+      expect(await run(guard, req)).not.toBeInstanceOf(Error);
+    });
+
+    it('a malformed custom extractor with cookie: null does not throw a TypeError', async () => {
+      const token = await tokenFor();
+      const custom = Object.assign(() => token, { cookie: null });
+      const guard = await issuerGuard({ extractors: [custom] });
+      expect(await run(guard, { method: 'POST', headers: {} })).not.toBeInstanceOf(TypeError);
+    });
+  });
+
+  describe('validateUser', () => {
+    const withValidate = (validateUser: () => unknown) =>
+      issuerGuard({ validateUser: validateUser as never });
+
+    it('an object becomes request.user, and @Roles is still evaluated on the verified payload', async () => {
+      const guard = await withValidate(() => ({ id: 1 }));
+      const outcome = await run(guard, bearer(await tokenFor({ roles: ['admin'] })), adminRoute);
+      expect((outcome as Request).user).toEqual({ id: 1 });
+      const mapped = await withValidate(() => ({ roles: ['admin'] }));
+      const denied = await run(mapped, bearer(await tokenFor()), adminRoute);
+      expect(denied).toBeInstanceOf(ForbiddenException);
+    });
+
+    it('receives a frozen deep copy: mutating roles or amr does not grant access', async () => {
+      let seen: unknown;
+      const guard = await withValidate(((payload: Record<string, unknown>) => {
+        seen = payload;
+        Reflect.set(payload, 'roles', ['admin']);
+        Reflect.set(payload.amr as object, '0', 'mfa');
+        return true;
+      }) as never);
+      const token = await tokenFor({ roles: ['user'], amr: ['pwd'] });
+      const outcome = await run(guard, bearer(token), adminRoute);
+      expect(outcome).toBeInstanceOf(ForbiddenException);
+      expect(Object.isFrozen(seen)).toBe(true);
+      expect(Object.isFrozen((seen as { amr: unknown }).amr)).toBe(true);
+    });
+
+    it('a mutation that would throw in strict mode surfaces as the TypeError, never access', async () => {
+      const guard = await withValidate(((payload: Record<string, unknown>) => {
+        payload.roles = ['admin'];
+        return true;
+      }) as never);
+      const outcome = await run(guard, bearer(await tokenFor({ roles: ['user'] })), adminRoute);
+      expect(outcome).toBeInstanceOf(TypeError);
+    });
+
+    it('true keeps the payload as user', async () => {
+      const guard = await withValidate(() => true);
+      const outcome = await run(guard, bearer(await tokenFor()));
+      expect((outcome as Request).user).toMatchObject({ sub: 'u1' });
+    });
+
+    it.each([[null], [undefined], [false]])('%s is 401', async falsy => {
+      const guard = await withValidate(() => falsy);
+      expect(rejected(await run(guard, bearer(await tokenFor())))).toBe(true);
+    });
+
+    it('async results are awaited', async () => {
+      const guard = await withValidate(() => Promise.resolve({ id: 2 }));
+      expect(((await run(guard, bearer(await tokenFor()))) as Request).user).toEqual({ id: 2 });
+    });
+
+    it('an array result rejects with the exact error', async () => {
+      const guard = await withValidate(() => []);
+      const outcome = await run(guard, bearer(await tokenFor()));
+      expect((outcome as Error).message).toBe(
+        'validateUser must return an object, true, or a falsy value',
+      );
+    });
+
+    it('receives (payload, context)', async () => {
+      const spy = vi.fn(() => true);
+      const guard = await withValidate(spy);
+      const ctx = context(bearer(await tokenFor()));
+      await guard.canActivate(ctx);
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ sub: 'u1' }), ctx);
+    });
+
+    it('any other value rejects with the exact error', async () => {
+      const guard = await withValidate(() => 42);
+      const outcome = await run(guard, bearer(await tokenFor()));
+      expect((outcome as Error).message).toBe(
+        'validateUser must return an object, true, or a falsy value',
+      );
+      expect(outcome).not.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('a throw propagates unchanged', async () => {
+      const guard = await withValidate(() => {
+        throw new ImATeapotException();
+      });
+      expect(await run(guard, bearer(await tokenFor()))).toBeInstanceOf(ImATeapotException);
+    });
+  });
+
+  describe('websocket context', () => {
+    it('a handshake auth.token is verified and client.data.user is set', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      expect(await guard.canActivate(wsContext(client))).toBe(true);
+      expect((client.data as { user: unknown }).user).toMatchObject({ sub: 'u1' });
+    });
+
+    it('without a token the guard throws WsException and client.data.user stays unset', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = { handshake: { auth: {}, headers: {} } };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
+      expect(client.data).toBeUndefined();
+    });
+
+    it('a stale client.data.user from a previous message is cleared when the next one fails', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await guard.canActivate(wsContext(client));
+      expect((client.data as { user?: unknown }).user).toBeDefined();
+      client.handshake = { auth: {}, headers: {} };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
+      expect((client.data as { user?: unknown }).user).toBeUndefined();
+    });
+
+    it('a @Public message leaves the last verified user in place (not proof of a valid token)', async () => {
+      const global = await globalGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await global.canActivate(wsContext(client));
+      const user = (client.data as { user?: unknown }).user;
+      expect(user).toBeDefined();
+      expect(await global.canActivate(wsContext(client, publicRoute))).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBe(user);
+    });
+
+    it('the user is never cleared before verification, so a concurrent message keeps it', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await guard.canActivate(wsContext(client));
+      const pending = guard.canActivate(wsContext(client));
+      expect((client.data as { user?: unknown }).user).toBeDefined();
+      expect(await pending).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBeDefined();
+    });
+
+    it('concurrent A valid + B failing on one socket: A still reads its own user', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      const a = wsContext(client, {}, { msg: 'a' });
+      const b = wsContext(client, {}, { msg: 'b' });
+      const pendingA = guard.canActivate(a);
+      client.handshake = { auth: {}, headers: {} };
+      const pendingB = guard.canActivate(b);
+      const [resultA, resultB] = await Promise.allSettled([pendingA, pendingB]);
+      expect(resultA).toEqual({ status: 'fulfilled', value: true });
+      expect(resultB.status === 'rejected' && resultB.reason).toBeInstanceOf(WsException);
+      expect(readUser(a)).toMatchObject({ sub: 'u1' });
+      expect(readUser(b)).toBeUndefined();
+    });
+
+    it('@CurrentUser on a @Public message after a verified one is undefined', async () => {
+      const global = await globalGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await global.canActivate(wsContext(client, {}, { msg: 1 }));
+      const open = wsContext(client, publicRoute, { msg: 2 });
+      expect(await global.canActivate(open)).toBe(true);
+      expect(readUser(open)).toBeUndefined();
+    });
+
+    it('a primitive payload never carries a user', async () => {
+      const guard = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      const text = wsContext(client, {}, 'hello');
+      expect(await guard.canActivate(text)).toBe(true);
+      expect(readUser(text)).toBeUndefined();
+      expect((client.data as { user?: unknown }).user).toMatchObject({ sub: 'u1' });
+    });
+
+    it('a user the app set survives a failed message', async () => {
+      const guard = await issuerGuard();
+      const appUser = { sub: 'app' };
+      const client: Record<string, unknown> = {
+        handshake: { auth: {}, headers: {} },
+        data: { user: appUser },
+      };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
+      expect((client.data as { user?: unknown }).user).toBe(appUser);
+    });
+
+    it('a user the app set survives a @Public message', async () => {
+      const global = await globalGuard();
+      const appUser = { sub: 'app' };
+      const client: Record<string, unknown> = { handshake: {}, data: { user: appUser } };
+      expect(await global.canActivate(wsContext(client, publicRoute))).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBe(appUser);
+    });
+
+    it('a disabled guard leaves client.data.user untouched', async () => {
+      const global = await globalGuard({ enabled: false });
+      const guardSet = await issuerGuard();
+      const client: Record<string, unknown> = {
+        handshake: { auth: { token: await tokenFor() }, headers: {} },
+      };
+      await guardSet.canActivate(wsContext(client));
+      const user = (client.data as { user?: unknown }).user;
+      expect(user).toBeDefined();
+      expect(await global.canActivate(wsContext(client))).toBe(true);
+      expect((client.data as { user?: unknown }).user).toBe(user);
+    });
+
+    it('a cookie-borne handshake token without an allowed Origin is 403', async () => {
+      const guard = await issuerGuard({
+        extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
+      });
+      const token = await tokenFor();
+      const client: Record<string, unknown> = { handshake: { headers: { cookie: `at=${token}` } } };
+      await expect(guard.canActivate(wsContext(client))).rejects.toBeInstanceOf(WsException);
+      expect(client.data).toBeUndefined();
+    });
+  });
+
+  it('an unsupported (rpc) context is 401, or allowed under @Public with the global guard', async () => {
+    const guard = await issuerGuard();
+    await expect(guard.canActivate(rpcContext())).rejects.toBeInstanceOf(UnauthorizedException);
+    const global = await globalGuard();
+    expect(await global.canActivate(rpcContext(publicRoute))).toBe(true);
+  });
+
+  it('an http request with an own auth.token and no Authorization header is 401 (handshake extractor is ws-only)', async () => {
+    const guard = await issuerGuard();
+    const req = { headers: {}, auth: { token: await tokenFor() } };
+    expect(rejected(await run(guard, req))).toBe(true);
+  });
+});
+
+describe('options stay private to the modules', () => {
+  @Module({})
+  class FeatureModule {}
+
+  const leaking = (token: symbol): Promise<unknown> => {
+    @Module({
+      providers: [{ provide: 'LEAK', useFactory: (o: unknown) => o, inject: [token] }],
+    })
+    class LeakModule {}
+    return Test.createTestingModule({
+      imports: [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          keys: [{ publicKey: ed25519Pair().publicKey }],
+        }),
+        LeakModule,
+      ],
+    }).compile();
+  };
+
+  it('a feature module cannot inject the options tokens', async () => {
+    await expect(leaking(AUTH_MODULE_OPTIONS)).rejects.toThrow();
+    await expect(leaking(AUTH_CLIENT_OPTIONS)).rejects.toThrow();
+  });
+
+  it('the per-route guards still resolve in a feature module', async () => {
+    const ref = await Test.createTestingModule({
+      imports: [
+        AuthenticationModule.register(serverOptions),
+        AuthenticationClientModule.register({
+          ...clientOptions,
+          keys: [{ publicKey: ed25519Pair().publicKey }],
+        }),
+        FeatureModule,
+      ],
+    }).compile();
+    expect(ref.get(JwtAuthGuard)).toBeInstanceOf(JwtAuthGuard);
+    expect(ref.get(JwtClientAuthGuard)).toBeInstanceOf(JwtClientAuthGuard);
   });
 });

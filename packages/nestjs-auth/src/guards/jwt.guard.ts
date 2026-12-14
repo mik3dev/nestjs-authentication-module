@@ -1,14 +1,32 @@
 import { Inject, Injectable, type CanActivate, type ExecutionContext } from '@nestjs/common';
-import { TokenVerifier } from '../verification/token-verifier';
-import { ACCESS_TOKEN_VERIFIER } from '../tokens';
-import { authenticate } from './authenticate';
+import { Reflector } from '@nestjs/core';
+import type { TokenVerifier } from '../verification/token-verifier';
+import { ACCESS_TOKEN_VERIFIER, ISSUER_GUARD_CONFIG } from '../tokens';
+import { runAuthPipeline, type GuardConfig, type GuardSettings } from './auth.guard';
 
-/** Protects issuer routes with an access token (`Authorization: Bearer`). */
+/**
+ * Protects issuer routes and socket.io gateways with an access token. Per-route use: ignores
+ * `@Public()`, evaluates `@Roles` / `@Scopes` / `@RequireAmr`.
+ */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(@Inject(ACCESS_TOKEN_VERIFIER) private readonly verifier: TokenVerifier) {}
+  private readonly config: GuardConfig;
+
+  constructor(
+    @Inject(ACCESS_TOKEN_VERIFIER) verifier: TokenVerifier,
+    @Inject(ISSUER_GUARD_CONFIG) settings: GuardSettings,
+    private readonly reflector: Reflector,
+  ) {
+    this.config = {
+      verifier,
+      ...settings,
+      honorPublic: false,
+      enabled: true,
+      module: 'issuer',
+    };
+  }
 
   canActivate(context: ExecutionContext): Promise<boolean> {
-    return authenticate(this.verifier, context);
+    return runAuthPipeline(this.config, this.reflector, context);
   }
 }

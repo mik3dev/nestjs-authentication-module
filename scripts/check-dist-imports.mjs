@@ -6,21 +6,30 @@ import { join } from 'node:path';
 
 const pkgDir = process.argv[2] ?? '.';
 const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
+const peers = Object.keys(pkg.peerDependencies ?? {});
+// An optional peer (peerDependenciesMeta.optional, and declared in peerDependencies) may be
+// missing at runtime, so it is allowed only as a dynamic import() the code can catch.
+const optionalPeers = new Set(
+  peers.filter(name => pkg.peerDependenciesMeta?.[name]?.optional === true),
+);
 const allowed = new Set([
   ...Object.keys(pkg.dependencies ?? {}),
-  ...Object.keys(pkg.peerDependencies ?? {}),
+  ...peers.filter(name => !optionalPeers.has(name)),
 ]);
 const builtins = new Set(builtinModules);
-const specifier = /(?:from\s+|require\(\s*|import\(\s*)["']([^"'.][^"']*)["']/g;
+const specifier = /(from\s+|require\(\s*|import\(\s*)["']([^"'.][^"']*)["']/g;
 
 const packageName = id => (id.startsWith('@') ? id.split('/').slice(0, 2) : id.split('/').slice(0, 1)).join('/');
 
 const offenders = [];
 for (const file of ['dist/index.mjs', 'dist/index.cjs']) {
   const code = readFileSync(join(pkgDir, file), 'utf8');
-  for (const [, id] of code.matchAll(specifier)) {
+  for (const [, how, id] of code.matchAll(specifier)) {
     if (id.startsWith('node:') || builtins.has(id)) continue;
-    if (!allowed.has(packageName(id))) offenders.push(`${file}: ${id}`);
+    const name = packageName(id);
+    if (allowed.has(name)) continue;
+    if (optionalPeers.has(name) && how.startsWith('import(')) continue;
+    offenders.push(`${file}: ${id}${optionalPeers.has(name) ? ' (optional peer: dynamic import() only)' : ''}`);
   }
 }
 

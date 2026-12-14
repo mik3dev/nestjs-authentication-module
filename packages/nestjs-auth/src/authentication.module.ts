@@ -1,5 +1,5 @@
-import { DynamicModule, Logger, Module, Provider } from '@nestjs/common';
-import { ModulesContainer } from '@nestjs/core';
+import { Inject, Logger, Module, type DynamicModule, type OnModuleInit, type Provider } from '@nestjs/common';
+import { APP_GUARD, ModulesContainer, Reflector } from '@nestjs/core';
 import {
   KeyError,
   keyStoreResolver,
@@ -14,15 +14,20 @@ import { assertAuthModuleOptions } from './options.validation';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard } from './guards';
 import { JwksController } from './jwks.controller';
-import { fromBearerHeader } from './verification/extractors';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
+import { GlobalAuthGuard, guardSettings, type GuardSettings } from './guards/auth.guard';
 import { TokenVerifier } from './verification/token-verifier';
 import { MemoryRefreshTokenStore, type RefreshTokenStore } from './sessions/refresh-token-store';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
-import { assertSingleRegistration } from './single-registration';
+import {
+  assertSingleGlobalGuard,
+  assertSingleRegistration,
+  warnCookieWithoutOrigins,
+} from './single-registration';
 import {
   ACCESS_TOKEN_VERIFIER,
+  ISSUER_GUARD_CONFIG,
   AUTH_CLOCK,
   AUTH_KEY_STORE,
   AUTH_MODULE_OPTIONS,
@@ -78,13 +83,30 @@ function verifyOptions(o: AuthModuleOptions): VerifyOptions {
 
 /** Issuer module: signs tokens, validates them and publishes the JWKS. */
 @Module({})
-export class AuthenticationModule {
+export class AuthenticationModule implements OnModuleInit {
   /**
    * Fails boot when the module is registered more than once in one application. Module classes
    * are instantiated after the scan, so the container is complete and `compile()` fails too.
    */
-  constructor(modules: ModulesContainer) {
+  constructor(
+    private readonly modules: ModulesContainer,
+    @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
+  ) {
     assertSingleRegistration(modules, AuthenticationModule);
+  }
+
+  /** Boot checks that need the resolved options: one default-on global guard, cookie warning. */
+  onModuleInit(): void {
+    assertSingleGlobalGuard(
+      this.modules,
+      AuthenticationModule,
+      this.options.globalGuard !== false,
+    );
+    warnCookieWithoutOrigins(
+      this,
+      this.options.extractors,
+      new Logger(AuthenticationModule.name),
+    );
   }
 
   /** Registers the module with static options (shape validated immediately, keys at boot). */
@@ -146,18 +168,49 @@ export class AuthenticationModule {
               keyStoreResolver(store),
               verifyOptions(o),
               'strict',
-              fromBearerHeader,
               new Logger(AuthenticationModule.name),
               revocation,
               clock,
             ),
           inject: [AUTH_KEY_STORE, AUTH_MODULE_OPTIONS, AUTH_REVOCATION_STORE, AUTH_CLOCK],
         },
+        {
+          provide: ISSUER_GUARD_CONFIG,
+          useFactory: guardSettings,
+          inject: [AUTH_MODULE_OPTIONS],
+        },
+        {
+          // Always provided; a no-op when globalGuard is false (Nest cannot add it conditionally
+          // for registerAsync, whose options are only known after the factory runs).
+          provide: APP_GUARD,
+          useFactory: (
+            o: AuthModuleOptions,
+            verifier: TokenVerifier,
+            settings: GuardSettings,
+            reflector: Reflector,
+          ) =>
+            new GlobalAuthGuard(
+              {
+                verifier,
+                ...settings,
+                honorPublic: true,
+                enabled: o.globalGuard !== false,
+                module: 'issuer',
+              },
+              reflector,
+            ),
+          inject: [AUTH_MODULE_OPTIONS, ACCESS_TOKEN_VERIFIER, ISSUER_GUARD_CONFIG, Reflector],
+        },
         AuthenticationService,
         JwtAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER],
+      exports: [
+        AuthenticationService,
+        JwtAuthGuard,
+        ACCESS_TOKEN_VERIFIER,
+        ISSUER_GUARD_CONFIG,
+      ],
     };
   }
 }

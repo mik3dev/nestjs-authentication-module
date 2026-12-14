@@ -31,6 +31,7 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   }
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
+  requireGuardOptions(o, fail);
   requireExpiresIn(o, 'accessTokenExpiresIn', fail);
   requireExpiresIn(o, 'refreshTokenExpiresIn', fail);
   if (o.sessionMaxAge !== undefined) requireExpiresIn(o, 'sessionMaxAge', fail);
@@ -60,6 +61,7 @@ export function assertAuthClientModuleOptions(
   }
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
+  requireGuardOptions(o, fail);
   optionalClockTolerance(o, fail);
   if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
   // A string such as "false" is truthy: reject it instead of enabling the weaker rule.
@@ -110,6 +112,22 @@ function requireExpiresIn(o: Fields, field: string, fail: Fail): void {
 function optionalBoolean(o: Fields, field: string, fail: Fail): void {
   const value = o[field];
   if (value !== undefined && typeof value !== 'boolean') fail(`${field} must be a boolean`);
+}
+
+/** Options shared by both modules: global guard switch, token extractors, user validation. */
+function requireGuardOptions(o: Fields, fail: Fail): void {
+  optionalBoolean(o, 'globalGuard', fail);
+  if (
+    o.extractors !== undefined &&
+    (!Array.isArray(o.extractors) ||
+      o.extractors.length === 0 ||
+      !Array.from(o.extractors as unknown[]).every(e => typeof e === 'function'))
+  ) {
+    fail('extractors must be a non-empty array of functions');
+  }
+  if (o.validateUser !== undefined && typeof o.validateUser !== 'function') {
+    fail('validateUser must be a function');
+  }
 }
 
 function optionalClockTolerance(o: Fields, fail: Fail): void {

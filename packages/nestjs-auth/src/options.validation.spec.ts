@@ -315,3 +315,27 @@ describe('revocationStore', () => {
     }
   });
 });
+
+describe('guard options (both modules)', () => {
+  const cases: [string, unknown, string][] = [
+    ['globalGuard', 'false', 'globalGuard must be a boolean'],
+    ['globalGuard', 0, 'globalGuard must be a boolean'],
+    ['extractors', [], 'extractors must be a non-empty array of functions'],
+    ['extractors', 'bearer', 'extractors must be a non-empty array of functions'],
+    ['extractors', [() => undefined, 'x'], 'extractors must be a non-empty array of functions'],
+    // eslint-disable-next-line no-sparse-arrays
+    ['extractors', [, () => undefined], 'extractors must be a non-empty array of functions'],
+    ['validateUser', 'yes', 'validateUser must be a function'],
+  ];
+
+  it.each(cases)('rejects a bad %s (%j) on both modules', (field, value, message) => {
+    expect(() => assertAuthModuleOptions({ ...server, [field]: value })).toThrow(message);
+    expect(() => assertAuthClientModuleOptions({ ...client, [field]: value })).toThrow(message);
+  });
+
+  it('accepts valid values', () => {
+    const ok = { globalGuard: false, extractors: [() => undefined], validateUser: () => true };
+    expect(() => assertAuthModuleOptions({ ...server, ...ok })).not.toThrow();
+    expect(() => assertAuthClientModuleOptions({ ...client, ...ok })).not.toThrow();
+  });
+});

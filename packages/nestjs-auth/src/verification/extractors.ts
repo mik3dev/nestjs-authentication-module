@@ -5,7 +5,7 @@ export type TokenExtractor = (request: unknown) => string | undefined;
 const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/i;
 
 /** Node exposes `headers` through a prototype getter. */
-function container(request: unknown, name: 'headers'): object | undefined {
+function container(request: unknown, name: 'headers' | 'auth'): object | undefined {
   if (typeof request !== 'object' || request === null) return undefined;
   const value: unknown = (request as Record<string, unknown>)[name];
   return typeof value === 'object' && value !== null ? value : undefined;
@@ -23,4 +23,79 @@ export const fromBearerHeader: TokenExtractor = request => {
   const header = own(container(request, 'headers'), 'authorization');
   if (typeof header !== 'string') return undefined;
   return BEARER.exec(header)?.[1];
+};
+
+/** RFC 6750 b64token, the charset allowed for cookie and handshake token values. */
+const TOKEN_VALUE = /^[A-Za-z0-9\-._~+/]+=*$/;
+
+/** RFC 6265 cookie-name (`token`). */
+const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+export interface CookieExtractorOptions {
+  /** Exact origins (`https://app.example`) whose requests may carry the cookie. */
+  allowedOrigins?: string[];
+  /** CSRF origin check for cookie-borne tokens; default true. */
+  csrf?: boolean;
+}
+
+/** A `TokenExtractor` that reads a cookie; the guard uses `cookie` to know the token is cookie-borne. */
+export interface CookieExtractor extends TokenExtractor {
+  readonly cookie: {
+    readonly csrf: boolean;
+    readonly allowedOrigins: readonly string[];
+  };
+}
+
+function normalizeOrigin(origin: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    throw new Error('invalid allowed origin');
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.origin !== origin
+  ) {
+    throw new Error('invalid allowed origin');
+  }
+  return origin;
+}
+
+/**
+ * Reads a single cookie from `headers.cookie`. `request.cookies` is never used (no cookie-parser
+ * dependency, same behaviour on Express and Fastify). Zero or duplicate cookies of that name give no token.
+ */
+export function fromCookie(name: string, options: CookieExtractorOptions = {}): CookieExtractor {
+  if (typeof name !== 'string' || !COOKIE_NAME.test(name)) throw new Error('invalid cookie name');
+  const allowedOrigins = Object.freeze((options.allowedOrigins ?? []).map(normalizeOrigin));
+  const cookie = Object.freeze({ csrf: options.csrf !== false, allowedOrigins });
+
+  const extract: TokenExtractor = request => {
+    const header = own(container(request, 'headers'), 'cookie');
+    if (typeof header !== 'string') return undefined;
+    const values: string[] = [];
+    for (const part of header.split(';')) {
+      const pair = part.trim();
+      const eq = pair.indexOf('=');
+      if (eq > 0 && pair.slice(0, eq) === name) values.push(pair.slice(eq + 1));
+    }
+    const [value] = values;
+    return values.length === 1 && value !== undefined && TOKEN_VALUE.test(value) ? value : undefined;
+  };
+  return Object.assign(extract, { cookie });
+}
+
+export function isCookieExtractor(extractor: TokenExtractor): extractor is CookieExtractor {
+  const cookie = (extractor as Partial<CookieExtractor>).cookie;
+  return typeof cookie === 'object' && cookie !== null;
+}
+
+/** socket.io handshake: `auth.token`, else the `Authorization: Bearer` header of the handshake. */
+export const fromSocketIoHandshake: TokenExtractor = handshake => {
+  if (typeof handshake === 'object' && handshake !== null) {
+    const auth = own(container(handshake, 'auth'), 'token');
+    if (typeof auth === 'string' && TOKEN_VALUE.test(auth)) return auth;
+  }
+  return fromBearerHeader(handshake);
 };

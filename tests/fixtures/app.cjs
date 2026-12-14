@@ -13,7 +13,9 @@ function generateKeys() {
 async function buildApp({ common, core, auth }) {
   const { publicKey, privateKey } = generateKeys();
 
-  // Two guarded routes in one app: the issuer's (/me) and the resource server's (/orders).
+  // The issuer's global guard (on by default) protects /me and /admin. /orders takes tokens
+  // checked by the resource server: @UseClientAuth() skips the issuer's global guard and runs
+  // JwtClientAuthGuard.
   class MeController {
     me(user) {
       return user;
@@ -21,17 +23,26 @@ async function buildApp({ common, core, auth }) {
     orders(user) {
       return user;
     }
+    health() {
+      return { ok: true };
+    }
+    admin(user) {
+      return user;
+    }
   }
   const proto = MeController.prototype;
   common.Controller()(MeController);
-  for (const [method, guard] of [
-    ['me', auth.JwtAuthGuard],
-    ['orders', auth.JwtClientAuthGuard],
-  ]) {
+  const routes = [
+    { method: 'me', decorators: [] },
+    { method: 'orders', decorators: [auth.UseClientAuth()] },
+    { method: 'health', decorators: [auth.Public()], user: false },
+    { method: 'admin', decorators: [auth.Roles('admin')] },
+  ];
+  for (const { method, decorators, user } of routes) {
     const desc = Object.getOwnPropertyDescriptor(proto, method);
     common.Get(method)(proto, method, desc);
-    common.UseGuards(guard)(proto, method, desc);
-    auth.GetUser()(proto, method, 0);
+    for (const decorate of decorators) decorate(proto, method, desc);
+    if (user !== false) auth.CurrentUser()(proto, method, 0);
   }
 
   class AppModule {}
@@ -51,6 +62,8 @@ async function buildApp({ common, core, auth }) {
         keys: [{ publicKey }],
         issuer: 'compat',
         audience: 'compat',
+        // The issuer's global guard is the one that is on.
+        globalGuard: false,
       }),
     ],
     controllers: [MeController],
