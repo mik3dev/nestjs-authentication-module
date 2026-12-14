@@ -358,6 +358,16 @@ describe('accessors are refused with a clear error', () => {
     }).toThrow(`${name} can only decorate methods or classes`);
   });
 
+  it.each(decorators)('%s on a property throws', (name, decorator) => {
+    expect(() => {
+      class C {
+        @(decorator as unknown as PropertyDecorator)
+        value = 1;
+      }
+      return C;
+    }).toThrow(`${name} can only decorate methods or classes`);
+  });
+
   it('a setter is refused too', () => {
     expect(() => {
       class C {

@@ -62,9 +62,17 @@ export function hasOtherValue(
   );
 }
 
-/** Throws unless the decorator is applied to a class or a method (never a getter or setter). */
-export function assertMethodOrClass(name: string, descriptor?: PropertyDescriptor): void {
-  if (descriptor && typeof descriptor.value !== 'function') {
+/**
+ * Throws unless the decorator is applied to a class or a method: never a getter or setter, and
+ * never a property (called with a key but no descriptor), where the metadata would be ignored.
+ */
+export function assertMethodOrClass(
+  name: string,
+  propertyKey: string | symbol | undefined,
+  descriptor?: PropertyDescriptor,
+): void {
+  const isProperty = propertyKey !== undefined && descriptor === undefined;
+  if (isProperty || (descriptor && typeof descriptor.value !== 'function')) {
     throw new Error(`${name} can only decorate methods or classes`);
   }
 }
@@ -79,8 +87,8 @@ export function authMetadata(
   value: unknown,
   check?: (target: object, descriptor?: PropertyDescriptor) => void,
 ): ClassDecorator & MethodDecorator {
-  return ((target: object, _key?: string | symbol, descriptor?: PropertyDescriptor) => {
-    assertMethodOrClass(name, descriptor);
+  return ((target: object, propertyKey?: string | symbol, descriptor?: PropertyDescriptor) => {
+    assertMethodOrClass(name, propertyKey, descriptor);
     if (hasPublic(target, descriptor)) throw new Error(PUBLIC_CONFLICT_MESSAGE);
     check?.(target, descriptor);
     const holder = descriptor ? descriptor.value : target;

@@ -17,7 +17,8 @@ const allowed = new Set([
   ...peers.filter(name => !optionalPeers.has(name)),
 ]);
 const builtins = new Set(builtinModules);
-const specifier = /(from\s+|require\(\s*|import\(\s*)["']([^"'.][^"']*)["']/g;
+// `from "x"` / `from"x"` (minified), side-effect `import "x"` / `import"x"`, require() and import().
+const specifier = /(from\s*|import\s*|require\(\s*|import\(\s*)["']([^"'.][^"']*)["']/g;
 
 const packageName = id => (id.startsWith('@') ? id.split('/').slice(0, 2) : id.split('/').slice(0, 1)).join('/');
 
