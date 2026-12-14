@@ -59,7 +59,7 @@ interface PasswordHasherOptions {
   parallelism?: number;  // default 1; min 1
   peppers?: PepperInput[];
   allowUnpepperedHashes?: boolean; // default false (decided); only meaningful with peppers
-  maxConcurrency?: number;          // default os.availableParallelism() (decided); integer 1–256
+  maxConcurrency?: number;          // default min(os.availableParallelism(), UV_THREADPOOL_SIZE − 1), ≥ 1 (decided, revised after final review); integer 1–256
 }
 interface PepperInput { id: string; secret: Uint8Array; current?: boolean }
 

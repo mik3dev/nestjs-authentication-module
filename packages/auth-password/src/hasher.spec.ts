@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Argon2Params } from './argon2';
-import { createPasswordHasher, type PasswordHasherOptions } from './hasher';
+import { createPasswordHasher, defaultConcurrency, type PasswordHasherOptions } from './hasher';
 
 const state = vi.hoisted(() => ({
   calls: [] as { memory: number; passes: number; parallelism: number }[],
@@ -345,7 +346,32 @@ describe('constant-cost false paths', () => {
   });
 });
 
+describe('defaultConcurrency', () => {
+  it.each([
+    [10, undefined, 3],
+    [2, undefined, 2],
+    [1, undefined, 1],
+    [16, '8', 7],
+    [16, '1', 1],
+    [512, '1024', 256],
+    [8, 'abc', 3],
+    [8, '0', 3],
+    [8, '-4', 3],
+    [8, '2.5', 3],
+    [8, '', 3],
+  ])('cores %i, UV_THREADPOOL_SIZE %s -> %i', (cores, env, expected) => {
+    expect(defaultConcurrency(cores, env)).toBe(expected);
+  });
+});
+
 describe('concurrency and errors', () => {
+  it('defaults maxConcurrency to defaultConcurrency()', async () => {
+    const expected = defaultConcurrency(os.availableParallelism(), process.env.UV_THREADPOOL_SIZE);
+    const hasher = createPasswordHasher();
+    await Promise.all(Array.from({ length: expected + 3 }, () => hasher.hash(PW)));
+    expect(state.maxInFlight).toBe(expected);
+  });
+
   it('caps in-flight argon2 calls at maxConcurrency', async () => {
     const hasher = createPasswordHasher({ maxConcurrency: 2 });
     const hashes = await Promise.all(Array.from({ length: 5 }, () => hasher.hash(PW)));

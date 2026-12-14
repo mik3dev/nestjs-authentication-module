@@ -22,7 +22,10 @@ export interface PasswordHasherOptions {
   peppers?: PepperInput[];
   /** Default false. Accept hashes without `pv` while peppers are configured (migration only). */
   allowUnpepperedHashes?: boolean;
-  /** Default os.availableParallelism() (capped at 256); integer 1 to 256. */
+  /**
+   * Default min(os.availableParallelism(), UV_THREADPOOL_SIZE - 1), at least 1: leaves a
+   * libuv thread for fs / dns / zlib. Integer 1 to 256.
+   */
   maxConcurrency?: number;
 }
 
@@ -119,6 +122,16 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
   return { map, current: map.get((currents[0] as Pepper).id) };
 }
 
+/**
+ * min(cores, threadpool - 1, 256), at least 1. libuv reads UV_THREADPOOL_SIZE (default 4,
+ * max 1024) once at startup; an unparsable value falls back to 4 like libuv does.
+ */
+export function defaultConcurrency(cores: number, threadpoolSize: string | undefined): number {
+  const parsed = Number(threadpoolSize);
+  const pool = Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, 1024) : 4;
+  return Math.max(1, Math.min(cores, pool - 1, MAX_CONCURRENCY));
+}
+
 function resolveOptions(options: unknown): ResolvedOptions {
   if (options === undefined) options = {};
   if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
@@ -129,7 +142,7 @@ function resolveOptions(options: unknown): ResolvedOptions {
   const parallelism = intOption(o.parallelism, 1, 1, 16);
   const maxConcurrency = intOption(
     o.maxConcurrency,
-    Math.min(MAX_CONCURRENCY, Math.max(1, os.availableParallelism())),
+    defaultConcurrency(os.availableParallelism(), process.env.UV_THREADPOOL_SIZE),
     1,
     MAX_CONCURRENCY,
   );

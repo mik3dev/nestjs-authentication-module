@@ -41,7 +41,7 @@ Defaults are the OWASP minimum (m = 19456 KiB, t = 2, p = 1; about 26 ms on a la
 | `parallelism` | 1 | 1 to 16 |
 | `peppers` | none | see [Peppers](#peppers) |
 | `allowUnpepperedHashes` | `false` | boolean, migration only |
-| `maxConcurrency` | `os.availableParallelism()` | integer 1 to 256 |
+| `maxConcurrency` | `min(os.availableParallelism(), UV_THREADPOOL_SIZE - 1)`, at least 1 | integer 1 to 256 |
 
 Behaviour worth knowing:
 
@@ -111,8 +111,8 @@ Runbook:
 
 Each argon2 run is one libuv threadpool job holding `memoryKiB` of memory. All hasher calls share one FIFO semaphore of `maxConcurrency` slots; extra calls wait their turn instead of flooding the pool.
 
-- Peak memory is about `maxConcurrency x memoryKiB` (default: cores x 19 MiB).
-- The libuv pool (`UV_THREADPOOL_SIZE`, default 4) is also used by `fs`, `dns` and `zlib`. If `maxConcurrency` exceeds it, argon2 can starve those. Either set `UV_THREADPOOL_SIZE` to at least `maxConcurrency`, or lower `maxConcurrency` to about `UV_THREADPOOL_SIZE - 1`.
+- Peak memory is about `maxConcurrency x memoryKiB` (default: at most 3 x 19 MiB with the default pool of 4).
+- The libuv pool (`UV_THREADPOOL_SIZE`, default 4) is also used by `fs`, `dns` and `zlib`. The default keeps one pool thread free for them (`UV_THREADPOOL_SIZE` is read at hasher creation; invalid values count as 4). For more login throughput raise `UV_THREADPOOL_SIZE` (before any async I/O starts) and the default follows; an explicit `maxConcurrency` above `UV_THREADPOOL_SIZE - 1` can starve fs / dns.
 
 ### Hashes from other libraries
 
