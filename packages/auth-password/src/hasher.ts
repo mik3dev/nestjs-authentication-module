@@ -1,0 +1,214 @@
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { assertArgon2Available, runArgon2 } from './argon2';
+import { normalizePassword } from './normalize';
+import { applyPepper } from './pepper';
+import { formatPhc, parsePhc, type PhcHash, type PhcLimits } from './phc';
+import { createSemaphore, type Limiter } from './semaphore';
+
+export interface PepperInput {
+  id: string;
+  secret: Uint8Array;
+  current?: boolean;
+}
+
+export interface PasswordHasherOptions {
+  /** Default 19456 (19 MiB); 19456 to 1048576 (1 GiB). */
+  memoryKiB?: number;
+  /** Default 2; 2 to 64. */
+  passes?: number;
+  /** Default 1; 1 to 16. */
+  parallelism?: number;
+  peppers?: PepperInput[];
+  /** Default false. Accept hashes without `pv` while peppers are configured (migration only). */
+  allowUnpepperedHashes?: boolean;
+  /** Default os.availableParallelism() (capped at 256); integer 1 to 256. */
+  maxConcurrency?: number;
+}
+
+export interface PasswordHasher {
+  hash(password: string): Promise<string>;
+  verify(hash: string, password: string): Promise<boolean>;
+  needsRehash(hash: string): boolean;
+  verifyDummy(password: string): Promise<false>;
+}
+
+interface Pepper {
+  readonly id: string;
+  readonly secret: Buffer;
+}
+
+interface ResolvedOptions {
+  readonly memoryKiB: number;
+  readonly passes: number;
+  readonly parallelism: number;
+  readonly peppers: ReadonlyMap<string, Pepper>;
+  readonly current: Pepper | undefined;
+  readonly allowUnpepperedHashes: boolean;
+  readonly maxConcurrency: number;
+  readonly limits: PhcLimits;
+}
+
+const OPTIONS_ERROR = 'invalid password hasher options';
+const PASSWORD_ERROR = 'invalid password';
+const SALT_BYTES = 16;
+const TAG_BYTES = 32;
+const MIN_PEPPER_BYTES = 32;
+const PEPPER_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const STORED_MAX_M = 262144;
+const STORED_MAX_T = 16;
+const MAX_CONCURRENCY = 256;
+// Fixed inputs for dummy work: only the cost matters, never the result.
+const DUMMY_SALT = Buffer.alloc(SALT_BYTES, 0x5a);
+const DUMMY_MESSAGE = Buffer.alloc(TAG_BYTES, 0xa5);
+
+const fail = (): never => {
+  throw new Error(OPTIONS_ERROR);
+};
+
+function intOption(value: unknown, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    return fail();
+  }
+  return value;
+}
+
+function resolvePepper(input: unknown): Pepper & { current: boolean | undefined } {
+  if (typeof input !== 'object' || input === null) return fail();
+  const { id, secret, current } = input as Record<string, unknown>;
+  if (typeof id !== 'string' || !PEPPER_ID_RE.test(id)) return fail();
+  if (!(secret instanceof Uint8Array) || secret.byteLength < MIN_PEPPER_BYTES) return fail();
+  if (current !== undefined && typeof current !== 'boolean') return fail();
+  // Private copy: the caller's array is never retained.
+  return { id, secret: Buffer.from(secret), current };
+}
+
+function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: Pepper } {
+  const map = new Map<string, Pepper>();
+  if (input === undefined) return { map };
+  if (!Array.isArray(input)) return fail();
+  const resolved = input.map(resolvePepper);
+  for (const p of resolved) {
+    if (map.has(p.id)) fail();
+    map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));
+  }
+  if (resolved.length === 0) return { map };
+  const explicit = resolved.filter((p) => p.current === true);
+  // A single pepper is current implicitly, unless it says current: false.
+  const sole = resolved.length === 1 && resolved[0]?.current !== false ? resolved : [];
+  const currents = explicit.length > 0 ? explicit : sole;
+  if (currents.length !== 1) return fail();
+  return { map, current: map.get((currents[0] as Pepper).id) };
+}
+
+function resolveOptions(options: unknown): ResolvedOptions {
+  if (options === undefined) options = {};
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
+  const o = options as Record<string, unknown>;
+  const memoryKiB = intOption(o.memoryKiB, 19456, 19456, 1048576);
+  const passes = intOption(o.passes, 2, 2, 64);
+  const parallelism = intOption(o.parallelism, 1, 1, 16);
+  const maxConcurrency = intOption(
+    o.maxConcurrency,
+    Math.min(MAX_CONCURRENCY, Math.max(1, os.availableParallelism())),
+    1,
+    MAX_CONCURRENCY,
+  );
+  if (o.allowUnpepperedHashes !== undefined && typeof o.allowUnpepperedHashes !== 'boolean') {
+    fail();
+  }
+  const { map, current } = resolvePeppers(o.peppers);
+  return Object.freeze({
+    memoryKiB,
+    passes,
+    parallelism,
+    peppers: map,
+    current,
+    allowUnpepperedHashes: o.allowUnpepperedHashes === true,
+    maxConcurrency,
+    limits: Object.freeze({
+      maxM: Math.max(memoryKiB, STORED_MAX_M),
+      maxT: Math.max(passes, STORED_MAX_T),
+    }),
+  });
+}
+
+/** Argon2 message for a stored hash, or undefined when this hasher must refuse it. */
+function messageFor(cfg: ResolvedOptions, stored: PhcHash, password: Buffer): Buffer | undefined {
+  if (stored.pv !== undefined) {
+    const pepper = cfg.peppers.get(stored.pv);
+    return pepper ? applyPepper(pepper.secret, password) : undefined;
+  }
+  if (cfg.peppers.size === 0 || cfg.allowUnpepperedHashes) return password;
+  return undefined;
+}
+
+function currentMessage(cfg: ResolvedOptions, password: Buffer): Buffer {
+  return cfg.current ? applyPepper(cfg.current.secret, password) : password;
+}
+
+function needsRehash(cfg: ResolvedOptions, hash: unknown): boolean {
+  try {
+    const stored = parsePhc(hash, cfg.limits);
+    if (!stored) return true;
+    if (stored.m < cfg.memoryKiB || stored.t < cfg.passes || stored.p < cfg.parallelism) {
+      return true;
+    }
+    return stored.pv !== cfg.current?.id;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Argon2id password hasher (native `crypto.argon2`, async). Hashes are PHC strings;
+ * `pv=<id>` records the pepper. Every argon2 call goes through one FIFO semaphore.
+ */
+export function createPasswordHasher(options?: PasswordHasherOptions): PasswordHasher {
+  assertArgon2Available();
+  const cfg = resolveOptions(options);
+  const limit: Limiter = createSemaphore(cfg.maxConcurrency);
+
+  const argon2 = (message: Buffer, nonce: Buffer, m: number, t: number, p: number, tagLength: number) =>
+    limit(() => runArgon2({ message, nonce, memory: m, passes: t, parallelism: p, tagLength }));
+
+  // Same cost as a real hash with current params; result discarded.
+  const dummy = async (password: Buffer | undefined): Promise<void> => {
+    const message = password ? currentMessage(cfg, password) : DUMMY_MESSAGE;
+    await argon2(message, DUMMY_SALT, cfg.memoryKiB, cfg.passes, cfg.parallelism, TAG_BYTES);
+  };
+
+  return Object.freeze({
+    async hash(password: string): Promise<string> {
+      const normalized = normalizePassword(password);
+      if (!normalized) throw new Error(PASSWORD_ERROR);
+      const salt = crypto.randomBytes(SALT_BYTES);
+      const message = currentMessage(cfg, normalized);
+      const tag = await argon2(message, salt, cfg.memoryKiB, cfg.passes, cfg.parallelism, TAG_BYTES);
+      const base = { m: cfg.memoryKiB, t: cfg.passes, p: cfg.parallelism, salt, tag };
+      return formatPhc(cfg.current ? { ...base, pv: cfg.current.id } : base);
+    },
+
+    async verify(hash: string, password: string): Promise<boolean> {
+      const normalized = normalizePassword(password);
+      const stored = parsePhc(hash, cfg.limits);
+      const message = normalized && stored ? messageFor(cfg, stored, normalized) : undefined;
+      if (!stored || !message) {
+        await dummy(normalized);
+        return false;
+      }
+      const tag = await argon2(message, stored.salt, stored.m, stored.t, stored.p, stored.tag.length);
+      return crypto.timingSafeEqual(tag, stored.tag);
+    },
+
+    needsRehash(hash: string): boolean {
+      return needsRehash(cfg, hash);
+    },
+
+    async verifyDummy(password: string): Promise<false> {
+      await dummy(normalizePassword(password));
+      return false;
+    },
+  });
+}

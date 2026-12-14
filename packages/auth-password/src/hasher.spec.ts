@@ -1,0 +1,358 @@
+import crypto from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Argon2Params } from './argon2';
+import { createPasswordHasher, type PasswordHasherOptions } from './hasher';
+
+const state = vi.hoisted(() => ({
+  calls: [] as { memory: number; passes: number; parallelism: number }[],
+  inFlight: 0,
+  maxInFlight: 0,
+  failNext: undefined as Error | undefined,
+  nodeMissing: false,
+}));
+
+vi.mock('./argon2', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./argon2')>();
+  return {
+    ...real,
+    assertArgon2Available: (): void => {
+      if (state.nodeMissing) {
+        throw new Error('@mik3dev/auth-password requires Node >= 24.7.0 (crypto.argon2)');
+      }
+      real.assertArgon2Available();
+    },
+    runArgon2: async (p: Argon2Params): Promise<Buffer> => {
+      state.calls.push({ memory: p.memory, passes: p.passes, parallelism: p.parallelism });
+      state.inFlight++;
+      state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+      try {
+        if (state.failNext) {
+          const err = state.failNext;
+          state.failNext = undefined;
+          throw err;
+        }
+        return await real.runArgon2(p);
+      } finally {
+        state.inFlight--;
+      }
+    },
+  };
+});
+
+const REF =
+  '$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc';
+const PW = 'correct horse battery staple';
+const secret = (fill: number): Uint8Array => new Uint8Array(32).fill(fill);
+const b64 = (n: number, fill = 7): string =>
+  Buffer.alloc(n, fill).toString('base64').replace(/=+$/, '');
+const stored = (params: string): string => `$argon2id$v=19$${params}$${b64(16)}$${b64(32)}`;
+
+beforeEach(() => {
+  state.calls = [];
+  state.inFlight = 0;
+  state.maxInFlight = 0;
+  state.failNext = undefined;
+  state.nodeMissing = false;
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('createPasswordHasher basics', () => {
+  const hasher = createPasswordHasher();
+
+  it('round trips and rejects a wrong password', async () => {
+    const h = await hasher.hash(PW);
+    expect(h).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+    await expect(hasher.verify(h, PW)).resolves.toBe(true);
+    await expect(hasher.verify(h, `${PW}!`)).resolves.toBe(false);
+  });
+
+  it('salts every hash', async () => {
+    expect(await hasher.hash(PW)).not.toBe(await hasher.hash(PW));
+  });
+
+  it('verifies the argon2 reference PHC string without pepper', async () => {
+    await expect(hasher.verify(REF, 'password')).resolves.toBe(true);
+  });
+
+  it('NFKC-normalizes before hashing', async () => {
+    const h = await hasher.hash('é');
+    await expect(hasher.verify(h, 'é')).resolves.toBe(true);
+  });
+
+  it.each<[string, unknown]>([
+    ['empty', ''],
+    ['1025 bytes', 'a'.repeat(1025)],
+    ['number', 42],
+    ['undefined', undefined],
+  ])('hash rejects %s without running argon2', async (_name, input) => {
+    await expect(hasher.hash(input as string)).rejects.toThrow(/^invalid password$/);
+    expect(state.calls).toHaveLength(0);
+  });
+
+  it('verify returns false for wrong input types without throwing', async () => {
+    const h = await hasher.hash(PW);
+    await expect(hasher.verify(undefined as unknown as string, PW)).resolves.toBe(false);
+    await expect(hasher.verify(h, 42 as unknown as string)).resolves.toBe(false);
+  });
+});
+
+describe('options', () => {
+  const pepper = (id: string, fill = 1, current?: boolean): PasswordHasherOptions['peppers'] =>
+    [current === undefined ? { id, secret: secret(fill) } : { id, secret: secret(fill), current }];
+
+  it.each<[string, unknown]>([
+    ['memoryKiB 19455', { memoryKiB: 19455 }],
+    ['memoryKiB 1048577', { memoryKiB: 1048577 }],
+    ['memoryKiB 19456.5', { memoryKiB: 19456.5 }],
+    ['memoryKiB string', { memoryKiB: '19456' }],
+    ['passes 1', { passes: 1 }],
+    ['passes 65', { passes: 65 }],
+    ['parallelism 0', { parallelism: 0 }],
+    ['parallelism 17', { parallelism: 17 }],
+    ['maxConcurrency 0', { maxConcurrency: 0 }],
+    ['maxConcurrency 257', { maxConcurrency: 257 }],
+    ['maxConcurrency 1.5', { maxConcurrency: 1.5 }],
+    ['pepper secret 31 bytes', { peppers: [{ id: 'p1', secret: new Uint8Array(31).fill(1) }] }],
+    ['pepper secret string', { peppers: [{ id: 'p1', secret: 'x'.repeat(40) }] }],
+    ['pepper not an object', { peppers: ['p1'] }],
+    ['peppers not an array', { peppers: { id: 'p1', secret: secret(1) } }],
+    [
+      'duplicate ids',
+      {
+        peppers: [
+          { id: 'p1', secret: secret(1), current: true },
+          { id: 'p1', secret: secret(2) },
+        ],
+      },
+    ],
+    ['bad id', { peppers: pepper('a b') }],
+    ['id too long', { peppers: pepper('a'.repeat(33)) }],
+    ['id not a string', { peppers: [{ id: 1, secret: secret(1) }] }],
+    ['current not boolean', { peppers: [{ id: 'p1', secret: secret(1), current: 'yes' }] }],
+    ['sole pepper current false', { peppers: pepper('p1', 1, false) }],
+    [
+      'two current',
+      {
+        peppers: [
+          { id: 'p1', secret: secret(1), current: true },
+          { id: 'p2', secret: secret(2), current: true },
+        ],
+      },
+    ],
+    [
+      'two peppers none current',
+      {
+        peppers: [
+          { id: 'p1', secret: secret(1) },
+          { id: 'p2', secret: secret(2) },
+        ],
+      },
+    ],
+    ['allowUnpepperedHashes non-boolean', { allowUnpepperedHashes: 'true' }],
+    ['null options', null],
+    ['string options', 'x'],
+  ])('rejects %s without echoing values', (_name, options) => {
+    let caught: unknown;
+    try {
+      createPasswordHasher(options as PasswordHasherOptions);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('invalid password hasher options');
+  });
+
+  it('accepts boundary values and an empty pepper list', () => {
+    expect(() =>
+      createPasswordHasher({
+        memoryKiB: 1048576,
+        passes: 64,
+        parallelism: 16,
+        maxConcurrency: 256,
+        peppers: [],
+        allowUnpepperedHashes: false,
+      }),
+    ).not.toThrow();
+    expect(() => createPasswordHasher({ maxConcurrency: 1, peppers: pepper('p1', 1, true) })).not.toThrow();
+  });
+
+  it('throws the Node error when crypto.argon2 is unavailable', () => {
+    state.nodeMissing = true;
+    expect(() => createPasswordHasher()).toThrow(
+      '@mik3dev/auth-password requires Node >= 24.7.0 (crypto.argon2)',
+    );
+  });
+
+  it('does not retain the caller pepper secret array', async () => {
+    const s = secret(9);
+    const hasher = createPasswordHasher({ peppers: [{ id: 'p1', secret: s }] });
+    const h = await hasher.hash(PW);
+    s.fill(0);
+    await expect(hasher.verify(h, PW)).resolves.toBe(true);
+  });
+});
+
+describe('peppers', () => {
+  const p1 = { id: 'p1', secret: secret(1) };
+  const p2 = { id: 'p2', secret: secret(2) };
+
+  it('records the pepper id and rotates', async () => {
+    const h1 = await createPasswordHasher({ peppers: [p1] }).hash(PW);
+    expect(h1).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1,pv=p1\$/);
+
+    const plain = createPasswordHasher();
+    await expect(plain.verify(h1, PW)).resolves.toBe(false);
+    expect(plain.needsRehash(h1)).toBe(true);
+
+    const rotated = createPasswordHasher({ peppers: [p1, { ...p2, current: true }] });
+    await expect(rotated.verify(h1, PW)).resolves.toBe(true);
+    await expect(rotated.verify(h1, 'wrong')).resolves.toBe(false);
+    expect(rotated.needsRehash(h1)).toBe(true);
+    const h2 = await rotated.hash(PW);
+    expect(h2).toContain(',pv=p2$');
+    expect(rotated.needsRehash(h2)).toBe(false);
+
+    const onlyP2 = createPasswordHasher({ peppers: [p2] });
+    await expect(onlyP2.verify(h1, PW)).resolves.toBe(false);
+    await expect(onlyP2.verify(h2, PW)).resolves.toBe(true);
+  });
+
+  it('a pepper changes the stored tag', async () => {
+    const peppered = createPasswordHasher({ peppers: [p1] });
+    const h = await peppered.hash(PW);
+    const unpeppered = h.replace(',pv=p1', '');
+    await expect(createPasswordHasher().verify(unpeppered, PW)).resolves.toBe(false);
+  });
+
+  it('rejects unpeppered hashes unless allowUnpepperedHashes', async () => {
+    const h = await createPasswordHasher().hash(PW);
+    const strict = createPasswordHasher({ peppers: [p1] });
+    await expect(strict.verify(h, PW)).resolves.toBe(false);
+    expect(strict.needsRehash(h)).toBe(true);
+
+    const migrating = createPasswordHasher({ peppers: [p1], allowUnpepperedHashes: true });
+    await expect(migrating.verify(h, PW)).resolves.toBe(true);
+    expect(migrating.needsRehash(h)).toBe(true);
+  });
+});
+
+describe('needsRehash', () => {
+  const hasher = createPasswordHasher();
+
+  it('is false for a fresh hash and true for malformed input', async () => {
+    const h = await hasher.hash(PW);
+    expect(hasher.needsRehash(h)).toBe(false);
+    expect(hasher.needsRehash('nope')).toBe(true);
+    expect(hasher.needsRehash(undefined as unknown as string)).toBe(true);
+    expect(hasher.needsRehash(stored('m=19456,t=17,p=1'))).toBe(true);
+  });
+
+  it.each<[string, PasswordHasherOptions]>([
+    ['memory', { memoryKiB: 19457 }],
+    ['passes', { passes: 3 }],
+    ['parallelism', { parallelism: 2 }],
+  ])('is true when %s is raised', async (_name, raised) => {
+    const h = await hasher.hash(PW);
+    expect(createPasswordHasher(raised).needsRehash(h)).toBe(true);
+  });
+
+  it('is false when params are lowered', async () => {
+    const strong = createPasswordHasher({ memoryKiB: 20000, passes: 3, parallelism: 2 });
+    const h = await strong.hash(PW);
+    expect(hasher.needsRehash(h)).toBe(false);
+  });
+
+  it('verifies with the params stored in the hash', async () => {
+    const h = await createPasswordHasher({ passes: 3 }).hash(PW);
+    await expect(hasher.verify(h, PW)).resolves.toBe(true);
+    expect(state.calls.at(-1)).toMatchObject({ passes: 3 });
+  });
+});
+
+describe('stored-hash bounds', () => {
+  it('rejects m above the ceiling without running argon2 at that cost', async () => {
+    const hasher = createPasswordHasher();
+    await expect(hasher.verify(stored('m=262145,t=2,p=1'), PW)).resolves.toBe(false);
+    expect(state.calls).toEqual([{ memory: 19456, passes: 2, parallelism: 1 }]);
+  });
+
+  it('raises the memory ceiling to the configured memoryKiB', () => {
+    const big = createPasswordHasher({ memoryKiB: 524288 });
+    expect(big.needsRehash(stored('m=524288,t=2,p=1'))).toBe(false);
+    expect(big.needsRehash(stored('m=524289,t=2,p=1'))).toBe(true);
+  });
+
+  it('rejects t above the ceiling without running argon2 at that cost', async () => {
+    const hasher = createPasswordHasher();
+    await expect(hasher.verify(stored('m=19456,t=17,p=1'), PW)).resolves.toBe(false);
+    expect(state.calls).toEqual([{ memory: 19456, passes: 2, parallelism: 1 }]);
+  });
+});
+
+describe('constant-cost false paths', () => {
+  const p1 = { id: 'p1', secret: secret(1) };
+
+  it('verifyDummy runs argon2 once with current params and resolves false', async () => {
+    const hasher = createPasswordHasher({ passes: 3 });
+    await expect(hasher.verifyDummy('x')).resolves.toBe(false);
+    expect(state.calls).toEqual([{ memory: 19456, passes: 3, parallelism: 1 }]);
+  });
+
+  it('verifyDummy still does the work for an invalid password', async () => {
+    const hasher = createPasswordHasher({ peppers: [p1] });
+    await expect(hasher.verifyDummy('' as string)).resolves.toBe(false);
+    await expect(hasher.verifyDummy('y')).resolves.toBe(false);
+    expect(state.calls).toHaveLength(2);
+  });
+
+  it('malformed, unknown pv, rejected unpeppered, pv without peppers and invalid password each run argon2 once', async () => {
+    const plainHash = await createPasswordHasher().hash(PW);
+    const pepperedHash = await createPasswordHasher({ peppers: [p1] }).hash(PW);
+    const cases: [ReturnType<typeof createPasswordHasher>, unknown, unknown][] = [
+      [createPasswordHasher(), 'not a hash', PW],
+      [createPasswordHasher({ peppers: [{ id: 'p9', secret: secret(9) }] }), pepperedHash, PW],
+      [createPasswordHasher({ peppers: [p1] }), plainHash, PW],
+      [createPasswordHasher(), pepperedHash, PW],
+      [createPasswordHasher(), plainHash, ''],
+      [createPasswordHasher(), plainHash, 'a'.repeat(1025)],
+    ];
+    for (const [hasher, hash, password] of cases) {
+      state.calls = [];
+      await expect(hasher.verify(hash as string, password as string)).resolves.toBe(false);
+      expect(state.calls).toEqual([{ memory: 19456, passes: 2, parallelism: 1 }]);
+    }
+  });
+});
+
+describe('concurrency and errors', () => {
+  it('caps in-flight argon2 calls at maxConcurrency', async () => {
+    const hasher = createPasswordHasher({ maxConcurrency: 2 });
+    const hashes = await Promise.all(Array.from({ length: 5 }, () => hasher.hash(PW)));
+    expect(hashes).toHaveLength(5);
+    expect(state.maxInFlight).toBe(2);
+  });
+
+  it('propagates argon2 errors from verify and recovers', async () => {
+    const hasher = createPasswordHasher({ maxConcurrency: 1 });
+    const h = await hasher.hash(PW);
+    const err = new Error('Memory allocation failed');
+    state.failNext = err;
+    await expect(hasher.verify(h, PW)).rejects.toBe(err);
+    await expect(hasher.verify(h, PW)).resolves.toBe(true);
+  });
+
+  it('propagates argon2 errors from the dummy path', async () => {
+    const hasher = createPasswordHasher();
+    const err = new Error('Memory allocation failed');
+    state.failNext = err;
+    await expect(hasher.verify('bad', PW)).rejects.toBe(err);
+  });
+
+  it('compares tags in constant time', async () => {
+    const spy = vi.spyOn(crypto, 'timingSafeEqual');
+    const hasher = createPasswordHasher();
+    await hasher.verify(await hasher.hash(PW), PW);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
