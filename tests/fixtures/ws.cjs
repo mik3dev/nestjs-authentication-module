@@ -60,6 +60,7 @@ function registerWsCases(
   let app;
   let adapter;
   let token;
+  const warnings = [];
 
   before(async () => {
     // Generated per run: never commit key material.
@@ -113,7 +114,10 @@ function registerWsCases(
       providers: [Gateway, BareGateway],
     })(WsModule);
 
-    app = await core.NestFactory.create(WsModule, { logger: false });
+    const quiet = () => undefined;
+    const logger = { log: quiet, error: quiet, debug: quiet, verbose: quiet, fatal: quiet };
+    logger.warn = (message) => warnings.push(String(message));
+    app = await core.NestFactory.create(WsModule, { logger });
     const FakeWsAdapter = fakeAdapter({ websockets, rxjs });
     adapter = new FakeWsAdapter(app);
     app.useWebSocketAdapter(adapter);
@@ -140,6 +144,17 @@ function registerWsCases(
     assert.equal(socket.emitted[0].event, 'exception');
     assert.equal(socket.emitted[0].payload.status, 'error');
     assert.equal(socket.emitted[0].payload.message, 'Unauthorized');
+  });
+
+  test(`ws: boot ${globalGuardCoversGateways ? 'does not warn' : 'warns'} about gateways the global guard cannot reach`, () => {
+    const gatewayWarnings = warnings.filter((w) => w.includes('WebSocket gateways'));
+    if (globalGuardCoversGateways) {
+      assert.deepEqual(gatewayWarnings, []);
+    } else {
+      // Gateway's @Public 'open' handler has no guard of its own, so it is named too.
+      assert.equal(gatewayWarnings.length, 1);
+      assert.match(gatewayWarnings[0], /handlers are not authenticated: Gateway, BareGateway\./);
+    }
   });
 
   test(`ws: the global guard ${globalGuardCoversGateways ? 'covers' : 'does not reach'} a gateway without @UseGuards`, async () => {
