@@ -14,15 +14,15 @@ function validated(name: string, values: unknown[], noWhitespace = false): strin
 
 /** Any of these roles (token `roles` claim) grants access. */
 export function Roles(...roles: string[]): ClassDecorator & MethodDecorator {
-  return authMetadata(ROLES_KEY, validated('Roles', roles));
+  return authMetadata('@Roles()', ROLES_KEY, validated('Roles', roles));
 }
 
 /** All of these scopes (space-separated `scope` claim) are required. */
 export function Scopes(...scopes: string[]): ClassDecorator & MethodDecorator {
-  return authMetadata(SCOPES_KEY, validated('Scopes', scopes, true));
+  return authMetadata('@Scopes()', SCOPES_KEY, validated('Scopes', scopes, true));
 }
 
 /** Any of these authentication methods (`amr` claim) grants access. */
 export function RequireAmr(...methods: string[]): ClassDecorator & MethodDecorator {
-  return authMetadata(AMR_KEY, validated('RequireAmr', methods));
+  return authMetadata('@RequireAmr()', AMR_KEY, validated('RequireAmr', methods));
 }

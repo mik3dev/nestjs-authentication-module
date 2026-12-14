@@ -83,7 +83,8 @@ describe('reflection', () => {
 });
 
 describe('@Public() cannot be combined with authorization decorators', () => {
-  const message = '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
+  const message =
+    '@Public() cannot be combined with @Roles, @Scopes, @RequireAmr, @UseClientAuth or @UseIssuerAuth';
 
   it('@Public on a method that already has @Roles/@Scopes/@RequireAmr throws', () => {
     for (const auth of [Roles('a'), Scopes('a'), RequireAmr('a')]) {
@@ -202,7 +203,8 @@ describe('@Public() cannot be combined with authorization decorators', () => {
 });
 
 describe('@UseClientAuth() / @UseIssuerAuth() markers', () => {
-  const message = '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
+  const message =
+    '@Public() cannot be combined with @Roles, @Scopes, @RequireAmr, @UseClientAuth or @UseIssuerAuth';
   const markers = [UseClientAuth, UseIssuerAuth];
 
   it('combine with @Roles/@Scopes/@RequireAmr on a method or class', () => {
@@ -265,5 +267,104 @@ describe('@UseClientAuth() / @UseIssuerAuth() markers', () => {
         return Sub;
       }).toThrow(message);
     }
+  });
+});
+
+describe('conflicting @UseClientAuth() / @UseIssuerAuth() markers', () => {
+  const message = '@UseClientAuth() and @UseIssuerAuth() cannot be combined';
+
+  it('a method marker different from the class marker throws (either order)', () => {
+    expect(() => {
+      @UseClientAuth()
+      class C {
+        @UseIssuerAuth()
+        m(): void {}
+      }
+      return C;
+    }).toThrow(message);
+    expect(() => {
+      @UseIssuerAuth()
+      class C {
+        @UseClientAuth()
+        m(): void {}
+      }
+      return C;
+    }).toThrow(message);
+  });
+
+  it('a method marker different from an inherited class marker throws', () => {
+    @UseClientAuth()
+    class Base {}
+    expect(() => {
+      class Sub extends Base {
+        @UseIssuerAuth()
+        m(): void {}
+      }
+      return Sub;
+    }).toThrow(message);
+  });
+
+  it('a class marker different from a (base class) method marker throws', () => {
+    class Base {
+      @UseIssuerAuth()
+      m(): void {}
+    }
+    expect(() => {
+      @UseClientAuth()
+      class Sub extends Base {}
+      return Sub;
+    }).toThrow(message);
+  });
+
+  it('both markers on one method throw; the same marker twice does not', () => {
+    expect(() => {
+      class C {
+        @UseClientAuth()
+        @UseIssuerAuth()
+        m(): void {}
+      }
+      return C;
+    }).toThrow(message);
+    expect(() => {
+      @UseClientAuth()
+      class C {
+        @UseClientAuth()
+        m(): void {}
+      }
+      return C;
+    }).not.toThrow();
+  });
+});
+
+describe('accessors are refused with a clear error', () => {
+  const decorators = [
+    ['@Roles()', Roles('a')],
+    ['@Scopes()', Scopes('a')],
+    ['@RequireAmr()', RequireAmr('a')],
+    ['@Public()', Public()],
+    ['@UseClientAuth()', UseClientAuth()],
+    ['@UseIssuerAuth()', UseIssuerAuth()],
+  ] as const;
+
+  it.each(decorators)('%s on a getter throws', (name, decorator) => {
+    expect(() => {
+      class C {
+        @(decorator as MethodDecorator)
+        get value(): number {
+          return 1;
+        }
+      }
+      return C;
+    }).toThrow(`${name} can only decorate methods or classes`);
+  });
+
+  it('a setter is refused too', () => {
+    expect(() => {
+      class C {
+        @Roles('a')
+        set value(_v: number) {}
+      }
+      return C;
+    }).toThrow('@Roles() can only decorate methods or classes');
   });
 });

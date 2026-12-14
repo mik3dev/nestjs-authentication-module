@@ -9,7 +9,8 @@ export const AUTH_WITH_KEY = 'mik3dev:auth:with';
 const REQUIRES_AUTH_KEYS = [ROLES_KEY, SCOPES_KEY, AMR_KEY, AUTH_WITH_KEY];
 
 export const PUBLIC_CONFLICT_MESSAGE =
-  '@Public() cannot be combined with @Roles, @Scopes or @RequireAmr';
+  '@Public() cannot be combined with @Roles, @Scopes, @RequireAmr, @UseClientAuth or @UseIssuerAuth';
+export const MARKER_CONFLICT_MESSAGE = '@UseClientAuth() and @UseIssuerAuth() cannot be combined';
 
 /**
  * The decorated holder and what it inherits from: for a method, the handler and its class
@@ -49,10 +50,39 @@ export const hasAuthorization = (t: object, d?: PropertyDescriptor): boolean =>
 export const hasPublic = (t: object, d?: PropertyDescriptor): boolean =>
   hasAnyMetadata([IS_PUBLIC_KEY], t, d);
 
-/** Class or method decorator setting `key`; throws when the target (or its class) is `@Public()`. */
-export function authMetadata(key: string, value: unknown): ClassDecorator & MethodDecorator {
+/** True when any holder under `target` carries `key` with a value other than `value`. */
+export function hasOtherValue(
+  key: string,
+  value: unknown,
+  target: object,
+  descriptor?: PropertyDescriptor,
+): boolean {
+  return holders(target, descriptor).some(
+    (h) => Reflect.hasMetadata(key, h) && Reflect.getMetadata(key, h) !== value,
+  );
+}
+
+/** Throws unless the decorator is applied to a class or a method (never a getter or setter). */
+export function assertMethodOrClass(name: string, descriptor?: PropertyDescriptor): void {
+  if (descriptor && typeof descriptor.value !== 'function') {
+    throw new Error(`${name} can only decorate methods or classes`);
+  }
+}
+
+/**
+ * Class or method decorator `name` setting `key`; throws on an accessor, or when the target (or
+ * its class) is `@Public()`. `check` adds a decorator-specific conflict check.
+ */
+export function authMetadata(
+  name: string,
+  key: string,
+  value: unknown,
+  check?: (target: object, descriptor?: PropertyDescriptor) => void,
+): ClassDecorator & MethodDecorator {
   return ((target: object, _key?: string | symbol, descriptor?: PropertyDescriptor) => {
+    assertMethodOrClass(name, descriptor);
     if (hasPublic(target, descriptor)) throw new Error(PUBLIC_CONFLICT_MESSAGE);
+    check?.(target, descriptor);
     const holder = descriptor ? descriptor.value : target;
     Reflect.defineMetadata(key, value, holder as object);
     return descriptor ?? target;

@@ -612,17 +612,6 @@ describe('guard pipeline', () => {
     expect(rejected(await run(clientGlobal, { headers: {} }, clientRoute))).toBe(true);
   });
 
-  it('a method marker overrides the class marker', async () => {
-    @UseClientAuth()
-    class Marked {
-      @UseIssuerAuth()
-      m(): void {}
-    }
-    const issuerGlobal = await globalGuard();
-    const route = { handler: Marked.prototype.m, cls: Marked };
-    expect(rejected(await run(issuerGlobal, { headers: {} }, route))).toBe(true);
-  });
-
   it('global guard without @Public still requires a token', async () => {
     const global = await globalGuard();
     await expect(global.canActivate(context({ headers: {} }, adminRoute))).rejects.toBeInstanceOf(
