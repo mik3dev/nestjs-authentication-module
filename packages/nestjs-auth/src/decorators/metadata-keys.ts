@@ -19,7 +19,8 @@ export const MARKER_CONFLICT_MESSAGE = '@UseClientAuth() and @UseIssuerAuth() ca
  */
 function holders(target: object, descriptor?: PropertyDescriptor): object[] {
   if (descriptor) {
-    const found: object[] = typeof descriptor.value === 'function' ? [descriptor.value as object] : [];
+    const found: object[] =
+      typeof descriptor.value === 'function' ? [descriptor.value as object] : [];
     const owner = (target as { constructor?: unknown }).constructor;
     if (typeof target === 'object' && typeof owner === 'function') found.push(owner);
     return found;
@@ -42,7 +43,7 @@ export function hasAnyMetadata(
   target: object,
   descriptor?: PropertyDescriptor,
 ): boolean {
-  return holders(target, descriptor).some((h) => keys.some((k) => Reflect.hasMetadata(k, h)));
+  return holders(target, descriptor).some(h => keys.some(k => Reflect.hasMetadata(k, h)));
 }
 
 export const hasAuthorization = (t: object, d?: PropertyDescriptor): boolean =>
@@ -58,21 +59,28 @@ export function hasOtherValue(
   descriptor?: PropertyDescriptor,
 ): boolean {
   return holders(target, descriptor).some(
-    (h) => Reflect.hasMetadata(key, h) && Reflect.getMetadata(key, h) !== value,
+    h => Reflect.hasMetadata(key, h) && Reflect.getMetadata(key, h) !== value,
   );
 }
 
 /**
- * Throws unless the decorator is applied to a class or a method: never a getter or setter, and
- * never a property (called with a key but no descriptor), where the metadata would be ignored.
+ * Throws unless the decorator is applied to a class or a method: never a getter or setter, a
+ * property (key but no descriptor) or a parameter (numeric index), where the metadata would be
+ * ignored or, on a constructor parameter, land on the class.
  */
 export function assertMethodOrClass(
   name: string,
+  target: object,
   propertyKey: string | symbol | undefined,
-  descriptor?: PropertyDescriptor,
+  descriptor: unknown,
 ): void {
-  const isProperty = propertyKey !== undefined && descriptor === undefined;
-  if (isProperty || (descriptor && typeof descriptor.value !== 'function')) {
+  const isClass =
+    typeof target === 'function' && propertyKey === undefined && descriptor === undefined;
+  const isMethod =
+    typeof descriptor === 'object' &&
+    descriptor !== null &&
+    typeof (descriptor as PropertyDescriptor).value === 'function';
+  if (!isClass && !isMethod) {
     throw new Error(`${name} can only decorate methods or classes`);
   }
 }
@@ -88,7 +96,7 @@ export function authMetadata(
   check?: (target: object, descriptor?: PropertyDescriptor) => void,
 ): ClassDecorator & MethodDecorator {
   return ((target: object, propertyKey?: string | symbol, descriptor?: PropertyDescriptor) => {
-    assertMethodOrClass(name, propertyKey, descriptor);
+    assertMethodOrClass(name, target, propertyKey, descriptor);
     if (hasPublic(target, descriptor)) throw new Error(PUBLIC_CONFLICT_MESSAGE);
     check?.(target, descriptor);
     const holder = descriptor ? descriptor.value : target;

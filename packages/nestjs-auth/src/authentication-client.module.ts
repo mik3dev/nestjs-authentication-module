@@ -20,10 +20,9 @@ import { TokenVerifier } from './verification/token-verifier';
 import {
   assertSingleGlobalGuard,
   assertSingleRegistration,
-  nestCoreMajor,
   warnCookieWithoutOrigins,
-  warnUnguardedGateways,
 } from './single-registration';
+import { nestCoreMajor, warnUnguardedGateways } from './boot-warnings';
 import { AUTH_CLIENT_OPTIONS, CLIENT_GUARD_CONFIG, CLIENT_TOKEN_VERIFIER } from './tokens';
 import { GlobalAuthGuard, guardSettings, type GuardSettings } from './guards/auth.guard';
 

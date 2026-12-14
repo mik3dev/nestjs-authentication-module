@@ -368,6 +368,15 @@ describe('accessors are refused with a clear error', () => {
     }).toThrow(`${name} can only decorate methods or classes`);
   });
 
+  it.each(decorators)('%s on a parameter throws (a constructor index would mark the class)', (name, decorator) => {
+    class C {
+      m() {}
+    }
+    const asAny = decorator as unknown as (t: object, k: string | undefined, i: number) => void;
+    expect(() => asAny(C, undefined, 0)).toThrow(`${name} can only decorate methods or classes`);
+    expect(() => asAny(C.prototype, 'm', 0)).toThrow(`${name} can only decorate methods or classes`);
+  });
+
   it('a setter is refused too', () => {
     expect(() => {
       class C {

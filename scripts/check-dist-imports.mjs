@@ -17,19 +17,23 @@ const allowed = new Set([
   ...peers.filter(name => !optionalPeers.has(name)),
 ]);
 const builtins = new Set(builtinModules);
-// `from "x"` / `from"x"` (minified), side-effect `import "x"` / `import"x"`, require() and import().
-const specifier = /(from\s*|import\s*|require\(\s*|import\(\s*)["']([^"'.][^"']*)["']/g;
+// `from "x"` / `from"x"` (minified), side-effect `import "x"` / `import"x"`, require() and
+// import() (also with a space before the parenthesis).
+const specifier = /(from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["']([^"'.][^"']*)["']/g;
+// A template-literal specifier cannot be checked statically: refuse it.
+const templateSpecifier = /(?:import|require)\s*\(\s*`/;
 
 const packageName = id => (id.startsWith('@') ? id.split('/').slice(0, 2) : id.split('/').slice(0, 1)).join('/');
 
 const offenders = [];
 for (const file of ['dist/index.mjs', 'dist/index.cjs']) {
   const code = readFileSync(join(pkgDir, file), 'utf8');
+  if (templateSpecifier.test(code)) offenders.push(`${file}: template-literal import/require specifier`);
   for (const [, how, id] of code.matchAll(specifier)) {
     if (id.startsWith('node:') || builtins.has(id)) continue;
     const name = packageName(id);
     if (allowed.has(name)) continue;
-    if (optionalPeers.has(name) && how.startsWith('import(')) continue;
+    if (optionalPeers.has(name) && /^import\s*\(/.test(how)) continue;
     offenders.push(`${file}: ${id}${optionalPeers.has(name) ? ' (optional peer: dynamic import() only)' : ''}`);
   }
 }

@@ -131,6 +131,7 @@ function registerWsCases(
     assert.deepEqual(await socket.send('who', { q: 1 }), { sub: 'u1' });
   });
 
+  // On Nest 11 'open' has no guard at all, so this only proves the per-message user on Nest 12.
   test('ws: a @Public message after a verified one carries no user', async () => {
     const socket = adapter.connect({ auth: { token }, headers: {} });
     await socket.send('who', { q: 1 });
@@ -151,9 +152,9 @@ function registerWsCases(
     if (globalGuardCoversGateways) {
       assert.deepEqual(gatewayWarnings, []);
     } else {
-      // Gateway's @Public 'open' handler has no guard of its own, so it is named too.
+      // Gateway's only unguarded handler is @Public 'open', so only BareGateway is named.
       assert.equal(gatewayWarnings.length, 1);
-      assert.match(gatewayWarnings[0], /handlers are not authenticated: Gateway, BareGateway\./);
+      assert.match(gatewayWarnings[0], /handlers are not authenticated: BareGateway\./);
     }
   });
 

@@ -23,10 +23,9 @@ import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import {
   assertSingleGlobalGuard,
   assertSingleRegistration,
-  nestCoreMajor,
   warnCookieWithoutOrigins,
-  warnUnguardedGateways,
 } from './single-registration';
+import { nestCoreMajor, warnUnguardedGateways } from './boot-warnings';
 import {
   ACCESS_TOKEN_VERIFIER,
   ISSUER_GUARD_CONFIG,
