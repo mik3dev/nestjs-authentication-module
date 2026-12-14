@@ -9,6 +9,9 @@ import * as core from '@nestjs/core';
 import * as auth from '@mik3dev/nestjs-auth';
 import fixture from '../fixtures/app.cjs';
 import cases from '../fixtures/cases.cjs';
+import ws from '../fixtures/ws.cjs';
+import * as websockets from '@nestjs/websockets';
+import * as rxjs from 'rxjs';
 import request from 'supertest';
 
 const resolved = import.meta.resolve('@mik3dev/nestjs-auth');
@@ -32,3 +35,7 @@ nodeTest.test('library resolves the same @nestjs/core instance as the consumer',
 });
 
 cases.registerCases(nodeTest, { buildApp: fixture.buildApp, nest: { common, core }, auth, request });
+
+nodeTest.describe('socket.io', () => {
+  ws.registerWsCases(nodeTest, { common, core, websockets, rxjs, auth, globalGuardCoversGateways: true });
+});
