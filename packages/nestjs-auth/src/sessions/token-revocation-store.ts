@@ -42,7 +42,11 @@ export class MemoryTokenRevocationStore implements TokenRevocationStore {
 
   private prune(now: number): void {
     // A non-finite now would drop everything (Infinity) or freeze the schedule via lastPruneAt.
-    if (!Number.isFinite(now) || now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
+    // A backward clock step (now < lastPruneAt) prunes and resets the schedule; otherwise pruning
+    // would stall until the clock caught up. Pruning at an earlier now only drops less.
+    // ponytail: a flapping clock rescans on each step back; add a tolerance if that shows up.
+    if (!Number.isFinite(now)) return;
+    if (now >= this.lastPruneAt && now < this.lastPruneAt + PRUNE_INTERVAL_MS) return;
     this.lastPruneAt = now;
     this.pruneRuns += 1;
     // ponytail: amortized full scan, O(entries) at most once per PRUNE_INTERVAL_MS; switch to an

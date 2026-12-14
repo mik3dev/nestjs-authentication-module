@@ -235,6 +235,27 @@ describe('MemoryRefreshTokenStore', () => {
     expect(pruneRuns(store)).toBe(2);
   });
 
+  it('a backward clock step does not stall pruning', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.consume(randomUUID(), 10_000_000); // clock ran ahead, then is stepped back
+    await store.save(record({ expiresAt: 2_000 }));
+    await store.consume(randomUUID(), 3_000);
+    expect(pruneRuns(store)).toBe(2);
+    expect(storedCount(store)).toBe(0);
+  });
+
+  it('an expired, unpruned live record does not suppress the in-flight grace on revoke', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a', expiresAt: 5_000 }));
+    await store.save(record({ tokenHash: 'stale', expiresAt: 2_500 }));
+    await store.consume('a', 2_000); // prunes; successor of 'a' now in flight
+    await store.consume(randomUUID(), 3_000); // 'stale' expired, next prune not due yet
+    await store.revokeFamily('f1');
+    await store.consume(randomUUID(), 2_000 + GRACE_MS - 1); // prune before the grace ends
+    await store.save(record({ tokenHash: 'late', expiresAt: 2_000 + GRACE_MS + 10_000 }));
+    expect(await store.consume('late', 2_000 + GRACE_MS)).toEqual({ status: 'invalid' });
+  });
+
   it('expired markers are dropped after max(expiresAt, consumedAt + grace)', async () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
@@ -356,6 +377,14 @@ describe('MemoryTokenRevocationStore', () => {
     expect(await store.isRevoked('old', 200)).toBe(false);
     expect(await store.isRevoked('new', 200)).toBe(true);
   });
+  it('MemoryTokenRevocationStore: a backward clock step does not stall pruning', async () => {
+    const store = new MemoryTokenRevocationStore();
+    await store.isRevoked('x', 10_000_000);
+    await store.revoke('j1', 2_000);
+    await store.isRevoked('x', 3_000);
+    expect(pruneRuns(store)).toBe(2);
+  });
+
   it('MemoryTokenRevocationStore prunes at most once per interval', async () => {
     const store = new MemoryTokenRevocationStore();
     await store.revoke('j1', 5000);
