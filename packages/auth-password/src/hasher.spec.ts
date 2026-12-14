@@ -150,6 +150,12 @@ describe('options', () => {
       },
     ],
     ['allowUnpepperedHashes non-boolean', { allowUnpepperedHashes: 'true' }],
+    ['typo pepper', { pepper: [{ id: 'p1', secret: secret(1) }] }],
+    ['unknown top-level key', { memory: 19456 }],
+    ['symbol key', { [Symbol('x')]: 1 }],
+    ['unknown pepper key', { peppers: [{ id: 'p1', secret: secret(1), extra: 1 }] }],
+    // eslint-disable-next-line no-sparse-arrays
+    ['sparse peppers', { peppers: [, { id: 'p1', secret: secret(1) }] }],
     ['null options', null],
     ['string options', 'x'],
   ])('rejects %s without echoing values', (_name, options) => {
@@ -175,6 +181,20 @@ describe('options', () => {
       }),
     ).not.toThrow();
     expect(() => createPasswordHasher({ maxConcurrency: 1, peppers: pepper('p1', 1, true) })).not.toThrow();
+  });
+
+  it('accepts known keys set to undefined', () => {
+    expect(() =>
+      createPasswordHasher({
+        memoryKiB: undefined,
+        passes: undefined,
+        parallelism: undefined,
+        peppers: [{ id: 'p1', secret: secret(1), current: undefined }],
+        allowUnpepperedHashes: undefined,
+        maxConcurrency: undefined,
+      }),
+    ).not.toThrow();
+    expect(() => createPasswordHasher({ peppers: undefined })).not.toThrow();
   });
 
   it('throws the Node error when crypto.argon2 is unavailable', () => {

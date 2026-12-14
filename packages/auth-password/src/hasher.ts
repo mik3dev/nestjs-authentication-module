@@ -62,9 +62,24 @@ const MAX_CONCURRENCY = 256;
 const DUMMY_SALT = Buffer.alloc(SALT_BYTES, 0x5a);
 const DUMMY_MESSAGE = Buffer.alloc(TAG_BYTES, 0xa5);
 
+const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set([
+  'memoryKiB',
+  'passes',
+  'parallelism',
+  'peppers',
+  'allowUnpepperedHashes',
+  'maxConcurrency',
+]);
+const PEPPER_KEYS: ReadonlySet<PropertyKey> = new Set(['id', 'secret', 'current']);
+
 const fail = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
+
+/** Fails on any own key (string or symbol) outside `allowed`; a key set to undefined is still known. */
+function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
+  if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) fail();
+}
 
 function intOption(value: unknown, fallback: number, min: number, max: number): number {
   if (value === undefined) return fallback;
@@ -76,6 +91,7 @@ function intOption(value: unknown, fallback: number, min: number, max: number): 
 
 function resolvePepper(input: unknown): Pepper & { current: boolean | undefined } {
   if (typeof input !== 'object' || input === null) return fail();
+  assertKnownKeys(input, PEPPER_KEYS);
   const { id, secret, current } = input as Record<string, unknown>;
   if (typeof id !== 'string' || !PEPPER_ID_RE.test(id)) return fail();
   if (!(secret instanceof Uint8Array) || secret.byteLength < MIN_PEPPER_BYTES) return fail();
@@ -88,7 +104,8 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
   const map = new Map<string, Pepper>();
   if (input === undefined) return { map };
   if (!Array.isArray(input)) return fail();
-  const resolved = input.map(resolvePepper);
+  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry.
+  const resolved = Array.from(input as unknown[], resolvePepper);
   for (const p of resolved) {
     if (map.has(p.id)) fail();
     map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));
@@ -105,6 +122,7 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
 function resolveOptions(options: unknown): ResolvedOptions {
   if (options === undefined) options = {};
   if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
+  assertKnownKeys(options, OPTION_KEYS);
   const o = options as Record<string, unknown>;
   const memoryKiB = intOption(o.memoryKiB, 19456, 19456, 1048576);
   const passes = intOption(o.passes, 2, 2, 64);
