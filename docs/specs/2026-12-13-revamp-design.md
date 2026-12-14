@@ -94,9 +94,9 @@ For private keys at rest, peppers and other secrets:
 
 ## 5. `@mik3dev/auth-password`
 
-- `hash()` / `verify()` with **Argon2id**. Defaults ≥ OWASP minimum (m=19 MiB, t=2, p=1), configurable. Native `crypto.argon2` (Node ≥ 24.8) when available, optional peer `argon2` fallback.
+- `hash()` / `verify()` with **Argon2id**. Defaults ≥ OWASP minimum (m=19 MiB, t=2, p=1), configurable. Native `crypto.argon2` only; this package requires Node ≥ 24.7.0 (no `argon2` npm fallback; decided in phase 5).
 - `needsRehash(hash)` for transparent parameter upgrades on login.
-- Optional **pepper** (HMAC-SHA-256 with secret from key store, versioned).
+- Optional **pepper** (HMAC-SHA-256, versioned; secrets passed as a `peppers` option, not the signing `KeyStore`; encrypted at rest once envelope encryption lands).
 - `verifyDummy()` — constant-cost path when the user does not exist (anti-enumeration).
 - Policy per NIST SP 800-63B: length min 8 (recommend 15), max ≥ 64, no composition rules; optional breached-password check (HIBP k-anonymity, pluggable).
 - `generatePassword()` / `generatePassphrase()` using `crypto.randomInt` (no modulo bias).
@@ -169,7 +169,7 @@ Each phase = own branch + PR, human-reviewed. No pushes to `main`.
 4. **Nest DX** — global guard, `@Public`, `@Roles`, `@Scopes`, `@RequireAmr`, cookie extractor, multi-context `@CurrentUser`.
 5. **Passwords** — `auth-password` package.
 6. **Envelope encryption** — AES-GCM + hybrid ML-KEM KEK wrap; ML-DSA-65 opt-in signing.
-7. **Open-source polish** — e2e, examples, docs, Trusted Publishing, `v1.0.0`.
+7. **Open-source polish** — e2e, examples, docs, Trusted Publishing, `v1.0.0`; `PasswordModule.register/registerAsync` in `nestjs-auth` wrapping `auth-password`.
 
 ## 10. Roadmap (post-v1, not implemented yet)
 
