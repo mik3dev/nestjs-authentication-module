@@ -5,6 +5,7 @@ const nodeTest = require('node:test');
 const { createRequire } = require('node:module');
 const { buildApp } = require('../fixtures/app.cjs');
 const { registerCases } = require('../fixtures/cases.cjs');
+const { registerWsCases } = require('../fixtures/ws.cjs');
 
 const auth = require('@mik3dev/nestjs-auth');
 const nest = { common: require('@nestjs/common'), core: require('@nestjs/core') };
@@ -28,3 +29,13 @@ nodeTest.test('library resolves the same @nestjs/core instance as the consumer',
 });
 
 registerCases(nodeTest, { buildApp, nest, auth, request: require('supertest') });
+
+nodeTest.describe('socket.io', () => {
+  registerWsCases(nodeTest, {
+    ...nest,
+    websockets: require('@nestjs/websockets'),
+    rxjs: require('rxjs'),
+    auth,
+    globalGuardCoversGateways: false,
+  });
+});

@@ -25,6 +25,7 @@ import {
   assertSingleRegistration,
   warnCookieWithoutOrigins,
 } from './single-registration';
+import { nestCoreMajor, warnUnguardedGateways } from './boot-warnings';
 import {
   ACCESS_TOKEN_VERIFIER,
   ISSUER_GUARD_CONFIG,
@@ -95,18 +96,16 @@ export class AuthenticationModule implements OnModuleInit {
     assertSingleRegistration(modules, AuthenticationModule);
   }
 
-  /** Boot checks that need the resolved options: one default-on global guard, cookie warning. */
-  onModuleInit(): void {
-    assertSingleGlobalGuard(
-      this.modules,
-      AuthenticationModule,
-      this.options.globalGuard !== false,
-    );
-    warnCookieWithoutOrigins(
-      this,
-      this.options.extractors,
-      new Logger(AuthenticationModule.name),
-    );
+  /**
+   * Boot checks that need the resolved options: one default-on global guard, cookie warning,
+   * and (Nest 11, global guard on) gateways the global guard cannot reach.
+   */
+  async onModuleInit(): Promise<void> {
+    const enabled = this.options.globalGuard !== false;
+    assertSingleGlobalGuard(this.modules, AuthenticationModule, enabled);
+    const logger = new Logger(AuthenticationModule.name);
+    warnCookieWithoutOrigins(this, this.options.extractors, logger);
+    if (enabled) warnUnguardedGateways(this.modules, await nestCoreMajor(), logger);
   }
 
   /** Registers the module with static options (shape validated immediately, keys at boot). */
