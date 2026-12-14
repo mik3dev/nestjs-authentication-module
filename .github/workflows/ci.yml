@@ -48,6 +48,12 @@ jobs:
       - run: pnpm --filter @mik3dev/nestjs-auth check:package
       - run: pnpm --filter @mik3dev/auth-password check:package
       - run: pnpm test:compat
+        if: matrix.node != 22
+      # auth-password-floor needs crypto.argon2 (Node >= 24.7.0): excluded on Node 22
+      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" test
+        if: matrix.node == 22
+      - run: echo "auth-password-floor skipped on Node 22 (requires >= 24.7.0)"
+        if: matrix.node == 22
 
   runtime-floor:
     # engines.node floor. The toolchain (tsdown, eslint, vitest) needs newer Node,
