@@ -36,10 +36,17 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+        if: matrix.node != 22
+      # auth-password needs crypto.argon2 (Node >= 24.7.0)
+      - run: pnpm -r --filter "./packages/*" --filter "!@mik3dev/auth-password" test
+        if: matrix.node == 22
+      - run: echo "auth-password skipped on Node 22 (requires >= 24.7.0)"
+        if: matrix.node == 22
       # build re-syncs the injected copies used by tests/compat-* (syncInjectedDepsAfterScripts)
       - run: pnpm build
       - run: pnpm --filter @mik3dev/auth-crypto check:package
       - run: pnpm --filter @mik3dev/nestjs-auth check:package
+      - run: pnpm --filter @mik3dev/auth-password check:package
       - run: pnpm test:compat
 
   runtime-floor:

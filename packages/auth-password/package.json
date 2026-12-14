@@ -1,0 +1,67 @@
+{
+  "name": "@mik3dev/auth-password",
+  "version": "1.0.0-alpha.0",
+  "description": "Framework-agnostic password hashing (native argon2id), policy and generators",
+  "license": "MIT",
+  "author": "mik3dev",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mik3dev/nestjs-authentication-module.git",
+    "directory": "packages/auth-password"
+  },
+  "homepage": "https://github.com/mik3dev/nestjs-authentication-module#readme",
+  "bugs": {
+    "url": "https://github.com/mik3dev/nestjs-authentication-module/issues"
+  },
+  "keywords": [
+    "password",
+    "argon2",
+    "argon2id",
+    "hash",
+    "auth"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsdown --config-loader native",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run --coverage",
+    "check:package": "publint && attw --pack . --profile node16 && node ../../scripts/check-dist-imports.mjs .",
+    "prepack": "cp ../../LICENSE ."
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@vitest/coverage-v8": "^5.1.2",
+    "publint": "^0.3.25",
+    "tsdown": "^0.23.8",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
