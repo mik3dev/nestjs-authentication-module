@@ -23,6 +23,12 @@ describe('normalizePassword', () => {
     expect(normalizePassword(input)).toBeUndefined();
   });
 
+  it('rejects lone surrogates (they would collide as U+FFFD)', () => {
+    expect(normalizePassword('\uD800x')).toBeUndefined();
+    expect(normalizePassword('\uDC00x')).toBeUndefined();
+    expect(normalizePassword('ok😀')).toBeDefined();
+  });
+
   it('accepts exactly 1024 bytes and rejects 1025', () => {
     expect(MAX_PASSWORD_BYTES).toBe(1024);
     expect(normalizePassword('a'.repeat(1024))?.length).toBe(1024);

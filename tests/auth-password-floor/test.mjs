@@ -8,5 +8,7 @@ test('ESM: hash, verify, needsRehash, passphrase', async () => {
   assert.equal(await hasher.verify(hash, 'correct horse battery staple'), true);
   assert.equal(await hasher.verify(hash, 'wrong password'), false);
   assert.equal(hasher.needsRehash(hash), false);
-  assert.equal(generatePassphrase().split('-').length, 6);
+  const words = generatePassphrase({ separator: ' ' }).split(' ');
+  assert.equal(words.length, 6);
+  for (const w of words) assert.match(w, /^[a-z]+(?:-[a-z]+)*$/);
 });

@@ -65,7 +65,9 @@ async function readCapped(response: Response): Promise<string> {
     return text + decoder.decode();
   } catch (error) {
     await reader.cancel().catch(() => undefined);
-    throw error;
+    if (error instanceof Error && error.message.startsWith(`${FAILED_ERROR}: `)) throw error;
+    // Raw stream/decoder errors can carry the URL (hash prefix): replace them.
+    throw failed(error instanceof TypeError ? 'malformed response' : 'body read failed');
   }
 }
 
@@ -102,6 +104,8 @@ export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
     if (typeof password !== 'string' || password.length > MAX_PASSWORD_BYTES * 2) {
       throw failed('invalid password');
     }
+    // A lone surrogate would hash as U+FFFD (colliding with other inputs); policy never sends one.
+    if (!password.isWellFormed()) return false;
     const digest = createHash('sha1').update(nfkc(password), 'utf8').digest('hex').toUpperCase();
     const prefix = digest.slice(0, PREFIX_LEN);
     const suffix = digest.slice(PREFIX_LEN);

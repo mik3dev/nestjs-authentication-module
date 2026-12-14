@@ -45,9 +45,9 @@ Defaults are the OWASP minimum (m = 19456 KiB, t = 2, p = 1; about 26 ms on a la
 
 Behaviour worth knowing:
 
-- Passwords are NFKC-normalized, must be non-empty and at most 1024 UTF-8 bytes after normalization. `hash` throws `invalid password` otherwise; `verify` returns `false`.
+- Passwords are NFKC-normalized, must be non-empty and at most 1024 UTF-8 bytes after normalization. Strings with lone surrogates are rejected too. `hash` throws `invalid password` otherwise; `verify` returns `false`.
 - Salt is 16 random bytes, tag 32 bytes, argon2id v=0x13.
-- `verify` never throws on a bad hash: malformed, non-argon2id, out-of-bounds or unknown-pepper hashes return `false` after a dummy argon2 run, so timing does not reveal why. A stored hash may use up to m = 262144 KiB and t = 16 (or your configured values if higher), so a tampered row cannot make a verify allocate gigabytes.
+- `verify` never throws on a bad hash: malformed, non-argon2id, out-of-bounds or unknown-pepper hashes return `false` after a dummy argon2 run, so timing does not reveal why. Equal cost holds when the stored hash uses the current params: a legacy hash with weaker params verifies faster until it is rehashed on login (use `needsRehash`). A stored hash may use up to m = 262144 KiB and t = 16 (or your configured values if higher), so a tampered row cannot make a verify allocate gigabytes.
 - **Unknown option keys are rejected by every factory** (hasher, pepper entries, policy, HIBP, generators), even keys set to `undefined`. A typo such as `memoryKib` fails at boot instead of silently using the default.
 - **Errors carry constant messages** (`invalid password hasher options`, `invalid password`, `breach check failed`) and never include the password, a pepper, a hash or an option value.
 
@@ -165,7 +165,7 @@ generatePassphrase(); // 6 EFF words joined by '-' (about 77 bits)
 generatePassphrase({ words: 8, separator: ' ' });
 ```
 
-`generatePassword`: `length` 8 to 1024 (default 20), `alphabet` of at least 2 unique code points. `generatePassphrase`: `words` 4 to 64 (default 6), `separator` up to 8 code points. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias.
+`generatePassword`: `length` 8 to 1024 (default 20), `alphabet` of at least 2 unique code points. `generatePassphrase`: `words` 4 to 64 (default 6), `separator` up to 8 code points. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias. With the default `-` separator a passphrase does not split back into words unambiguously (some EFF words, such as `drop-down`, contain `-`); entropy is unaffected. Use another separator if you need to split.
 
 ## Attribution
 

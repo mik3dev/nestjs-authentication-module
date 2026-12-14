@@ -85,7 +85,10 @@ export async function checkPassword(
   options?: PasswordPolicyOptions,
 ): Promise<PasswordCheckResult> {
   const policy = resolve(options);
-  if (typeof password !== 'string') return { ok: false, problems: ['too_short'] };
+  // Lone surrogates are not valid text (they would hash as U+FFFD): same result as non-string input.
+  if (typeof password !== 'string' || !password.isWellFormed()) {
+    return { ok: false, problems: ['too_short'] };
+  }
   // NFKC never shrinks a string by more than 2x: anything this long is over the byte cap.
   if (password.length > MAX_PASSWORD_BYTES * 2) return { ok: false, problems: ['too_long'] };
 

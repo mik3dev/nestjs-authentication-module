@@ -187,3 +187,53 @@ describe('hibpBreachChecker options validation', () => {
     expect(typeof hibpBreachChecker().isBreached).toBe('function');
   });
 });
+
+describe('hibpBreachChecker generic failures', () => {
+  const URL_LEAK = 'https://api.pwnedpasswords.com/range/5BAA6';
+  const erroring = (): Response =>
+    new Response(
+      new ReadableStream({
+        pull() {
+          throw new Error(`socket reset ${URL_LEAK}`);
+        },
+      }),
+      { status: 200 },
+    );
+  const badUtf8 = (): Response => new Response(new Uint8Array([0xff, 0xfe, 0xfd]), { status: 200 });
+
+  it.each([
+    ['stream read error', erroring],
+    ['invalid UTF-8', badUtf8],
+  ])('%s: fail-open returns false with a generic onError error', async (_n, make) => {
+    const onError = vi.fn();
+    const f = vi.fn<typeof fetch>(async () => make());
+    expect(await hibpBreachChecker({ fetch: f as never, onError }).isBreached(PASSWORD)).toBe(false);
+    const err = onError.mock.calls[0]?.[0] as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/^breach check failed: [a-z ]+$/);
+    expect(err.message).not.toContain('pwnedpasswords');
+    expect(err.message).not.toContain('socket');
+    expect(err.cause).toBeUndefined();
+  });
+
+  it.each([
+    ['stream read error', erroring],
+    ['invalid UTF-8', badUtf8],
+  ])('%s: fail-closed rejects with the constant error', async (_n, make) => {
+    const onError = vi.fn();
+    const f = vi.fn<typeof fetch>(async () => make());
+    const caught = await hibpBreachChecker({ fetch: f as never, failClosed: true, onError })
+      .isBreached(PASSWORD)
+      .catch((e: unknown) => e);
+    expect((caught as Error).message).toBe('breach check failed');
+    expect((caught as Error).cause).toBeUndefined();
+    expect((onError.mock.calls[0]?.[0] as Error).message).not.toContain('pwnedpasswords');
+  });
+
+  it('returns false without a request for a lone surrogate', async () => {
+    const f = fakeFetch('');
+    expect(await hibpBreachChecker({ fetch: f as never }).isBreached('\uD800abc')).toBe(false);
+    expect(await hibpBreachChecker({ fetch: f as never, failClosed: true }).isBreached('\uDC00abc')).toBe(false);
+    expect(f).not.toHaveBeenCalled();
+  });
+});

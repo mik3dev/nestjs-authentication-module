@@ -89,13 +89,29 @@ describe('generatePassword', () => {
   });
 });
 
+describe('generator options', () => {
+  it.each([[[]], [new Array(12)]])('rejects an array as options', arr => {
+    expect(() => generatePassword(arr as never)).toThrow(PASSWORD_ERROR);
+    expect(() => generatePassphrase(arr as never)).toThrow(PASSWORD_ERROR);
+  });
+});
+
 describe('generatePassphrase', () => {
   const words = new Set(EFF_LARGE_WORDLIST);
 
   it('defaults to 6 words joined by "-"', () => {
-    const parts = generatePassphrase().split('-');
-    // Wordlist entries may themselves contain "-"; check by greedy reconstruction instead.
-    expect(parts.length).toBeGreaterThanOrEqual(6);
+    // Entries may contain "-" (drop-down), so split() is ambiguous: match the list instead.
+    const alt = EFF_LARGE_WORDLIST.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const re = new RegExp(`^(?:(?:${alt})-){5}(?:${alt})$`);
+    for (let i = 0; i < 50; i++) expect(generatePassphrase()).toMatch(re);
+  });
+
+  it('default words option yields exactly 6 list words (space separator)', () => {
+    for (let i = 0; i < 200; i++) {
+      const parts = generatePassphrase({ separator: ' ' }).split(' ');
+      expect(parts).toHaveLength(6);
+      for (const w of parts) expect(words.has(w)).toBe(true);
+    }
   });
 
   it('draws every word from the list (custom separator)', () => {

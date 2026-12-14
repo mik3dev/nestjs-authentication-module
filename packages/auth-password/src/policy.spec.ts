@@ -3,6 +3,14 @@ import { checkPassword } from './policy';
 
 const OPTIONS_ERROR = 'invalid password policy options';
 
+describe('checkPassword malformed strings', () => {
+  it('treats a lone surrogate like non-string input', async () => {
+    const nonString = await checkPassword(42 as never);
+    expect(await checkPassword('\uD800abcdefgh')).toEqual(nonString);
+    expect(await checkPassword('abcdefgh\uDC00')).toEqual(nonString);
+  });
+});
+
 describe('checkPassword length', () => {
   it('rejects 7 code points and accepts 8', async () => {
     expect(await checkPassword('a'.repeat(7))).toEqual({ ok: false, problems: ['too_short'] });

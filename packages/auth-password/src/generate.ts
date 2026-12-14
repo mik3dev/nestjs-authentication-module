@@ -36,7 +36,7 @@ const fail = (): never => {
 
 function readOptions(options: unknown, allowed: ReadonlySet<PropertyKey>): Record<string, unknown> {
   if (options === undefined) return {};
-  if (typeof options !== 'object' || options === null) return fail();
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
   if (!Reflect.ownKeys(options).every(k => allowed.has(k))) return fail();
   return options as Record<string, unknown>;
 }
