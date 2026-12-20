@@ -21,6 +21,10 @@
     "./storage/pg-revocation": {
       "types": "./dist/storage/pg-revocation.d.ts",
       "default": "./dist/storage/pg-revocation.js"
+    },
+    "./users": {
+      "types": "./dist/users/users.repository.d.ts",
+      "default": "./dist/users/users.repository.js"
     }
   },
   "scripts": {

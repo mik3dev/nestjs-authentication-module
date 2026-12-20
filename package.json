@@ -17,7 +17,7 @@
     "format": "prettier --write \"packages/*/src/**/*.ts\"",
     "prepare": "husky",
     "test:examples": "pnpm build && pnpm --filter \"./examples/*\" --if-present check-types && pnpm --filter \"./examples/*\" --if-present test",
-    "test:examples:pg": "pnpm test:examples"
+    "test:examples:pg": "node -e \"if(!process.env.DATABASE_URL){console.error('test:examples:pg needs DATABASE_URL (see examples/docker-compose.yml)');process.exit(1)}\" && pnpm test:examples"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
