@@ -94,7 +94,7 @@ export class PasswordsModule {}
 
 ### Peppers
 
-A pepper is a secret of at least 32 bytes kept outside the database. The password is HMAC-SHA-256'd with it before argon2, and the hash records which one (`pv=<id>`). Ids match `[A-Za-z0-9_-]{1,32}`; exactly one pepper is `current` (a single entry is current by default).
+A pepper is a secret of at least 32 bytes kept outside the database. The password is HMAC-SHA-256'd with it before argon2, and the hash records which one (`pv=<id>`). Ids match `[A-Za-z0-9_-]{1,32}`; exactly one pepper is `current` (a single entry is current by default). A secret whose bytes are all zero is rejected (`invalid password hasher options`): it usually means the buffer was zeroed before the hasher copied it.
 
 ```ts
 createPasswordHasher({

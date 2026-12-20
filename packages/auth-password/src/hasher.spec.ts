@@ -166,6 +166,8 @@ describe('options', () => {
     ['maxConcurrency 1.5', { maxConcurrency: 1.5 }],
     ['pepper secret 31 bytes', { peppers: [{ id: 'p1', secret: new Uint8Array(31).fill(1) }] }],
     ['pepper secret string', { peppers: [{ id: 'p1', secret: 'x'.repeat(40) }] }],
+    ['pepper secret all zeros', { peppers: [{ id: 'p1', secret: new Uint8Array(32) }] }],
+    ['pepper secret all zeros (64 B Buffer)', { peppers: [{ id: 'p1', secret: Buffer.alloc(64) }] }],
     ['pepper not an object', { peppers: ['p1'] }],
     ['peppers not an array', { peppers: { id: 'p1', secret: secret(1) } }],
     [

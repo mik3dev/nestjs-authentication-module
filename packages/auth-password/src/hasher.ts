@@ -104,7 +104,12 @@ function resolvePepper(input: unknown): Pepper & { current: boolean | undefined 
   if (!(secret instanceof Uint8Array) || secret.byteLength < MIN_PEPPER_BYTES) return fail();
   if (current !== undefined && typeof current !== 'boolean') return fail();
   // Private copy: the caller's array is never retained.
-  return { id, secret: Buffer.from(secret), current };
+  const copy = Buffer.from(secret);
+  // An all-zero secret is no pepper (e.g. a buffer zeroed before the hasher copied it).
+  let nonZero = 0;
+  for (let i = 0; i < copy.length; i++) nonZero |= copy[i] as number;
+  if (nonZero === 0) return fail();
+  return { id, secret: copy, current };
 }
 
 function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: Pepper } {
