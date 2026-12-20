@@ -1,12 +1,12 @@
 import type { LogLevel } from '@nestjs/common';
 import { HttpAdapterHost, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { IoAdapter } from '@nestjs/platform-socket.io';
 import type { TokenRevocationStore } from '@mik3dev/nestjs-auth';
 import { AppModule } from './app.module.js';
 import type { ResourceApiConfig } from './config.js';
 import { BodyParserErrorFilter, JSON_BODY_OPTIONS } from './http-errors.js';
 import { openRevocationPool } from './revocation.js';
+import { CappedIoAdapter } from './socket-io.adapter.js';
 
 /**
  * Builds the resource server (Express + socket.io). The app is initialized (`app.init()` already
@@ -38,7 +38,7 @@ export async function createApp(
     await pool?.end();
     throw error;
   }
-  app.useWebSocketAdapter(new IoAdapter(app));
+  app.useWebSocketAdapter(new CappedIoAdapter(app));
   app.useBodyParser('json', JSON_BODY_OPTIONS);
   app.disable('x-powered-by');
   app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));

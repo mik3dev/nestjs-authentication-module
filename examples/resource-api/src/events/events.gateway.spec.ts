@@ -38,6 +38,14 @@ describe('events gateway (socket.io)', () => {
     await issuer.close();
   });
 
+  it('disconnects a client that sends a frame over the 16 KiB cap; a small one is fine', async () => {
+    const socket = await connect();
+    expect(await socket.emitWithAck('ping', { pad: 'x'.repeat(8 * 1024) })).toBe('pong');
+    const closed = new Promise<string>((resolve) => socket.once('disconnect', resolve));
+    socket.emit('ping', { pad: 'x'.repeat(32 * 1024) });
+    expect(await closed).toBe('transport close');
+  });
+
   it('ping is @Public: pong without a token', async () => {
     const socket = await connect();
     expect(await socket.emitWithAck('ping', { n: 1 })).toBe('pong');

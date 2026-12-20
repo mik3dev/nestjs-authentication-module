@@ -11,7 +11,7 @@ Nest 12 app that **only validates** tokens (`AuthenticationClientModule`), using
 | `@CurrentUser`, `@Roles`, `@Scopes` | `src/notes/notes.controller.ts` |
 | socket.io gateway: guarded `whoami`, `@Public` `ping` | `src/events/events.gateway.ts` |
 | Env config (errors name the variable only) | `src/config.ts` |
-| Bootstrap: socket.io adapter, JSON-only 10 kb body cap | `src/create-app.ts`, `src/http-errors.ts` |
+| Bootstrap: socket.io adapter (16 KiB frame cap), JSON-only 10 kb body cap | `src/create-app.ts`, `src/socket-io.adapter.ts`, `src/http-errors.ts` |
 
 ## Configuration
 
@@ -63,5 +63,6 @@ A handshake **without** a token still connects (guards do not run on `handleConn
 - **JWKS cache vs rotation**: the client caches the JWKS (stale-while-revalidate after 10 min, fails closed after 1 h without a refresh). Rotate no faster than every 15 minutes.
 - **`DEV_INSECURE_JWKS=1`** is for local http only, and enforced: with it, an http JWKS URL must name a loopback host, so a leaked flag cannot fetch keys in clear over a network.
 - **socket.io**: the token is in the handshake, never a cookie, so a cross-site page holds no ambient credentials; CORS does not apply to the websocket transport.
+- **socket.io frame cap and tokenless connections**: messages are capped at 16 KiB (`CappedIoAdapter`, `src/socket-io.adapter.ts`; socket.io's default is 1 MB), a bigger frame closes the connection. A client without a token can still connect and stay idle (only messages are guarded). To refuse those connections too, verify the handshake token in an `io.use()` / `afterInit` middleware and disconnect failures, keeping the per-message guard; cap connections per IP at the proxy.
 - **Bodies**: JSON only, 10 kb cap, `__proto__` / `constructor` / `prototype` keys refused by the parser, constant `{"message":"invalid request"}` for every parser error (400 / 413 / 415). `X-Powered-By` is off.
 - Behind a reverse proxy, if you add per-IP limits (this app has none), set `app.set('trust proxy', <hop count | proxy CIDR>)`, never `true` (the client controls the left-most `X-Forwarded-For` entry).
