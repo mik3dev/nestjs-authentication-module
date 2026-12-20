@@ -36,9 +36,18 @@ const fail = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
 
+/** Array.isArray that fails with the constant message (it throws on a revoked Proxy). */
+function isArray(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return fail();
+  }
+}
+
 function readOptions(options: unknown, allowed: ReadonlySet<PropertyKey>): Record<string, unknown> {
   if (options === undefined) return {};
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
+  if (typeof options !== 'object' || options === null || isArray(options)) return fail();
   return readOwnOptions(options, allowed, fail);
 }
 

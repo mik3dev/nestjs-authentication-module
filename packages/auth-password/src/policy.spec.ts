@@ -262,3 +262,31 @@ describe('PasswordPolicyOptions types', () => {
     });
   });
 });
+
+describe('checkPassword options from a revoked Proxy', () => {
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+
+  it.each([
+    ['options', () => revoked()],
+    ['forbiddenWords', () => ({ forbiddenWords: revoked() })],
+    ['breachChecker', () => ({ breachChecker: revoked() })],
+    [
+      'breachChecker isBreached getter',
+      () => ({
+        breachChecker: {
+          get isBreached(): never {
+            throw new Error('getter detail');
+          },
+        },
+      }),
+    ],
+  ])('maps a revoked Proxy / throwing getter at %s to the constant message', async (_n, make) => {
+    await expect(checkPassword('a'.repeat(10), make() as never)).rejects.toThrow(
+      new Error('invalid password policy options'),
+    );
+  });
+});

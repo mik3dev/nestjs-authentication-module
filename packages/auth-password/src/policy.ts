@@ -46,11 +46,20 @@ function intOption(value: unknown, fallback: number, min: number): number {
   return value;
 }
 
+/** Array.isArray that fails with the constant message (it throws on a revoked Proxy). */
+function isArray(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return fail();
+  }
+}
+
 const codePoints = (s: string): number => Array.from(s).length;
 
 function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail();
+  if (typeof input !== 'object' || input === null || isArray(input)) return fail();
   const o = readOwnOptions(input, OPTION_KEYS, fail);
   const minLength = intOption(o.minLength, 8, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
@@ -59,7 +68,7 @@ function resolve(options: unknown): ResolvedPolicy {
 
   const words: string[] = [];
   if (o.forbiddenWords !== undefined) {
-    if (!Array.isArray(o.forbiddenWords)) return fail();
+    if (!isArray(o.forbiddenWords)) return fail();
     // Array.from visits holes as undefined, so a sparse array fails the type check. A throwing
     // Proxy trap, index or length getter fails with the constant message too.
     let list: string[];
@@ -76,13 +85,15 @@ function resolve(options: unknown): ResolvedPolicy {
 
   const checker = o.breachChecker;
   if (checker !== undefined) {
-    if (
-      typeof checker !== 'object' ||
-      checker === null ||
-      typeof (checker as BreachChecker).isBreached !== 'function'
-    ) {
+    if (typeof checker !== 'object' || checker === null) return fail();
+    let callable: boolean;
+    try {
+      // Inside the try: a revoked Proxy or a throwing getter throws here.
+      callable = typeof (checker as BreachChecker).isBreached === 'function';
+    } catch {
       return fail();
     }
+    if (!callable) return fail();
   }
   return { minLength, maxLength, words, breachChecker: checker as BreachChecker | undefined };
 }

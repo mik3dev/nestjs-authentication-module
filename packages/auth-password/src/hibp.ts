@@ -102,9 +102,18 @@ function requestInit(signal: AbortSignal): RequestInit {
   });
 }
 
+/** Array.isArray that fails with the constant message (it throws on a revoked Proxy). */
+function isArray(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return fail();
+  }
+}
+
 export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
   const o = (options === undefined ? {} : options) as unknown;
-  if (typeof o !== 'object' || o === null || Array.isArray(o)) return fail();
+  if (typeof o !== 'object' || o === null || isArray(o)) return fail();
   const raw = readOwnOptions(o, OPTION_KEYS, fail);
   const timeoutMs = positiveInt(raw.timeoutMs, 2000);
   const minCount = positiveInt(raw.minCount, 1);

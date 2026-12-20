@@ -186,3 +186,16 @@ describe('generator options are own properties only', () => {
     expect(() => generatePassphrase(trap)).toThrow(new Error(PASSWORD_ERROR));
   });
 });
+
+describe('generator options from a revoked Proxy', () => {
+  it('maps a revoked Proxy as the options to the constant message', () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const error = new Error('invalid password generator options');
+    expect(() => generatePassword(revoked() as never)).toThrow(error);
+    expect(() => generatePassphrase(revoked() as never)).toThrow(error);
+  });
+});
