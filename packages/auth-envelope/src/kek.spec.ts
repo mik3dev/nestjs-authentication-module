@@ -150,6 +150,29 @@ describe('parseKeyring', () => {
     rejects(['a']);
   });
 
+  it('accepts up to 64 KEKs and rejects more', () => {
+    const ring = (n: number): Record<string, unknown>[] =>
+      Array.from({ length: n }, (_, i) => aes(`k${i}`, i === 0 ? { current: true } : {}));
+    expect(parseKeyring(ring(64)).byId.size).toBe(64);
+    rejects(ring(65));
+  });
+
+  it('rejects a Proxy that reports a short length, then a long one', () => {
+    const target = Array.from({ length: 65 }, (_, i) => aes(`k${i}`, i === 0 ? { current: true } : {}));
+    let reads = 0;
+    rejects(
+      new Proxy(target, {
+        get: (t, k, r) => (k === 'length' && reads++ === 0 ? 1 : Reflect.get(t, k, r)),
+      }),
+    );
+  });
+
+  it('rejects a huge length before copying it', () => {
+    const start = Date.now();
+    rejects(new Array(2 ** 32 - 1));
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
   it('requires exactly one current: true', () => {
     rejects([aes('a'), aes('b')]);
     rejects([aes('a', { current: true }), aes('b', { current: true })]);

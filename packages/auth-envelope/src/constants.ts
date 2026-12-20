@@ -3,6 +3,8 @@
 /** The one message for every invalid `createEnvelope` / keyring option. */
 export const OPTIONS_ERROR = 'invalid envelope options';
 
+/** Most KEKs in one keyring: far above any real rotation, and a bound on boot work. */
+export const MAX_KEKS = 64;
 /** Longest KEK id / sealed-value kid. */
 export const MAX_ID_LENGTH = 32;
 /** KEK id / kid: 1-32 base64url-alphabet characters. */

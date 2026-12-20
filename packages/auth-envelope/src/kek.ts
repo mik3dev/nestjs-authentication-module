@@ -4,6 +4,7 @@ import { decodeCanonical } from './base64url';
 import {
   AES_KEY_BYTES,
   ID_RE,
+  MAX_KEKS,
   OPTIONS_ERROR,
   XWING_PUBLIC_KEY_BYTES,
   XWING_SEED_BYTES,
@@ -207,11 +208,14 @@ export function parseKeyring(keks: unknown): Keyring {
   try {
     // Inside the try: Array.isArray throws on a revoked Proxy.
     if (!Array.isArray(keks)) return fail();
+    // Checked before the copy, so a huge (sparse) length is never walked; a Proxy that lies
+    // about it is caught by the check on the copy below.
+    if ((keks as unknown[]).length > MAX_KEKS) return fail();
     entries = Array.from(keks as unknown[]);
   } catch {
     return fail();
   }
-  if (entries.length === 0) return fail();
+  if (entries.length === 0 || entries.length > MAX_KEKS) return fail();
   // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
   const resolved = Array.from(entries, resolveKek);
   const byId = new Map<string, ParsedKek>();

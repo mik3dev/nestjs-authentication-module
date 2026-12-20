@@ -112,7 +112,7 @@ export class AppModule {}
 
 An all-zero `key` or `secretKey` (an unset or already-zeroed buffer) is rejected with `invalid envelope options`.
 
-`id` matches `[A-Za-z0-9_-]{1,32}`. Keys are `Uint8Array` or canonical unpadded base64url. Exactly one entry has `current: true` and the current one is used by `seal`. Ids are unique, no two entries share key material, and unknown option keys are rejected (even set to `undefined`); only own properties are read. A `publicKey` must have a valid ML-KEM-768 part and a canonical, not low-order X25519 part. Each `xwing` entry takes **either** `secretKey` (seal and open) **or** `publicKey` (seal only), never both: passing both throws `invalid envelope options`. `generateKek('xwing')` returns both so you can store them separately: the secret for the opener, the public key for seal-only services (give it only to services you trust to write values).
+`id` matches `[A-Za-z0-9_-]{1,32}`. Keys are `Uint8Array` or canonical unpadded base64url. `keks` has 1 to 64 entries. Exactly one entry has `current: true` and the current one is used by `seal`. Ids are unique, no two entries share key material, and unknown option keys are rejected (even set to `undefined`); only own properties are read. A `publicKey` must have a valid ML-KEM-768 part and a canonical, not low-order X25519 part. Each `xwing` entry takes **either** `secretKey` (seal and open) **or** `publicKey` (seal only), never both: passing both throws `invalid envelope options`. `generateKek('xwing')` returns both so you can store them separately: the secret for the opener, the public key for seal-only services (give it only to services you trust to write values).
 
 ```ts
 // service that only writes secrets
