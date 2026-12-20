@@ -11,6 +11,7 @@ export type TestIssuer = {
   /** Issuer origin and JWKS URL (the issuer listens on an ephemeral port). */
   issuer: string;
   jwksUrl: string;
+  port: number;
   privateKey: string;
   issue: (sub: string, extra?: { roles?: string[]; scope?: string[] }) => Promise<string>;
   close: () => Promise<void>;
@@ -25,14 +26,14 @@ export const newPrivateKey = (): string =>
  * kid) but another audience.
  */
 export async function startIssuer(
-  options: { audience?: string; privateKey?: string } = {},
+  options: { audience?: string; issuer?: string; privateKey?: string; port?: number } = {},
 ): Promise<TestIssuer> {
   const privateKey = options.privateKey ?? newPrivateKey();
   const moduleRef = await Test.createTestingModule({
     imports: [
       AuthenticationModule.register({
         keys: [{ privateKey, alg: 'Ed25519' }],
-        issuer: ISSUER,
+        issuer: options.issuer ?? ISSUER,
         audience: options.audience ?? AUDIENCE,
         accessTokenExpiresIn: '15m',
         refreshTokenExpiresIn: '1h',
@@ -41,13 +42,14 @@ export async function startIssuer(
   }).compile();
   const app = moduleRef.createNestApplication({ logger: false });
   await app.init();
-  await app.listen(0, '127.0.0.1');
+  await app.listen(options.port ?? 0, '127.0.0.1');
   const origin = (await app.getUrl()).replace('[::1]', '127.0.0.1');
   const service = app.get(AuthenticationService);
   return {
     app,
-    issuer: ISSUER,
+    issuer: options.issuer ?? ISSUER,
     jwksUrl: `${origin}/.well-known/jwks.json`,
+    port: Number(new URL(origin).port),
     privateKey,
     issue: async (sub, extra = {}) => (await service.issueSession(sub, { amr: ['pwd'], ...extra })).accessToken,
     close: () => app.close(),

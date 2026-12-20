@@ -1,11 +1,12 @@
 import { CurrentUser, Public, type JwtPayload } from '@mik3dev/nestjs-auth';
 import { SubscribeMessage, WebSocketGateway } from '@nestjs/websockets';
 
-// No `cors` option: no cross-origin browser may use this socket. The token comes from the
-// handshake (`auth: { token }`, the default ws extractor) and Nest 12's global guard checks it
-// on every message, so there is no `@UseGuards` here (it would run the pipeline twice).
-// Guards do not run on `handleConnection`: an unauthenticated client can connect, but every
-// guarded message is refused.
+// CORS does not apply to the websocket transport. Safety comes from the token never being ambient:
+// it is sent in the handshake (`auth.token` / bearer header), not in cookies, so a cross-site page
+// holds no credentials. The missing `cors` option only blocks cross-origin long-polling.
+// Nest 12's global guard checks the token on every message, so there is no `@UseGuards` here (it
+// would run the pipeline twice). Guards do not run on `handleConnection`: an unauthenticated client
+// can connect, but every guarded message is refused.
 @WebSocketGateway()
 export class EventsGateway {
   @SubscribeMessage('whoami')

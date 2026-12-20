@@ -10,13 +10,15 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [
-        AuthenticationClientModule.register({
-          jwksUrl: config.jwksUrl,
-          // http JWKS only under the explicit dev flag (config already enforces https otherwise).
-          allowInsecureJwksUrl: config.devInsecureJwks,
-          issuer: config.issuer,
-          audience: config.audience,
-          ...(revocationStore === undefined ? {} : { revocationStore }),
+        AuthenticationClientModule.registerAsync({
+          useFactory: () => ({
+            jwksUrl: config.jwksUrl,
+            // http JWKS only under the explicit dev flag (config already enforces https otherwise).
+            allowInsecureJwksUrl: config.devInsecureJwks,
+            issuer: config.issuer,
+            audience: config.audience,
+            ...(revocationStore === undefined ? {} : { revocationStore }),
+          }),
         }),
       ],
       controllers: [NotesController],

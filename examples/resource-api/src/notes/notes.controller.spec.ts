@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../create-app.js';
 import { bearer, configFor } from '../test-helpers.js';
 import { type TestIssuer, newPrivateKey, startIssuer } from '../test-issuer.js';
@@ -41,6 +41,18 @@ describe('resource-api HTTP routes', () => {
       .expect(401);
   });
 
+  it('rejects a token from another issuer with 401', async () => {
+    const wrongIssuer = await startIssuer({ privateKey: issuer.privateKey, issuer: 'http://other-issuer.test' });
+    try {
+      await request(app.getHttpServer())
+        .get('/notes')
+        .set(...bearer(await wrongIssuer.issue('user-1')))
+        .expect(401);
+    } finally {
+      await wrongIssuer.close();
+    }
+  });
+
   it('rejects a token signed by an unknown key with 401', async () => {
     const stranger = await startIssuer({ privateKey: newPrivateKey() });
     try {
@@ -70,18 +82,31 @@ describe('resource-api HTTP routes', () => {
 });
 
 describe('resource-api with an unreachable JWKS', () => {
-  it('answers 401 (not 500) and stays alive', async () => {
-    const dead = await startIssuer();
-    const token = await dead.issue('user-1');
-    const jwksUrl = dead.jwksUrl; // the port is closed once the issuer stops
-    await dead.close();
+  afterEach(() => vi.useRealTimers());
+
+  it('answers 401 (not 500), stays alive and recovers after the 30 s cooldown', async () => {
+    const first = await startIssuer();
+    const { port, privateKey, jwksUrl } = first;
+    const token = await first.issue('user-1');
+    await first.close(); // the port is closed now
+    // RemoteJwks reads Date.now at construction: fake only Date, before createApp.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const app = await createApp(configFor(jwksUrl), { logger: false });
+    let revived: TestIssuer | undefined;
     try {
       const server = app.getHttpServer();
       await request(server).get('/notes').set(...bearer(token)).expect(401);
       await request(server).get('/notes').set(...bearer(token)).expect(401);
+      revived = await startIssuer({ privateKey, port }); // same key, same port
+      // Inside the cooldown the JWKS is not refetched yet.
+      await request(server).get('/notes').set(...bearer(token)).expect(401);
+      vi.setSystemTime(Date.now() + 31_000);
+      const res = await request(server).get('/notes').set(...bearer(token));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ owner: 'user-1' });
     } finally {
       await app.close();
+      await revived?.close();
     }
   });
 });
