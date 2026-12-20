@@ -1,5 +1,7 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { link, open, unlink } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
 import { importKey } from '@mik3dev/nestjs-auth';
 
@@ -41,13 +43,28 @@ export async function generateDevSecrets(): Promise<Record<string, string>> {
 }
 
 /**
- * Writes the secrets to `file` (mode 0600) only when it does not exist. Returns whether it wrote.
- * The content goes to a temp file first and is hard-linked into place (link fails with EEXIST, so
- * an existing file is never overwritten and a failed write never leaves a partial target).
+ * The temp file next to `file` (same filesystem, so `link` works): a dot file ending in
+ * `.dev-secrets.tmp`, which the repo's .gitignore ignores anywhere. If the process dies between
+ * writing it and the cleanup, the leftover holds every secret but cannot be committed by accident.
  */
-export async function writeDevSecrets(file: string): Promise<boolean> {
-  const secrets = await generateDevSecrets();
-  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+export function devSecretsTempPath(file: string): string {
+  return join(dirname(file), `.${basename(file)}.${randomBytes(6).toString('hex')}.dev-secrets.tmp`);
+}
+
+/**
+ * Writes the secrets to `file` (mode 0600) only when it does not exist. Returns whether it wrote.
+ * An existing file is detected before any key is generated; the real guard is still the link:
+ * the content goes to a temp file first and is hard-linked into place (link fails with EEXIST, so
+ * an existing file is never overwritten and a failed write never leaves a partial target). The
+ * temp file is removed on success and on every failure.
+ */
+export async function writeDevSecrets(
+  file: string,
+  generate: () => Promise<Record<string, string>> = generateDevSecrets,
+): Promise<boolean> {
+  if (existsSync(file)) return false;
+  const secrets = await generate();
+  const tmp = devSecretsTempPath(file);
   try {
     const handle = await open(tmp, 'wx', 0o600);
     try {

@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createEnvelope, EnvelopeError } from '@mik3dev/auth-envelope';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadAuthServerConfig } from './config.js';
-import { generateDevSecrets, writeDevSecrets } from './dev-secrets.js';
+import { devSecretsTempPath, generateDevSecrets, writeDevSecrets } from './dev-secrets.js';
 
 describe('loadAuthServerConfig', () => {
   it('parses generated dev secrets with defaults', async () => {
@@ -161,6 +161,28 @@ describe('writeDevSecrets failures and CLI', () => {
     dir = await mkdtemp(join(tmpdir(), 'dev-secrets-'));
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it('generates no keys when the target already exists', async () => {
+    const file = join(dir, '.env.local');
+    await writeFile(file, 'KEEP=1\n');
+    const generate = vi.fn(generateDevSecrets);
+    expect(await writeDevSecrets(file, generate)).toBe(false);
+    expect(generate).not.toHaveBeenCalled();
+    expect(await readFile(file, 'utf8')).toBe('KEEP=1\n');
+    const fresh = join(dir, 'fresh.env');
+    expect(await writeDevSecrets(fresh, generate)).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it('names its temp file so git ignores it (a crash mid-write cannot be committed), for any target name', async () => {
+    const run = promisify(execFile);
+    for (const name of ['.env.local', 'custom.env']) {
+      const tmp = devSecretsTempPath(join(process.cwd(), name));
+      expect(tmp.startsWith(join(process.cwd(), '.'))).toBe(true);
+      // exit 0 = ignored (check-ignore needs no file on disk)
+      await expect(run('git', ['check-ignore', '-q', tmp])).resolves.toBeDefined();
+    }
+  });
 
   it('leaves no temp file behind on success or when the target exists', async () => {
     const file = join(dir, '.env.local');
