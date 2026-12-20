@@ -447,6 +447,8 @@ EnvelopeModule.registerAsync({
 });
 ```
 
+Return the KEK bytes un-zeroed: `createEnvelope` copies them when the module is built, so a `finally { key.fill(0) }` in the factory would run first and leave an all-zero KEK (rejected as `invalid envelope options`). Zero your own buffer only after boot, if you keep one.
+
 #### Sealed issuer signing key
 
 Open the sealed key in the issuer's `registerAsync` factory. All modules are global, so `inject: [ENVELOPE]` works without `imports`; a missing `EnvelopeModule` fails boot with Nest's unresolved-dependency error.
@@ -483,7 +485,7 @@ Sealing protects the key at rest (in env vars, config or a database), not in mem
 | Method | |
 |---|---|
 | `hash(password)`, `verify(hash, password)`, `needsRehash(hash)`, `verifyDummy(password)` | The argon2id hasher (see [`@mik3dev/auth-password`](../auth-password)) |
-| `verifyAndRehash(hash, password)` | `{ ok: false }` on a mismatch; `{ ok: true, newHash }` when the hash used weaker parameters or an old pepper, else `{ ok: true }` |
+| `verifyAndRehash(hash, password)` | `{ ok: false }` on a mismatch; `{ ok: true, newHash }` when `needsRehash(hash)` is true (weaker params, short salt / tag, non-current pepper), else `{ ok: true }` |
 | `check(password)` | The policy result (`PasswordCheckResult`), with the HIBP check when `breachCheck` is set |
 | `generatePassword(options?)`, `generatePassphrase(options?)` | Random passwords / EFF passphrases |
 
