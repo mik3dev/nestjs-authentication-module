@@ -605,3 +605,14 @@ describe('createPasswordHasher under Array species pollution', () => {
     }
   });
 });
+
+describe('PasswordHasherOptions types', () => {
+  it('accepts readonly (as const) peppers (checked by tsc)', async () => {
+    const peppers = [
+      { id: 'p1', secret: secret(1) },
+      { id: 'p2', secret: secret(2), current: true },
+    ] as const;
+    const hasher = createPasswordHasher({ peppers });
+    expect(await hasher.hash('correct horse battery')).toContain(',pv=p2$');
+  });
+});

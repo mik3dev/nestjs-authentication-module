@@ -252,3 +252,13 @@ describe('checkPassword under Array species pollution', () => {
     }
   });
 });
+
+describe('PasswordPolicyOptions types', () => {
+  it('accepts readonly (as const) forbiddenWords (checked by tsc)', async () => {
+    const forbiddenWords = ['Alice', 'example'] as const;
+    expect(await checkPassword('xxALICExxyy', { forbiddenWords })).toEqual({
+      ok: false,
+      problems: ['contains_forbidden_word'],
+    });
+  });
+});

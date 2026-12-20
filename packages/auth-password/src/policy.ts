@@ -15,7 +15,7 @@ export interface PasswordPolicyOptions {
   /** Default 64; integer >= 64, >= minLength and <= 1024. */
   maxLength?: number;
   /** Context words (username, email local part...). Words under 4 code points are ignored. */
-  forbiddenWords?: string[];
+  forbiddenWords?: readonly string[];
   breachChecker?: BreachChecker;
 }
 

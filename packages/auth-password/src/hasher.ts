@@ -20,7 +20,7 @@ export interface PasswordHasherOptions {
   passes?: number;
   /** Default 1; 1 to 16. */
   parallelism?: number;
-  peppers?: PepperInput[];
+  peppers?: readonly PepperInput[];
   /** Default false. Accept hashes without `pv` while peppers are configured (migration only). */
   allowUnpepperedHashes?: boolean;
   /**
