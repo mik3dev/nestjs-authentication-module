@@ -297,3 +297,13 @@ describe('hibpBreachChecker request init', () => {
     }
   });
 });
+
+describe('hibpBreachChecker options from a revoked Proxy', () => {
+  it('maps a revoked Proxy as the options to the constant message', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(() => hibpBreachChecker(proxy as never)).toThrow(
+      new Error('invalid breach checker options'),
+    );
+  });
+});

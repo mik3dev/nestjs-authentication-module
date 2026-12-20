@@ -4,6 +4,7 @@ import { decodeCanonical } from './base64url';
 import {
   AES_KEY_BYTES,
   ID_RE,
+  MAX_KEKS,
   OPTIONS_ERROR,
   XWING_PUBLIC_KEY_BYTES,
   XWING_SEED_BYTES,
@@ -74,18 +75,51 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
 }
 
 /**
+ * %TypedArray%.prototype[Symbol.toStringTag] getter, captured at load. It reads the internal
+ * [[TypedArrayName]] slot: undefined for any non-typed-array (a spoofed prototype, an own
+ * toStringTag, a Proxy, a DataView), and it never runs user code.
+ */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get as () => unknown;
+
+/** True only for a real Uint8Array (Buffer included), checked by internal slot. */
+function isRealUint8Array(value: unknown): value is Uint8Array {
+  return Reflect.apply(typedArrayName, value, []) === 'Uint8Array';
+}
+
+/** True when every byte is 0 (OR-accumulated: no early exit on the first non-zero byte). */
+function isAllZero(bytes: Uint8Array): boolean {
+  let acc = 0;
+  // Index loop: never the (pollutable) Uint8Array.prototype[Symbol.iterator].
+  for (let i = 0; i < bytes.length; i++) acc |= bytes[i] as number;
+  return acc === 0;
+}
+
+/**
  * Private copy of exactly `length` bytes in its own (unpooled) allocation; a string must be
  * canonical unpadded base64url. The length is checked on the copy, never trusted from the
- * caller's object. The intermediate (possibly pooled) decode or copy is zeroed.
+ * caller's object. A `secret` (aes-kw key, X-Wing seed) must not be all zero. The intermediate (possibly pooled) decode or copy is zeroed.
  */
-function keyBytes(value: unknown, length: number): Buffer {
+function keyBytes(value: unknown, length: number, secret = false): Buffer {
   let temp: Uint8Array | undefined;
   if (typeof value === 'string') temp = decodeCanonical(value, length);
-  // new Uint8Array(typedArray) copies by the internal length slot, not an overridable getter.
-  else if (value instanceof Uint8Array) temp = new Uint8Array(value);
+  else {
+    try {
+      // new Uint8Array(typedArray) copies by the internal length slot, not an overridable getter.
+      // Only a real Uint8Array (Buffer included) gets there: a spoofed array-like would be copied
+      // element by element.
+      if (isRealUint8Array(value)) temp = new Uint8Array(value);
+    } catch {
+      return fail();
+    }
+  }
   if (!temp) return fail();
   try {
     if (temp.length !== length) return fail();
+    // An all-zero secret (unset buffer, zeroed too early) is never a real KEK or seed.
+    if (secret && isAllZero(temp)) return fail();
     const out = Buffer.alloc(length);
     out.set(temp);
     return out;
@@ -122,7 +156,7 @@ function resolveKek(input: unknown): Resolved {
 
   if (mode === 'aes-kw') {
     assertKnownKeys(input, AES_KEYS);
-    const key = keyBytes(own(o, 'key'), AES_KEY_BYTES);
+    const key = keyBytes(own(o, 'key'), AES_KEY_BYTES, true);
     return { kek: Object.freeze({ id, mode, key }), current: isCurrent, material: key };
   }
   if (mode !== 'xwing') return fail();
@@ -130,7 +164,7 @@ function resolveKek(input: unknown): Resolved {
 
   if (Object.hasOwn(o, 'secretKey')) {
     assertKnownKeys(input, XWING_SECRET_KEYS);
-    const seed = keyBytes(own(o, 'secretKey'), XWING_SEED_BYTES);
+    const seed = keyBytes(own(o, 'secretKey'), XWING_SEED_BYTES, true);
     try {
       const { publicKey, decap } = xwingKeyPair(seed);
       const encap = xwingPublicKey(publicKey);
@@ -167,17 +201,21 @@ function sameMaterial(a: Resolved, b: Resolved): boolean {
  * (never key material, ids or values); unknown own string/symbol keys are rejected.
  */
 export function parseKeyring(keks: unknown): Keyring {
-  if (!Array.isArray(keks)) return fail();
   // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
   // is taken first (no mapper) so a throwing Proxy trap or index getter gives the constant
   // message, while resolveKek's own errors (e.g. availability) still propagate.
   let entries: unknown[];
   try {
+    // Inside the try: Array.isArray throws on a revoked Proxy.
+    if (!Array.isArray(keks)) return fail();
+    // Checked before the copy, so a huge (sparse) length is never walked; a Proxy that lies
+    // about it is caught by the check on the copy below.
+    if ((keks as unknown[]).length > MAX_KEKS) return fail();
     entries = Array.from(keks as unknown[]);
   } catch {
     return fail();
   }
-  if (entries.length === 0) return fail();
+  if (entries.length === 0 || entries.length > MAX_KEKS) return fail();
   // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
   const resolved = Array.from(entries, resolveKek);
   const byId = new Map<string, ParsedKek>();

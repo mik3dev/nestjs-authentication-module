@@ -90,6 +90,18 @@ describe('createEnvelope options', () => {
     }
   });
 
+  it('maps a revoked Proxy as the options or as keks to the constant message', async () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    for (const options of [revoked(), { keks: revoked() }]) {
+      const e = await caught(() => createEnvelope(options as never));
+      expect(e.message).toBe(OPTIONS_MESSAGE);
+    }
+  });
+
   it('maps a throwing ownKeys trap to the constant message', async () => {
     const trap = new Proxy(
       { keks: [kek('aes-kw', 'a', true)] },

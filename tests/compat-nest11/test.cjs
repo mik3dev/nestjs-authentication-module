@@ -28,6 +28,14 @@ nodeTest.test('library resolves the same @nestjs/core instance as the consumer',
   );
 });
 
+nodeTest.test('optional peers are absent: the root entry runs without them', () => {
+  // This app proves the root entry needs neither optional peer (Node 22.12.0 floor run).
+  const libRequire = createRequire(require.resolve('@mik3dev/nestjs-auth'));
+  for (const id of ['@mik3dev/auth-envelope', '@mik3dev/auth-password']) {
+    assert.throws(() => libRequire.resolve(id), { code: 'MODULE_NOT_FOUND' });
+  }
+});
+
 registerCases(nodeTest, { buildApp, nest, auth, request: require('supertest') });
 
 nodeTest.describe('socket.io', () => {

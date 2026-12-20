@@ -1,6 +1,6 @@
 import type { BreachChecker } from './hibp';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
-import { readOwnOptions } from './own-options';
+import { isArray, readOwnOptions } from './own-options';
 
 export type PasswordProblem = 'too_short' | 'too_long' | 'contains_forbidden_word' | 'breached';
 
@@ -37,7 +37,8 @@ interface ResolvedPolicy {
   readonly minLength: number;
   readonly maxLength: number;
   readonly words: readonly string[];
-  readonly breachChecker: BreachChecker | undefined;
+  /** The validated isBreached, read once and bound to its checker (a getter cannot swap it later). */
+  readonly isBreached: ((password: string) => Promise<boolean>) | undefined;
 }
 
 function intOption(value: unknown, fallback: number, min: number): number {
@@ -50,7 +51,7 @@ const codePoints = (s: string): number => Array.from(s).length;
 
 function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail();
+  if (typeof input !== 'object' || input === null || isArray(input, fail)) return fail();
   const o = readOwnOptions(input, OPTION_KEYS, fail);
   const minLength = intOption(o.minLength, 8, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
@@ -59,7 +60,7 @@ function resolve(options: unknown): ResolvedPolicy {
 
   const words: string[] = [];
   if (o.forbiddenWords !== undefined) {
-    if (!Array.isArray(o.forbiddenWords)) return fail();
+    if (!isArray(o.forbiddenWords, fail)) return fail();
     // Array.from visits holes as undefined, so a sparse array fails the type check. A throwing
     // Proxy trap, index or length getter fails with the constant message too.
     let list: string[];
@@ -75,16 +76,21 @@ function resolve(options: unknown): ResolvedPolicy {
   }
 
   const checker = o.breachChecker;
+  let isBreached: ResolvedPolicy['isBreached'];
   if (checker !== undefined) {
-    if (
-      typeof checker !== 'object' ||
-      checker === null ||
-      typeof (checker as BreachChecker).isBreached !== 'function'
-    ) {
+    if (typeof checker !== 'object' || checker === null) return fail();
+    let fn: unknown;
+    try {
+      // Read once, inside the try: a revoked Proxy or a throwing getter gives the constant error.
+      fn = (checker as BreachChecker).isBreached;
+    } catch {
       return fail();
     }
+    if (typeof fn !== 'function') return fail();
+    // Reflect.apply, not fn.bind / fn.call: an own or polluted bind / call cannot redirect it.
+    isBreached = (password) => Reflect.apply(fn, checker, [password]) as Promise<boolean>;
   }
-  return { minLength, maxLength, words, breachChecker: checker as BreachChecker | undefined };
+  return { minLength, maxLength, words, isBreached };
 }
 
 /** NIST SP 800-63B style policy: length only (code points after NFKC), no composition rules. */
@@ -112,8 +118,8 @@ export async function checkPassword(
   const lower = normalized.toLowerCase();
   if (policy.words.some((w) => lower.includes(w))) problems.push('contains_forbidden_word');
 
-  if (problems.length === 0 && policy.breachChecker !== undefined) {
-    if (await policy.breachChecker.isBreached(password)) problems.push('breached');
+  if (problems.length === 0 && policy.isBreached !== undefined) {
+    if (await policy.isBreached(password)) problems.push('breached');
   }
   return { ok: problems.length === 0, problems };
 }

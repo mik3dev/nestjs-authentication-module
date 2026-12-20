@@ -13,6 +13,7 @@ JWT authentication for NestJS services: an **issuer** module that signs and vali
 - Options validated at boot: misconfiguration fails fast instead of silently weakening checks
 - Native guards (no Passport), a default-on global guard, `@Public()`, `@Roles()` / `@Scopes()` / `@RequireAmr()` and a `@CurrentUser()` decorator for HTTP, GraphQL and socket.io
 - Bearer, cookie (with a CSRF origin check) and socket.io handshake token sources
+- Optional `EnvelopeModule` (sealed signing keys and peppers) and `PasswordModule` (argon2id, policy, HIBP) on the `/envelope` and `/password` subpaths
 
 ## Installation
 
@@ -22,7 +23,7 @@ pnpm add @mik3dev/nestjs-auth
 npm install @mik3dev/nestjs-auth
 ```
 
-Requires Node.js >= 22.12 and NestJS 11 or 12. Passport, `@nestjs/jwt` and `jwks-rsa` are not needed. `@nestjs/websockets` is an **optional peer**: apps with socket.io gateways already have it, and the guards use it to report denials as `WsException`; without it nothing changes for HTTP and GraphQL.
+Requires Node.js >= 22.12 and NestJS 11 or 12 (the optional `/envelope` and `/password` subpaths need Node >= 24.7.0 and their peer; see [Sealed secrets and passwords](#sealed-secrets-and-passwords-envelope-password)). Passport, `@nestjs/jwt` and `jwks-rsa` are not needed. `@nestjs/websockets` is an **optional peer**: apps with socket.io gateways already have it, and the guards use it to report denials as `WsException`; without it nothing changes for HTTP and GraphQL.
 
 ### Migrating from `nestjs-authentication-module`
 
@@ -413,6 +414,235 @@ Runs after the token and CSRF checks and before the authorization decorators. It
 
 `@CurrentUser()` returns the stored user, or `undefined` on a route without a guard; `@CurrentUser('sub')` returns one property (own properties only).
 
+## Sealed secrets and passwords (`/envelope`, `/password`)
+
+Two subpath entries wrap the framework-agnostic packages as global Nest modules:
+
+| Import | Module | Needs |
+|---|---|---|
+| `@mik3dev/nestjs-auth/envelope` | `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` | [`@mik3dev/auth-envelope`](../auth-envelope), Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM) |
+| `@mik3dev/nestjs-auth/password` | `PasswordModule`, `PasswordService` | [`@mik3dev/auth-password`](../auth-password), Node >= 24.7.0 (`crypto.argon2`) |
+
+Both packages are **optional peers**: install the one a subpath needs. The root entry (`@mik3dev/nestjs-auth`) imports neither, so apps that do not use the subpaths keep running on Node >= 22.12 without them.
+
+```bash
+pnpm add @mik3dev/auth-envelope @mik3dev/auth-password
+```
+
+Both modules are global (inject them anywhere without `imports`) and can be registered once per application, like the auth modules.
+
+Types resolve under `moduleResolution` `node16` / `nodenext` / `bundler` and also under classic `node` (node10), through `typesVersions`; no extra TypeScript setting is needed.
+
+Keep **one copy** of `@mik3dev/auth-envelope` in the dependency tree (dedupe the peer). With two copies, `instanceof EnvelopeError` across them is false. Detect an open failure by `err.message === 'envelope open failed'`, or, with a single copy, by `instanceof EnvelopeError` using the class re-exported from `@mik3dev/nestjs-auth/envelope`.
+
+### `EnvelopeModule`
+
+`EnvelopeModule.register({ keks })` or `EnvelopeModule.registerAsync({ imports?, inject?, useFactory })` provides the frozen `Envelope` from `createEnvelope` under the `ENVELOPE` token (`@InjectEnvelope()` is `@Inject(ENVELOPE)`). Options are validated by `createEnvelope` (constant `invalid envelope options`); see [`@mik3dev/auth-envelope`](../auth-envelope) for KEK modes, rotation (`needsRewrap` / `rewrap`) and contexts.
+
+Prefer `registerAsync` for KEKs: `register()` keeps your options object (the KEK bytes) alive in a closure for the life of the app. It is never a DI provider, but the factory form lets the KEKs come from your secret manager at boot instead of a module-level constant.
+
+```ts
+import { EnvelopeModule } from '@mik3dev/nestjs-auth/envelope';
+
+EnvelopeModule.registerAsync({
+  useFactory: async () => ({
+    keks: [{ id: 'k1', mode: 'aes-kw', key: await loadKekFromSecretManager('k1'), current: true }],
+  }),
+});
+```
+
+Return the KEK bytes un-zeroed: `createEnvelope` copies them when the module is built, so a `finally { key.fill(0) }` in the factory would run first and leave an all-zero KEK (rejected as `invalid envelope options`). After `createEnvelope` has copied them, `registerAsync` zeroes every `Buffer` / `Uint8Array` `key` / `secretKey` in the factory's result (never `publicKey`), also when boot fails and also for arrays from another realm (`vm` context). `register()` never mutates its input.
+
+`registerAsync({ zeroSecrets })` (default `true`; anything but a boolean fails boot with `invalid envelope options` before your factory runs): `false` leaves the factory result untouched. Set it to `false`, or return a fresh copy (`Buffer.from(buf)`), when the factory returns a buffer that something else keeps using: a `ConfigService` value, a `useValue` constant or a cached `Buffer` would otherwise be zeroed under it after boot. Only byte inputs are zeroed: a string KEK (for example base64url) is immutable and is never zeroed, so prefer `Buffer` / `Uint8Array` inputs.
+
+If your factory throws after it has opened a secret (for example a second `open()` fails), the opened buffers never reach the module and are not zeroed. Open last, or catch, zero and rethrow:
+
+```ts
+useFactory: async (envelope: Envelope) => {
+  const opened: Buffer[] = [];
+  try {
+    const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1');
+    opened.push(pepper);
+    const other = await envelope.open(process.env.OTHER_SEALED!, 'boot:other:v1'); // may throw
+    opened.push(other);
+    return { /* ... uses pepper and other ... */ };
+  } catch (err) {
+    for (const buf of opened) buf.fill(0); // every buffer opened so far
+    throw err;
+  }
+},
+```
+
+#### Threat model
+
+`ENVELOPE` is a global provider. Any module in the app, including third-party ones (`ModuleRef.get(ENVELOPE, { strict: false })`), can call `open()` on anything sealed by this keyring if it knows the context string, and the KEKs stay in process memory for the life of the app. Sealing protects values at rest (env, config, database), not against code running in your process.
+
+- Never pass request-controlled sealed values or contexts to `open()`: that turns the keyring into a decryption oracle for whoever can send requests.
+- Use purpose-prefixed contexts so one purpose cannot be opened as another: `boot:signing-key:main` for boot secrets, `data:<table>.<col>` for row data, and so on. The context is bound into the AAD, so a value sealed for `data:users.totp` does not open under `boot:signing-key:main`.
+- If the runtime does not need the boot KEK, open boot secrets with a local `createEnvelope` inside the factory and keep that KEK out of `EnvelopeModule`, so nothing else in the process can reach it:
+
+```ts
+import { createEnvelope, type Envelope } from '@mik3dev/auth-envelope';
+import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+
+AuthenticationModule.registerAsync({
+  useFactory: async () => {
+    const kek = await loadBootKek(); // a Buffer / Uint8Array
+    let boot: Envelope;
+    try {
+      boot = createEnvelope({ keks: [{ id: 'boot', mode: 'aes-kw', key: kek, current: true }] });
+    } finally {
+      kek.fill(0); // createEnvelope copies the KEK synchronously
+    }
+    const key = await boot.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
+    try {
+      return {
+        keys: [{ privateKey: key.toString('utf8') }],
+        issuer: 'https://auth.example.com',
+        audience: 'api',
+        accessTokenExpiresIn: '15m',
+        refreshTokenExpiresIn: '7d',
+      };
+    } finally {
+      key.fill(0);
+    }
+  },
+});
+```
+
+`boot` is local to the factory and unreachable from DI once it returns. `EnvelopeModule` then holds only the KEKs the application needs at runtime.
+
+#### Sealed issuer signing key
+
+Open the sealed key in the issuer's `registerAsync` factory. All modules are global, so `inject: [ENVELOPE]` works without `imports`; a missing `EnvelopeModule` fails boot with Nest's unresolved-dependency error.
+
+```ts
+import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
+
+AuthenticationModule.registerAsync({
+  inject: [ENVELOPE],
+  useFactory: async (envelope: Envelope) => {
+    const key = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
+    try {
+      return {
+        keys: [{ privateKey: key.toString('utf8') }],
+        issuer: 'https://auth.example.com',
+        audience: 'api',
+        accessTokenExpiresIn: '15m',
+        refreshTokenExpiresIn: '7d',
+      };
+    } finally {
+      key.fill(0);
+    }
+  },
+});
+```
+
+Sealing protects the key at rest (in env vars, config or a database), not in memory: the issuer keeps its private key in memory (in its options and key store) for as long as it runs, because it signs with it. `key.fill(0)` zeroes the opened buffer, but the PEM string made from it cannot be zeroed (a JS string is immutable and is freed by the garbage collector, not by you).
+
+### `PasswordModule`
+
+`PasswordModule.register({ hasher?, policy?, breachCheck? })` or `PasswordModule.registerAsync({ imports?, inject?, useFactory })` provides `PasswordService`, injected by class:
+
+| Method | |
+|---|---|
+| `hash(password)`, `verify(hash, password)`, `needsRehash(hash)`, `verifyDummy(password)` | The argon2id hasher (see [`@mik3dev/auth-password`](../auth-password)) |
+| `verifyAndRehash(hash, password)` | `{ ok: false }` on a mismatch; `{ ok: true, newHash }` when `needsRehash(hash)` is true (weaker params, short salt / tag, non-current pepper), else `{ ok: true }` |
+| `check(password)` | The policy result (`PasswordCheckResult`), with the HIBP check when `breachCheck` is set |
+| `generatePassword(options?)`, `generatePassphrase(options?)` | Random passwords / EFF passphrases |
+
+- `hasher` and `policy` go to `createPasswordHasher` and `checkPassword`. Unknown top-level keys fail boot (only `hasher`, `policy`, `breachCheck`).
+- Policy options are snapshotted at boot (arrays copied and frozen), and validated there with one `checkPassword` call that makes no network request, so a bad policy fails boot, not the first signup.
+- `breachCheck` is **off** by default (no network call). `breachCheck: {}` enables the HIBP k-anonymity check with its defaults (fail-open: a HIBP outage lets the password through; set `failClosed: true` to refuse instead). Its options go to `hibpBreachChecker`, built once at boot.
+- The resolved options (with the pepper) are not kept as a DI provider. The hasher keeps its own copy of the pepper, which it needs.
+
+#### Sealed pepper
+
+Prefer `registerAsync` for peppers: `register()` keeps your options object (the pepper bytes) alive in a closure for the life of the app. It is never a DI provider, but the factory form lets the pepper come from your secret manager (or `ENVELOPE`) at boot instead of a module-level constant.
+
+Open the sealed pepper in the `registerAsync` factory and **return the opened buffer without zeroing it yourself**: a `finally { secret.fill(0) }` in the factory runs before the hasher copies it, and the app would hash with an all-zero pepper (`@mik3dev/auth-password` rejects an all-zero pepper, so boot fails instead). After the hasher copies them, the module zeroes every `Buffer` / `Uint8Array` pepper secret in the factory's result (also arrays from another realm), also when boot fails. `register()` never mutates its input.
+
+`registerAsync({ zeroSecrets })` works as on `EnvelopeModule`: default `true`, a non-boolean fails boot with `invalid password module options` before your factory runs, and `false` leaves the factory result untouched. Set `false` (or return a fresh copy) when the buffer comes from a `ConfigService`, a `useValue` constant or a cache that is used again, or it is zeroed under you. A string pepper is never zeroed; prefer byte inputs. If the factory throws after `open()`, zero the opened buffer yourself (open last, or catch, zero, rethrow; see the example under `EnvelopeModule`).
+
+```ts
+import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
+import { PasswordModule } from '@mik3dev/nestjs-auth/password';
+
+PasswordModule.registerAsync({
+  inject: [ENVELOPE],
+  useFactory: async (envelope: Envelope) => ({
+    hasher: {
+      peppers: [
+        {
+          id: 'p1',
+          secret: await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1'),
+          current: true,
+        },
+      ],
+    },
+  }),
+});
+```
+
+#### Login
+
+A login endpoint is a password-guessing target and an argon2 CPU sink. Argon2 concurrency is bounded app-wide (one semaphore shared by every `hash` / `verify`), so an unthrottled `/login` can starve signup and password verification for everyone. Throttle it (`@nestjs/throttler`: per IP, plus per-account backoff or lockout), validate the body with bounds, and cap the request body size.
+
+```ts
+import { Body, Controller, Post, UnauthorizedException } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { IsString, MaxLength, MinLength } from 'class-validator';
+import { AuthenticationService, Public } from '@mik3dev/nestjs-auth';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
+
+class LoginDto {
+  @IsString() @MinLength(3) @MaxLength(254) email!: string;
+  // MaxLength counts characters (UTF-16 code units), not bytes: the hasher's 1024 UTF-8 byte cap
+  // (after NFKC) still applies, so verify returns false and hash rejects a longer password.
+  @IsString() @MaxLength(1024) password!: string;
+}
+
+@Controller()
+export class LoginController {
+  constructor(
+    private readonly passwords: PasswordService,
+    private readonly auth: AuthenticationService,
+    private readonly users: UsersRepository,
+  ) {}
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } }) // per IP; add per-account backoff / lockout in your store
+  @Post('login')
+  async login(@Body() body: LoginDto) {
+    const user = await this.users.findByEmail(body.email);
+    if (!user) {
+      // Same argon2 cost as a real verify: the response time does not reveal unknown accounts.
+      await this.passwords.verifyDummy(body.password);
+      throw new UnauthorizedException();
+    }
+    const result = await this.passwords.verifyAndRehash(user.passwordHash, body.password);
+    if (!result.ok) throw new UnauthorizedException();
+    if (result.newHash) await this.users.updatePasswordHash(user.id, result.newHash);
+    return this.auth.issueSession(user.id, { amr: ['pwd'] });
+  }
+}
+```
+
+Wire it once at the app level:
+
+```ts
+// AppModule: ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]) and { provide: APP_GUARD, useClass: ThrottlerGuard }
+// main.ts
+const app = await NestFactory.create<NestExpressApplication>(AppModule); // keep the default bodyParser on
+app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+// Before listen(): the default json / urlencoded parsers are skipped for the types set here.
+app.useBodyParser('json', { limit: '10kb' });
+app.useBodyParser('urlencoded', { limit: '10kb', extended: true });
+```
+
+Behind a proxy, key the throttler on the real client IP (`trust proxy` and a `ThrottlerGuard` subclass overriding `getTracker`). For per-account limits, track failures by account id in a shared store (Redis), not only per IP, so a botnet cannot rotate IPs against one account.
+
 ## Validation
 
 At boot (in `register`, or when the `registerAsync` factory resolves) the module throws if:
@@ -458,6 +688,8 @@ Error messages name the offending option and never include key material.
 | `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
 | `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
 | `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300` |
+| `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` (`@mik3dev/nestjs-auth/envelope`) | Envelope encryption as a global provider (see [`EnvelopeModule`](#envelopemodule)) |
+| `PasswordModule`, `PasswordService` (`@mik3dev/nestjs-auth/password`) | Password hashing, policy, HIBP and generators (see [`PasswordModule`](#passwordmodule)) |
 
 ### `AuthModuleOptions`
 

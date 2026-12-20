@@ -1,0 +1,17 @@
+export { PasswordModule } from './password.module';
+export type { PasswordModuleAsyncOptions } from './password.module';
+export { PasswordService } from './password.service';
+export type { VerifyAndRehashResult } from './password.service';
+export type { PasswordModuleOptions } from './options';
+export type {
+  BreachChecker,
+  HibpOptions,
+  PassphraseGeneratorOptions,
+  PasswordCheckResult,
+  PasswordGeneratorOptions,
+  PasswordHasher,
+  PasswordHasherOptions,
+  PasswordPolicyOptions,
+  PasswordProblem,
+  PepperInput,
+} from '@mik3dev/auth-password';

@@ -27,6 +27,16 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.cts",
+  "typesVersions": {
+    "*": {
+      "envelope": [
+        "./dist/envelope.d.cts"
+      ],
+      "password": [
+        "./dist/password.d.cts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "import": {
@@ -36,6 +46,26 @@
       "require": {
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
+      }
+    },
+    "./envelope": {
+      "import": {
+        "types": "./dist/envelope.d.mts",
+        "default": "./dist/envelope.mjs"
+      },
+      "require": {
+        "types": "./dist/envelope.d.cts",
+        "default": "./dist/envelope.cjs"
+      }
+    },
+    "./password": {
+      "import": {
+        "types": "./dist/password.d.mts",
+        "default": "./dist/password.mjs"
+      },
+      "require": {
+        "types": "./dist/password.d.cts",
+        "default": "./dist/password.cjs"
       }
     },
     "./package.json": "./package.json"
@@ -55,24 +85,38 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run --coverage",
-    "check:package": "publint && attw --pack . --profile node16 && node ../../scripts/check-dist-imports.mjs .",
+    "check:package": "publint && attw --pack . && node ../../scripts/check-dist-imports.mjs .",
     "prepack": "cp ../../LICENSE ."
   },
   "dependencies": {
     "@mik3dev/auth-crypto": "workspace:*"
   },
   "peerDependencies": {
+    "@mik3dev/auth-envelope": "workspace:^",
+    "@mik3dev/auth-password": "workspace:^",
     "@nestjs/common": "^11.0.0 || ^12.0.0",
     "@nestjs/core": "^11.0.0 || ^12.0.0",
     "@nestjs/websockets": "^11.0.0 || ^12.0.0"
   },
+  "x-dist-import-owners": {
+    "envelope": "@mik3dev/auth-envelope",
+    "password": "@mik3dev/auth-password"
+  },
   "peerDependenciesMeta": {
+    "@mik3dev/auth-envelope": {
+      "optional": true
+    },
+    "@mik3dev/auth-password": {
+      "optional": true
+    },
     "@nestjs/websockets": {
       "optional": true
     }
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
+    "@mik3dev/auth-envelope": "workspace:*",
+    "@mik3dev/auth-password": "workspace:*",
     "@nestjs/common": "^12.0.0",
     "@nestjs/core": "^12.0.0",
     "@nestjs/platform-express": "^12.6.3",

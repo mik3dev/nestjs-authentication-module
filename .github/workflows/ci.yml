@@ -35,6 +35,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm test:scripts
       - run: pnpm test
         if: matrix.node != 22
       # auth-password needs crypto.argon2 and auth-envelope needs ML-KEM (Node >= 24.7.0)
@@ -50,11 +51,12 @@ jobs:
       - run: pnpm --filter @mik3dev/auth-envelope check:package
       - run: pnpm test:compat
         if: matrix.node != 22
-      # auth-password-floor (argon2), auth-crypto-ml-dsa-floor (ML-DSA-65) and auth-envelope-floor
-      # (ML-KEM) need Node >= 24.7.0: excluded on Node 22
-      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" --filter "!auth-crypto-ml-dsa-floor" --filter "!auth-envelope-floor" test
+      # auth-password-floor (argon2), auth-crypto-ml-dsa-floor (ML-DSA-65), auth-envelope-floor
+      # (ML-KEM) and compat-modules-nest11 / -nest12 (the /envelope and /password subpaths) need
+      # Node >= 24.7.0: excluded on Node 22
+      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" --filter "!auth-crypto-ml-dsa-floor" --filter "!auth-envelope-floor" --filter "!compat-modules-nest11" --filter "!compat-modules-nest12" test
         if: matrix.node == 22
-      - run: echo "auth-password-floor, auth-crypto-ml-dsa-floor and auth-envelope-floor skipped on Node 22 (require >= 24.7.0)"
+      - run: echo "auth-password-floor, auth-crypto-ml-dsa-floor, auth-envelope-floor, compat-modules-nest11 and compat-modules-nest12 skipped on Node 22 (require >= 24.7.0)"
         if: matrix.node == 22
 
   runtime-floor:
@@ -81,7 +83,8 @@ jobs:
         working-directory: tests/compat-nest11
       - run: node --test test.mjs
         working-directory: tests/compat-nest12
-      # auth-password needs crypto.argon2, ML-DSA-65 and auth-envelope (ML-KEM) need Node >= 24.7.0: their floor smokes run on 24.7.0
+      # auth-password needs crypto.argon2, ML-DSA-65 and auth-envelope (ML-KEM) need Node >= 24.7.0: their floor smokes
+      # and the compat-modules apps run on 24.7.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.7.0
@@ -94,6 +97,11 @@ jobs:
       # envelope (AES-KW, X-Wing / ML-KEM-768) over the built auth-envelope dist
       - run: node --test test.mjs test.cjs
         working-directory: tests/auth-envelope-floor
+      # /envelope and /password subpaths (EnvelopeModule, PasswordModule) on Nest 11 (CJS) and 12 (ESM)
+      - run: node --test test.cjs
+        working-directory: tests/compat-modules-nest11
+      - run: node --test test.mjs
+        working-directory: tests/compat-modules-nest12
 
   audit:
     runs-on: ubuntu-latest

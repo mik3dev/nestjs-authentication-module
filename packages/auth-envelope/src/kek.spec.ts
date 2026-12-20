@@ -150,6 +150,29 @@ describe('parseKeyring', () => {
     rejects(['a']);
   });
 
+  it('accepts up to 64 KEKs and rejects more', () => {
+    const ring = (n: number): Record<string, unknown>[] =>
+      Array.from({ length: n }, (_, i) => aes(`k${i}`, i === 0 ? { current: true } : {}));
+    expect(parseKeyring(ring(64)).byId.size).toBe(64);
+    rejects(ring(65));
+  });
+
+  it('rejects a Proxy that reports a short length, then a long one', () => {
+    const target = Array.from({ length: 65 }, (_, i) => aes(`k${i}`, i === 0 ? { current: true } : {}));
+    let reads = 0;
+    rejects(
+      new Proxy(target, {
+        get: (t, k, r) => (k === 'length' && reads++ === 0 ? 1 : Reflect.get(t, k, r)),
+      }),
+    );
+  });
+
+  it('rejects a huge length before copying it', () => {
+    const start = Date.now();
+    rejects(new Array(2 ** 32 - 1));
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
   it('requires exactly one current: true', () => {
     rejects([aes('a'), aes('b')]);
     rejects([aes('a', { current: true }), aes('b', { current: true })]);
@@ -227,6 +250,46 @@ describe('parseKeyring', () => {
       rejects([{ id: 'a', mode: 'aes-kw', key: short, current: true }]);
       rejects([{ id: 'x', mode: 'xwing', secretKey: new Ctor(16), current: true }]);
     }
+  });
+
+  it('requires a real Uint8Array (internal slot): spoofed array-likes and Proxies fail', () => {
+    const spoof = (len: number, extra: PropertyDescriptorMap = {}): unknown =>
+      Object.create(Uint8Array.prototype, {
+        [Symbol.iterator]: { value: undefined },
+        length: { value: len },
+        0: { value: 1 },
+        ...extra,
+      });
+    const tagged = spoof(32, { [Symbol.toStringTag]: { value: 'Uint8Array' } });
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable(randomBytes(32), {});
+      revoke();
+      return proxy;
+    };
+    expect(spoof(32) instanceof Uint8Array).toBe(true);
+    expect(Object.prototype.toString.call(tagged)).toBe('[object Uint8Array]');
+    for (const v of [spoof(32), tagged, revoked(), new Proxy(randomBytes(32), {})]) {
+      rejects([{ id: 'a', mode: 'aes-kw', key: v, current: true }]);
+      rejects([{ id: 'x', mode: 'xwing', secretKey: v, current: true }]);
+    }
+    rejects([{ id: 'x', mode: 'xwing', publicKey: spoof(1216), current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', key: new Uint8ClampedArray(32).fill(1), current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', key: new DataView(randomBytes(32).buffer), current: true }]);
+    // A real Uint8Array over a detached buffer: the copy throws, mapped to the constant message.
+    const detached = new Uint8Array(32).fill(1);
+    structuredClone(detached.buffer, { transfer: [detached.buffer] });
+    rejects([{ id: 'a', mode: 'aes-kw', key: detached, current: true }]);
+  });
+
+  it('accepts a real Buffer, Uint8Array and a Uint8Array subarray view', () => {
+    const backing = randomBytes(48);
+    for (const key of [randomBytes(32), new Uint8Array(randomBytes(32)), backing.subarray(8, 40)]) {
+      const a = parseKeyring([{ id: 'a', mode: 'aes-kw', key, current: true }]).current;
+      expect(a.mode === 'aes-kw' && a.key.equals(key)).toBe(true);
+    }
+    const view = new Uint8Array(backing.buffer, backing.byteOffset + 4, 32);
+    const a = parseKeyring([{ id: 'a', mode: 'aes-kw', key: view, current: true }]).current;
+    expect(a.mode === 'aes-kw' && a.key.equals(view)).toBe(true);
   });
 
   it('maps a Proxy keks array whose index getter throws to the constant message', () => {
@@ -327,6 +390,30 @@ describe('parseKeyring', () => {
     rejects([{ id: 'x', mode: 'xwing', publicKey: Buffer.concat([pk, Buffer.alloc(1)]), current: true }]);
     rejects([{ id: 'a', mode: 'aes-kw', key: 42, current: true }]);
     rejects([{ id: 'a', mode: 'aes-kw', key: [1, 2, 3], current: true }]);
+  });
+
+  it('rejects an all-zero aes-kw key and an all-zero X-Wing seed (Buffer, Uint8Array, base64url)', () => {
+    const zero = Buffer.alloc(32);
+    for (const v of [zero, new Uint8Array(32), b64u(zero)]) {
+      rejects([{ id: 'a', mode: 'aes-kw', key: v, current: true }]);
+      rejects([{ id: 'x', mode: 'xwing', secretKey: v, current: true }]);
+    }
+    // One non-zero byte is enough to pass the check.
+    const one = Buffer.alloc(32);
+    one[31] = 1;
+    expect(() => parseKeyring([{ id: 'a', mode: 'aes-kw', key: one, current: true }])).not.toThrow();
+  });
+
+  it('the all-zero check does not use the (pollutable) Uint8Array iterator', () => {
+    const iterator = Uint8Array.prototype[Symbol.iterator];
+    Uint8Array.prototype[Symbol.iterator] = function* () {
+      yield 1;
+    } as unknown as typeof iterator;
+    try {
+      rejects([{ id: 'a', mode: 'aes-kw', key: Buffer.alloc(32), current: true }]);
+    } finally {
+      Uint8Array.prototype[Symbol.iterator] = iterator;
+    }
   });
 
   it('rejects an invalid X-Wing public key (right length, bad content)', () => {

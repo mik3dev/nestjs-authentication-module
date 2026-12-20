@@ -22,3 +22,12 @@ export function readOwnOptions(
     return fail();
   }
 }
+
+/** Array.isArray that fails through `fail` (the caller's constant message) on a revoked Proxy. */
+export function isArray(value: unknown, fail: () => never): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return fail();
+  }
+}

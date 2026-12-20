@@ -61,6 +61,8 @@ interface ResolvedOptions {
 }
 
 const OPTIONS_ERROR = 'invalid password hasher options';
+/** Most peppers in one hasher: far above any real rotation, and a bound on boot work. */
+const MAX_PEPPERS = 64;
 const PASSWORD_ERROR = 'invalid password';
 const SALT_BYTES = 16;
 const TAG_BYTES = 32;
@@ -101,24 +103,71 @@ function resolvePepper(input: unknown): Pepper & { current: boolean | undefined 
   if (typeof input !== 'object' || input === null) return fail();
   const { id, secret, current } = readOwnOptions(input, PEPPER_KEYS, fail);
   if (typeof id !== 'string' || !PEPPER_ID_RE.test(id)) return fail();
-  if (!(secret instanceof Uint8Array) || secret.byteLength < MIN_PEPPER_BYTES) return fail();
   if (current !== undefined && typeof current !== 'boolean') return fail();
-  // Private copy: the caller's array is never retained.
-  return { id, secret: Buffer.from(secret), current };
+  return { id, secret: pepperCopy(secret), current };
+}
+
+/**
+ * %TypedArray%.prototype[Symbol.toStringTag] getter, captured at load. It reads the internal
+ * [[TypedArrayName]] slot: undefined for any non-typed-array (a spoofed prototype, an own
+ * toStringTag, a Proxy, a DataView), and it never runs user code.
+ */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get as () => unknown;
+
+/** True only for a real Uint8Array (Buffer included), checked by internal slot. */
+function isRealUint8Array(value: unknown): value is Uint8Array {
+  return Reflect.apply(typedArrayName, value, []) === 'Uint8Array';
+}
+
+/**
+ * Private, unpooled copy of a pepper secret (the caller's array is never retained). Only a real
+ * Uint8Array is accepted (internal slot, not instanceof: a spoofed array-like would be copied
+ * element by element). The length is checked on a `new Uint8Array(secret)` copy (internal length
+ * slot, never an overridable `byteLength` / `length`); the intermediate copy is zeroed.
+ */
+function pepperCopy(secret: unknown): Buffer {
+  let tmp: Uint8Array;
+  try {
+    if (!isRealUint8Array(secret)) return fail();
+    // Inside the try: copying a detached buffer throws.
+    tmp = new Uint8Array(secret);
+  } catch {
+    return fail();
+  }
+  try {
+    if (tmp.length < MIN_PEPPER_BYTES) return fail();
+    // An all-zero secret is no pepper (e.g. a buffer zeroed before the hasher copied it).
+    let nonZero = 0;
+    for (let i = 0; i < tmp.length; i++) nonZero |= tmp[i] as number;
+    if (nonZero === 0) return fail();
+    const copy = Buffer.alloc(tmp.length);
+    copy.set(tmp);
+    return copy;
+  } finally {
+    tmp.fill(0);
+  }
 }
 
 function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: Pepper } {
   const map = new Map<string, Pepper>();
   if (input === undefined) return { map };
-  if (!Array.isArray(input)) return fail();
   // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
   // is taken first so a throwing Proxy trap or index getter gives the constant message.
   let entries: unknown[];
   try {
+    // Inside the try: Array.isArray throws on a revoked Proxy.
+    if (!Array.isArray(input)) return fail();
+    // Checked before the copy, so a huge (sparse) length is never walked; a Proxy that lies
+    // about it is caught by the check on the copy below.
+    if ((input as unknown[]).length > MAX_PEPPERS) return fail();
     entries = Array.from(input as unknown[]);
   } catch {
     return fail();
   }
+  if (entries.length > MAX_PEPPERS) return fail();
   // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
   const resolved = Array.from(entries, resolvePepper);
   for (const p of resolved) {
@@ -156,7 +205,13 @@ export function defaultConcurrency(cores: number, threadpoolSize: string | undef
 
 function resolveOptions(options: unknown): ResolvedOptions {
   if (options === undefined) options = {};
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
+  if (typeof options !== 'object' || options === null) return fail();
+  try {
+    // Array.isArray throws on a revoked Proxy.
+    if (Array.isArray(options)) return fail();
+  } catch {
+    return fail();
+  }
   const o = readOwnOptions(options, OPTION_KEYS, fail);
   const memoryKiB = intOption(o.memoryKiB, 19456, 19456, 1048576);
   const passes = intOption(o.passes, 2, 2, 64);

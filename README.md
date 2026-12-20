@@ -4,7 +4,7 @@ Security-first authentication toolkit for [NestJS](https://nestjs.com): token is
 
 | Package | Description |
 |---|---|
-| [`@mik3dev/nestjs-auth`](packages/nestjs-auth) | NestJS module: JWT issuer/client, guards, decorators, JWKS |
+| [`@mik3dev/nestjs-auth`](packages/nestjs-auth) | NestJS module: JWT issuer/client, guards, decorators, JWKS; `EnvelopeModule` (`/envelope`) and `PasswordModule` (`/password`) subpaths over the two packages below (optional peers) |
 | [`@mik3dev/auth-password`](packages/auth-password) | Framework-agnostic password hashing (native argon2id), policy, HIBP, generators |
 | [`@mik3dev/auth-envelope`](packages/auth-envelope) | Framework-agnostic envelope encryption (AES-256-GCM, AES-KW or post-quantum X-Wing KEK) for secrets at rest |
 
@@ -19,6 +19,7 @@ Requires Node.js 24 (`.nvmrc`) and pnpm.
 ```bash
 pnpm install
 pnpm lint && pnpm typecheck && pnpm test
+pnpm test:scripts
 pnpm build && pnpm test:compat
 ```
 

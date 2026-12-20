@@ -143,6 +143,23 @@ describe('createPasswordHasher basics', () => {
 });
 
 describe('options', () => {
+  function manyPeppers(n: number): { id: string; secret: Uint8Array; current?: boolean }[] {
+    return Array.from({ length: n }, (_, i) => ({ id: `p${i}`, secret: secret(i + 1), current: i === 0 }));
+  }
+
+  it('accepts up to 64 peppers', () => {
+    expect(() => createPasswordHasher({ peppers: manyPeppers(64) })).not.toThrow();
+  });
+
+  it('rejects a peppers Proxy that reports a short length, then a long one', () => {
+    let reads = 0;
+    const peppers = new Proxy(manyPeppers(65), {
+      get: (t, k, r) => (k === 'length' && reads++ === 0 ? 1 : Reflect.get(t, k, r)),
+    });
+    expect(() => createPasswordHasher({ peppers })).toThrow('invalid password hasher options');
+    expect(reads).toBeGreaterThan(1);
+  });
+
   const pepper = (id: string, fill = 1, current?: boolean): PasswordHasherOptions['peppers'] =>
     [current === undefined ? { id, secret: secret(fill) } : { id, secret: secret(fill), current }];
 
@@ -166,6 +183,8 @@ describe('options', () => {
     ['maxConcurrency 1.5', { maxConcurrency: 1.5 }],
     ['pepper secret 31 bytes', { peppers: [{ id: 'p1', secret: new Uint8Array(31).fill(1) }] }],
     ['pepper secret string', { peppers: [{ id: 'p1', secret: 'x'.repeat(40) }] }],
+    ['pepper secret all zeros', { peppers: [{ id: 'p1', secret: new Uint8Array(32) }] }],
+    ['pepper secret all zeros (64 B Buffer)', { peppers: [{ id: 'p1', secret: Buffer.alloc(64) }] }],
     ['pepper not an object', { peppers: ['p1'] }],
     ['peppers not an array', { peppers: { id: 'p1', secret: secret(1) } }],
     [
@@ -207,6 +226,8 @@ describe('options', () => {
     ['unknown pepper key', { peppers: [{ id: 'p1', secret: secret(1), extra: 1 }] }],
     // eslint-disable-next-line no-sparse-arrays
     ['sparse peppers', { peppers: [, { id: 'p1', secret: secret(1) }] }],
+    ['65 peppers', { peppers: manyPeppers(65) }],
+    ['huge peppers length', { peppers: new Array(2 ** 32 - 1) }],
     ['null options', null],
     ['string options', 'x'],
   ])('rejects %s without echoing values', (_name, options) => {
@@ -338,6 +359,79 @@ describe('options', () => {
       },
     });
     expect(() => createPasswordHasher({ peppers })).toThrow(new Error('invalid password hasher options'));
+  });
+
+  it('takes the pepper length from the internal slot, not an overridable byteLength / length', () => {
+    const short = Object.defineProperties(new Uint8Array(1).fill(1), {
+      byteLength: { value: 64 },
+      length: { value: 64 },
+    });
+    expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: short }] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+    // A real 32-byte secret with a lying (small) length still works: the slot is what counts.
+    const lying = Object.defineProperties(secret(1), { byteLength: { value: 1 }, length: { value: 1 } });
+    expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: lying }] })).not.toThrow();
+  });
+
+  it('requires a real Uint8Array pepper (internal slot): spoofed array-likes and Proxies fail', () => {
+    const spoof = (extra: PropertyDescriptorMap = {}): unknown =>
+      Object.create(Uint8Array.prototype, {
+        [Symbol.iterator]: { value: undefined },
+        length: { value: 64 },
+        0: { value: 1 },
+        ...extra,
+      });
+    const tagged = spoof({ [Symbol.toStringTag]: { value: 'Uint8Array' } });
+    expect(spoof() instanceof Uint8Array).toBe(true);
+    expect(Object.prototype.toString.call(tagged)).toBe('[object Uint8Array]');
+    const detached = new Uint8Array(32).fill(1);
+    structuredClone(detached.buffer, { transfer: [detached.buffer] });
+    for (const s of [
+      spoof(),
+      tagged,
+      new Proxy(secret(1), {}),
+      new Uint8ClampedArray(32).fill(1),
+      new DataView(secret(1).buffer),
+      detached,
+    ]) {
+      expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: s as never }] })).toThrow(
+        new Error('invalid password hasher options'),
+      );
+    }
+  });
+
+  it('accepts a real Buffer, Uint8Array and a Uint8Array subarray view as pepper', async () => {
+    const backing = Buffer.alloc(48, 3);
+    for (const s of [Buffer.alloc(32, 1), new Uint8Array(32).fill(2), backing.subarray(8, 40)]) {
+      const hasher = createPasswordHasher({ peppers: [{ id: 'p1', secret: s }] });
+      expect(await hasher.verify(await hasher.hash('correct horse'), 'correct horse')).toBe(true);
+    }
+  });
+
+  it('maps a revoked Proxy or a throwing getPrototypeOf trap to the constant message', () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const protoTrap = new Proxy(secret(1), {
+      getPrototypeOf() {
+        throw new Error('trap detail');
+      },
+    });
+    for (const options of [
+      [],
+      revoked(),
+      { peppers: revoked() },
+      { peppers: [revoked()] },
+      { peppers: [{ id: 'p1', secret: revoked() }] },
+      { peppers: [{ id: 'p1', secret: protoTrap }] },
+    ]) {
+      expect(() => createPasswordHasher(options as never)).toThrow(
+        new Error('invalid password hasher options'),
+      );
+    }
   });
 
   it('maps a throwing ownKeys trap to the constant message', () => {

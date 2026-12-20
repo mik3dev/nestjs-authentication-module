@@ -75,7 +75,7 @@ async function login(email: string, password: string) {
 
 ### Nest provider
 
-There is no Nest module yet (`PasswordModule` arrives in phase 7). Until then, provide the hasher yourself:
+In a Nest app, use `PasswordModule` / `PasswordService` from `@mik3dev/nestjs-auth/password` (see [the nestjs-auth README](../nestjs-auth/README.md#passwordmodule)): it wires the hasher, policy and optional HIBP check, and zeroes a factory's pepper after boot. Without the module, provide the hasher yourself:
 
 ```ts
 export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
@@ -94,7 +94,7 @@ export class PasswordsModule {}
 
 ### Peppers
 
-A pepper is a secret of at least 32 bytes kept outside the database. The password is HMAC-SHA-256'd with it before argon2, and the hash records which one (`pv=<id>`). Ids match `[A-Za-z0-9_-]{1,32}`; exactly one pepper is `current` (a single entry is current by default).
+A pepper is a secret of at least 32 bytes kept outside the database. The password is HMAC-SHA-256'd with it before argon2, and the hash records which one (`pv=<id>`). Up to 64 peppers; ids match `[A-Za-z0-9_-]{1,32}`; exactly one pepper is `current` (a single entry is current by default). A secret whose bytes are all zero is rejected (`invalid password hasher options`): it usually means the buffer was zeroed before the hasher copied it.
 
 ```ts
 createPasswordHasher({

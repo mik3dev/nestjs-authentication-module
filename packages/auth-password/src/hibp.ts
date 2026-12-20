@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
-import { readOwnOptions } from './own-options';
+import { isArray, readOwnOptions } from './own-options';
 
 export interface BreachChecker {
   isBreached(password: string): Promise<boolean>;
@@ -104,7 +104,7 @@ function requestInit(signal: AbortSignal): RequestInit {
 
 export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
   const o = (options === undefined ? {} : options) as unknown;
-  if (typeof o !== 'object' || o === null || Array.isArray(o)) return fail();
+  if (typeof o !== 'object' || o === null || isArray(o, fail)) return fail();
   const raw = readOwnOptions(o, OPTION_KEYS, fail);
   const timeoutMs = positiveInt(raw.timeoutMs, 2000);
   const minCount = positiveInt(raw.minCount, 1);
