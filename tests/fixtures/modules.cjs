@@ -10,6 +10,8 @@ const PEPPER_CONTEXT = 'password-pepper:p1';
 const PASSWORD = 'correct horse battery staple';
 // Smallest allowed argon2id cost: keeps the run fast.
 const FAST = { memoryKiB: 19456, passes: 2 };
+// The app hashes one pass stronger, so a FAST hash exercises the verifyAndRehash newHash path.
+const APP_HASHER = { memoryKiB: 19456, passes: 3 };
 
 async function sealSecrets(rawEnvelope) {
   // Generated per run: never commit key material.
@@ -19,10 +21,12 @@ async function sealSecrets(rawEnvelope) {
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
   const standalone = rawEnvelope.createEnvelope({ keks: [kek] });
+  const pepper = randomBytes(32);
   return {
     kek,
+    pepper,
     sealedPem: await standalone.seal(privateKey, SIGNING_CONTEXT),
-    sealedPepper: await standalone.seal(randomBytes(32), PEPPER_CONTEXT),
+    sealedPepper: await standalone.seal(pepper, PEPPER_CONTEXT),
   };
 }
 
@@ -59,7 +63,7 @@ function defineAuthController({ common, auth, password }, users) {
 }
 
 async function buildModulesApp({ common, core, auth, envelope, password, rawEnvelope }) {
-  const { kek, sealedPem, sealedPepper } = await sealSecrets(rawEnvelope);
+  const { kek, pepper, sealedPem, sealedPepper } = await sealSecrets(rawEnvelope);
   const users = { hash: '' };
   const opened = {};
 
@@ -72,7 +76,7 @@ async function buildModulesApp({ common, core, auth, envelope, password, rawEnve
         useFactory: async env => {
           // Return the opened pepper un-zeroed: the module zeroes it after the hasher copies it.
           opened.pepper = await env.open(sealedPepper, PEPPER_CONTEXT);
-          return { hasher: { ...FAST, peppers: [{ id: 'p1', secret: opened.pepper, current: true }] } };
+          return { hasher: { ...APP_HASHER, peppers: [{ id: 'p1', secret: opened.pepper, current: true }] } };
         },
       }),
       auth.AuthenticationModule.registerAsync({
@@ -99,10 +103,13 @@ async function buildModulesApp({ common, core, auth, envelope, password, rawEnve
 
   const app = await core.NestFactory.create(AppModule, { logger: false });
   await app.init();
-  return { app, users, opened };
+  return { app, users, opened, pepper };
 }
 
-function registerModuleCases({ test, before, after }, { nest, auth, envelope, password, rawEnvelope, request }) {
+function registerModuleCases(
+  { test, before, after },
+  { nest, auth, envelope, password, rawEnvelope, rawPassword, request },
+) {
   let ctx;
   before(async () => {
     ctx = await buildModulesApp({ ...nest, auth, envelope, password, rawEnvelope });
@@ -141,6 +148,125 @@ function registerModuleCases({ test, before, after }, { nest, auth, envelope, pa
     assert.deepEqual(me.body, { sub: 'u1' });
     await request(server).get('/me').expect(401);
   });
+
+  test('a login with a weaker hash stores the newHash; the next login uses it', async () => {
+    const server = ctx.app.getHttpServer();
+    const weak = await rawPassword
+      .createPasswordHasher({ ...FAST, peppers: [{ id: 'p1', secret: ctx.pepper, current: true }] })
+      .hash(PASSWORD);
+    assert.match(weak, /,t=2,/);
+    ctx.users.hash = weak;
+    await request(server).post('/login').send({ password: 'wrong password!' }).expect(201);
+    assert.equal(ctx.users.hash, weak);
+    await request(server).post('/login').send({ password: PASSWORD }).expect(201);
+    const stored = ctx.users.hash;
+    assert.notEqual(stored, weak);
+    assert.match(stored, /,t=3,.*pv=p1\$/);
+    assert.equal(ctx.app.get(password.PasswordService).needsRehash(stored), false);
+    const again = await request(server).post('/login').send({ password: PASSWORD }).expect(201);
+    assert.equal(typeof again.body.accessToken, 'string');
+    assert.equal(ctx.users.hash, stored);
+  });
 }
 
-module.exports = { registerModuleCases };
+/** Boots a root module importing `imports`; resolves the app (caller closes) or rejects. */
+async function bootWith(nest, imports) {
+  class Root {}
+  nest.common.Module({ imports })(Root);
+  const app = await nest.core.NestFactory.create(Root, { logger: false, abortOnError: false });
+  try {
+    await app.init();
+  } catch (error) {
+    await app.close().catch(() => {});
+    throw error;
+  }
+  return app;
+}
+
+/** registerAsync with imports + inject, double registration, and zeroing when boot fails. */
+function registerModuleEdgeCases({ test }, { nest, envelope, password, rawEnvelope }) {
+  const kekBytes = () => Buffer.from(rawEnvelope.generateKek('aes-kw').key, 'base64url');
+
+  test('registerAsync resolves imports + inject from a config module', async () => {
+    const CONFIG = Symbol('CONFIG');
+    const key = kekBytes();
+    const pepper = randomBytes(32);
+    class ConfigModule {}
+    nest.common.Module({
+      providers: [{ provide: CONFIG, useValue: { key, pepper, minLength: 12 } }],
+      exports: [CONFIG],
+    })(ConfigModule);
+    let calls = 0;
+    const app = await bootWith(nest, [
+      envelope.EnvelopeModule.registerAsync({
+        imports: [ConfigModule],
+        inject: [CONFIG],
+        useFactory: c => {
+          calls += 1;
+          return { keks: [{ id: 'k1', mode: 'aes-kw', key: c.key, current: true }] };
+        },
+      }),
+      password.PasswordModule.registerAsync({
+        imports: [ConfigModule],
+        inject: [CONFIG],
+        useFactory: async c => {
+          calls += 1;
+          return {
+            hasher: { ...FAST, peppers: [{ id: 'p1', secret: c.pepper, current: true }] },
+            policy: { minLength: c.minLength },
+          };
+        },
+      }),
+    ]);
+    try {
+      assert.equal(calls, 2);
+      const env = app.get(envelope.ENVELOPE);
+      assert.equal((await env.open(await env.seal('v', 'compat:cfg'), 'compat:cfg')).toString(), 'v');
+      const passwords = app.get(password.PasswordService);
+      assert.deepEqual((await passwords.check('elevenchars')).problems, ['too_short']);
+      assert.ok(key.every(b => b === 0));
+      assert.ok(pepper.every(b => b === 0));
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('registering EnvelopeModule or PasswordModule twice fails boot', async () => {
+    const kek = () => ({ id: 'k1', mode: 'aes-kw', key: rawEnvelope.generateKek('aes-kw').key, current: true });
+    for (const [name, make] of [
+      ['EnvelopeModule', () => envelope.EnvelopeModule.register({ keks: [kek()] })],
+      ['PasswordModule', () => password.PasswordModule.register({ hasher: FAST })],
+    ]) {
+      class Feature {}
+      nest.common.Module({ imports: [make()] })(Feature);
+      await assert.rejects(bootWith(nest, [make(), Feature]), {
+        message: `${name} is registered more than once in this application; register it once (it is global)`,
+      });
+    }
+  });
+
+  test('registerAsync zeroes the factory result when boot fails', async () => {
+    const key = kekBytes();
+    await assert.rejects(
+      bootWith(nest, [
+        envelope.EnvelopeModule.registerAsync({
+          useFactory: () => ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }], extra: 1 }),
+        }),
+      ]),
+      { message: 'invalid envelope options' },
+    );
+    assert.ok(key.every(b => b === 0));
+    const secret = randomBytes(32);
+    await assert.rejects(
+      bootWith(nest, [
+        password.PasswordModule.registerAsync({
+          useFactory: () => ({ hasher: { memoryKiB: 1, peppers: [{ id: 'p1', secret, current: true }] } }),
+        }),
+      ]),
+      { message: 'invalid password hasher options' },
+    );
+    assert.ok(secret.every(b => b === 0));
+  });
+}
+
+module.exports = { registerModuleCases, registerModuleEdgeCases };

@@ -11,6 +11,7 @@ import * as auth from '@mik3dev/nestjs-auth';
 import * as envelope from '@mik3dev/nestjs-auth/envelope';
 import * as password from '@mik3dev/nestjs-auth/password';
 import * as rawEnvelope from '@mik3dev/auth-envelope';
+import * as rawPassword from '@mik3dev/auth-password';
 import request from 'supertest';
 import modules from '../fixtures/modules.cjs';
 
@@ -50,6 +51,16 @@ nodeTest.describe('EnvelopeModule + PasswordModule + issuer', () => {
     envelope,
     password,
     rawEnvelope,
+    rawPassword,
     request,
+  });
+});
+
+nodeTest.describe('module edge cases', () => {
+  modules.registerModuleEdgeCases(nodeTest, {
+    nest: { common, core },
+    envelope,
+    password,
+    rawEnvelope,
   });
 });

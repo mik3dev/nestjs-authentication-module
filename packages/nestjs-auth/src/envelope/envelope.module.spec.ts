@@ -336,8 +336,12 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
         return [{ id: 'k1', mode: 'aes-kw', key, current: true }];
       },
     };
+    const copy = Buffer.from(key);
     const app = await boot(EnvelopeModule.registerAsync({ useFactory: () => options as never }));
     expect(app.get(ENVELOPE)).toBeDefined();
+    // Documented limit: the zeroing re-read threw, so the key it could not reach is not zeroed.
+    expect(reads).toBe(2);
+    expect(key.equals(copy)).toBe(true);
     await app.close();
   });
 

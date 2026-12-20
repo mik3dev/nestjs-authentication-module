@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { Injectable, Module, type DynamicModule, type INestApplication } from '@nestjs/common';
-import { ApplicationConfig, ModuleRef, ModulesContainer } from '@nestjs/core';
+import { ModuleRef, ModulesContainer } from '@nestjs/core';
 import { createPasswordHasher } from '@mik3dev/auth-password';
 import { generateKek } from '@mik3dev/auth-envelope';
 import { argon2Supported } from '../__fixtures__/argon2';
@@ -23,11 +23,18 @@ const boot = async (...imports: DynamicModule[]) => {
 
 /** Every provider instance of the PasswordModule's own Nest module, after boot. */
 const passwordProviders = (app: INestApplication) => {
-  const own = [...app.get(ModulesContainer).values()].find(m => m.metatype === PasswordModule);
+  const modules = [...app.get(ModulesContainer).values()];
+  const own = modules.find(m => m.metatype === PasswordModule);
   expect(own).toBeDefined();
+  // Baseline: what Nest adds to every module (read from the testing root module, which declares
+  // no providers), plus each module's own class token. No hardcoded list of Nest internals.
+  const root = modules.find(m => m.metatype?.name === 'RootTestModule');
+  expect(root).toBeDefined();
+  const internal = new Set<unknown>([...root!.providers.keys(), root!.metatype, PasswordModule]);
   return [...own!.providers.entries()].map(([token, wrapper]) => ({
     token,
     instance: wrapper.instance as unknown,
+    declared: !internal.has(token),
   }));
 };
 
@@ -182,15 +189,7 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
       );
       const service = app.get(PasswordService);
       const providers = passwordProviders(app);
-      const internals = new Set<unknown>([
-        ModuleRef,
-        ModulesContainer,
-        ApplicationConfig,
-        PasswordModule,
-      ]);
-      expect(providers.filter(p => !internals.has(p.token)).map(p => p.token)).toEqual([
-        PasswordService,
-      ]);
+      expect(providers.filter(p => p.declared).map(p => p.token)).toEqual([PasswordService]);
       expect(app.get(PasswordService)).toBe(service);
       // The walk reads own properties only: the service's #private hasher (which keeps its own
       // pepper copy, spec 7.2) is out of its reach by design; it proves no *other* provider leaks.

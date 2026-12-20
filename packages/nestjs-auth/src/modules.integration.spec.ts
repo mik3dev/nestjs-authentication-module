@@ -50,6 +50,8 @@ class AuthController {
     if (typeof password !== 'string') return { error: 'bad' };
     const result = await this.passwords.verifyAndRehash(this.users.hash, password);
     if (!result.ok) return { error: 'bad' };
+    // The rehash path: persist the upgraded hash.
+    if (result.newHash !== undefined) this.users.hash = result.newHash;
     return this.auth.issueSession('u1', { amr: ['pwd'] });
   }
 
@@ -74,6 +76,8 @@ interface Wiring {
   signingContext?: string;
   /** Collects the opened pepper buffer so a test can check it was zeroed. */
   onPepper?: (b: Buffer) => void;
+  /** argon2id passes of the app's hasher (default FAST). */
+  passes?: number;
 }
 
 function appModule(k: KekInput, sealedPem: string, sealedPepper: string, w: Wiring = {}) {
@@ -86,7 +90,13 @@ function appModule(k: KekInput, sealedPem: string, sealedPepper: string, w: Wiri
           const opened = await envelope.open(sealedPepper, PEPPER_CONTEXT);
           w.onPepper?.(opened);
           // Return the opened pepper; the module zeroes it after the hasher copies it.
-          return { hasher: { ...FAST, peppers: [{ id: 'p1', secret: opened, current: true }] } };
+          return {
+            hasher: {
+              ...FAST,
+              passes: w.passes ?? FAST.passes,
+              peppers: [{ id: 'p1', secret: opened, current: true }],
+            },
+          };
         },
       }),
       AuthenticationModule.registerAsync({
@@ -175,6 +185,42 @@ describe.skipIf(!envelopeSupported() || !argon2Supported())(
         .expect(200);
       expect(me.body).toEqual({ sub: 'u1' });
       await request(http).get('/me').expect(401);
+    });
+
+    it('login with a hash made with weaker params stores the newHash; the next login uses it', async () => {
+      const k = kek();
+      const sealedPem = await sealWith(k, ed25519Pair().privateKey, SIGNING_CONTEXT);
+      const pepper = randomBytes(32);
+      const pepperCopy = Buffer.from(pepper);
+      const sealedPepper = await sealWith(k, pepper, PEPPER_CONTEXT);
+      const app = await boot(appModule(k, sealedPem, sealedPepper, { passes: 3 }));
+      apps.push(app);
+      const weak = await createPasswordHasher({
+        ...FAST,
+        peppers: [{ id: 'p1', secret: pepperCopy, current: true }],
+      }).hash(PASSWORD);
+      expect(weak).toContain(',t=2,');
+      const users = app.get(Users);
+      users.hash = weak;
+      const passwords = app.get(PasswordService);
+      expect(passwords.needsRehash(weak)).toBe(true);
+
+      const http = app.getHttpServer();
+      // A failed login never rehashes.
+      await request(http).post('/login').send({ password: 'wrong password!' }).expect(201);
+      expect(users.hash).toBe(weak);
+
+      await request(http).post('/login').send({ password: PASSWORD }).expect(201);
+      const stored = users.hash;
+      expect(stored).not.toBe(weak);
+      expect(stored).toContain(',t=3,');
+      expect(stored).toContain(',pv=p1$');
+      expect(passwords.needsRehash(stored)).toBe(false);
+
+      const again = await request(http).post('/login').send({ password: PASSWORD }).expect(201);
+      expect(typeof again.body.accessToken).toBe('string');
+      // Current params: no further rehash.
+      expect(users.hash).toBe(stored);
     });
 
     it('inject: [ENVELOPE] without EnvelopeModule fails boot', async () => {

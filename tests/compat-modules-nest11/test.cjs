@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const nodeTest = require('node:test');
 const { realpathSync } = require('node:fs');
 const { createRequire } = require('node:module');
-const { registerModuleCases } = require('../fixtures/modules.cjs');
+const { registerModuleCases, registerModuleEdgeCases } = require('../fixtures/modules.cjs');
 
 const auth = require('@mik3dev/nestjs-auth');
 const envelope = require('@mik3dev/nestjs-auth/envelope');
@@ -43,6 +43,16 @@ nodeTest.describe('EnvelopeModule + PasswordModule + issuer', () => {
     envelope,
     password,
     rawEnvelope: require('@mik3dev/auth-envelope'),
+    rawPassword: require('@mik3dev/auth-password'),
     request: require('supertest'),
+  });
+});
+
+nodeTest.describe('module edge cases', () => {
+  registerModuleEdgeCases(nodeTest, {
+    nest,
+    envelope,
+    password,
+    rawEnvelope: require('@mik3dev/auth-envelope'),
   });
 });
