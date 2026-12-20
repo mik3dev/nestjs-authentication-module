@@ -2,12 +2,12 @@ import 'reflect-metadata';
 import { Inject, Injectable, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { MemoryRefreshTokenStore, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
-import { describe, expect, it } from 'vitest';
-import type { AuthServerConfig } from '../config.js';
+import { describe, expect, it, vi } from 'vitest';
 import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from '../storage/tokens.js';
 import { PgRefreshTokenStore } from '../storage/pg/pg-refresh-token.store.js';
 import { PgTokenRevocationStore } from '../storage/pg/pg-token-revocation.store.js';
 import { usePgTestDb } from '../storage/pg/pg-test-db.js';
+import { createPool } from '../storage/pg/pool.js';
 import { PgUsersRepository } from '../storage/pg/pg-users.repository.js';
 import { StorageModule } from '../storage/storage.module.js';
 import { MemoryUsersRepository } from './memory-users.repository.js';
@@ -83,8 +83,7 @@ describe('MemoryUsersRepository', () => {
 
 describe('StorageModule.forRoot', () => {
   it('provides the users repository and both token stores', async () => {
-    const config = { loginLimit: { limit: 5, ttlMs: 60000 } } as AuthServerConfig;
-    const moduleRef = await Test.createTestingModule({ imports: [StorageModule.forRoot(config)] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [StorageModule.forRoot()] }).compile();
     expect(moduleRef.get(UsersRepository)).toBeInstanceOf(MemoryUsersRepository);
     expect(moduleRef.get(REFRESH_TOKEN_STORE)).toBeInstanceOf(MemoryRefreshTokenStore);
     expect(moduleRef.get(REVOCATION_STORE)).toBeInstanceOf(MemoryTokenRevocationStore);
@@ -101,9 +100,8 @@ describe('StorageModule.forRoot', () => {
     @Module({ providers: [Consumer] })
     class FeatureModule {}
 
-    const config = { loginLimit: { limit: 5, ttlMs: 60000 } } as AuthServerConfig;
     const moduleRef = await Test.createTestingModule({
-      imports: [StorageModule.forRoot(config), FeatureModule],
+      imports: [StorageModule.forRoot(), FeatureModule],
     }).compile();
     const consumer = moduleRef.select(FeatureModule).get(Consumer);
     expect(consumer.users).toBeInstanceOf(MemoryUsersRepository);
@@ -114,8 +112,9 @@ describe('StorageModule.forRoot', () => {
 describe.skipIf(!process.env.DATABASE_URL)('StorageModule.forRoot with databaseUrl', () => {
   const { freshUrl } = usePgTestDb();
   it('provides the Postgres implementations and closes the pool on shutdown', async () => {
-    const config = { databaseUrl: await freshUrl(), loginLimit: { limit: 5, ttlMs: 60000 } } as AuthServerConfig;
-    const moduleRef = await Test.createTestingModule({ imports: [StorageModule.forRoot(config)] }).compile();
+    const pool = await createPool(await freshUrl());
+    const end = vi.spyOn(pool, 'end');
+    const moduleRef = await Test.createTestingModule({ imports: [StorageModule.forRoot(pool)] }).compile();
     await moduleRef.init();
     try {
       expect(moduleRef.get(UsersRepository)).toBeInstanceOf(PgUsersRepository);
@@ -124,5 +123,6 @@ describe.skipIf(!process.env.DATABASE_URL)('StorageModule.forRoot with databaseU
     } finally {
       await moduleRef.close();
     }
+    expect(end).toHaveBeenCalledTimes(1);
   });
 });

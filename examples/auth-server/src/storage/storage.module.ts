@@ -1,49 +1,36 @@
-import { type DynamicModule, Inject, Logger, Module, type OnApplicationShutdown, Optional } from '@nestjs/common';
+import { type DynamicModule, Inject, Module, type OnApplicationShutdown, Optional } from '@nestjs/common';
 import { MemoryRefreshTokenStore, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
-import { Pool } from 'pg';
-import type { AuthServerConfig } from '../config.js';
+import type { Pool } from 'pg';
 import { MemoryUsersRepository } from '../users/memory-users.repository.js';
 import { UsersRepository } from '../users/users.repository.js';
-import { migrate } from './pg/migrate.js';
 import { PgRefreshTokenStore } from './pg/pg-refresh-token.store.js';
 import { PgTokenRevocationStore } from './pg/pg-token-revocation.store.js';
 import { PgUsersRepository } from './pg/pg-users.repository.js';
 import { PG_POOL, REFRESH_TOKEN_STORE, REVOCATION_STORE } from './tokens.js';
 
-/** One pool per app, migrated before anything uses it (so tables exist before seeding). */
-async function createPool(databaseUrl: string): Promise<Pool> {
-  const pool = new Pool({ connectionString: databaseUrl });
-  // An idle client error must not crash the process; constant message, no details.
-  pool.on('error', () => new Logger('Postgres').warn('Postgres idle client error'));
-  try {
-    await migrate(pool);
-  } catch (error) {
-    await pool.end();
-    throw error;
-  }
-  return pool;
-}
-
 @Module({})
 export class StorageModule implements OnApplicationShutdown {
   constructor(@Optional() @Inject(PG_POOL) private readonly pool?: Pool) {}
 
+  /** The module owns the pool it was given: it is ended when the app closes (shutdown hooks). */
   async onApplicationShutdown(): Promise<void> {
     await this.pool?.end();
   }
 
-  /** Memory by default; Postgres (users, refresh tokens, revocation) when `databaseUrl` is set. */
-  static forRoot(config: AuthServerConfig): DynamicModule {
-    const databaseUrl = config.databaseUrl;
+  /**
+   * Memory by default; Postgres (users, refresh tokens, revocation) with a pool from `createPool`.
+   * The caller creates the pool before the app so it can end it if the app never boots.
+   */
+  static forRoot(pool?: Pool): DynamicModule {
     const providers =
-      databaseUrl === undefined
+      pool === undefined
         ? [
             { provide: UsersRepository, useClass: MemoryUsersRepository },
             { provide: REFRESH_TOKEN_STORE, useFactory: () => new MemoryRefreshTokenStore() },
             { provide: REVOCATION_STORE, useFactory: () => new MemoryTokenRevocationStore() },
           ]
         : [
-            { provide: PG_POOL, useFactory: () => createPool(databaseUrl) },
+            { provide: PG_POOL, useValue: pool },
             { provide: UsersRepository, inject: [PG_POOL], useFactory: (pool: Pool) => new PgUsersRepository(pool) },
             { provide: REFRESH_TOKEN_STORE, inject: [PG_POOL], useFactory: (pool: Pool) => new PgRefreshTokenStore(pool) },
             { provide: REVOCATION_STORE, inject: [PG_POOL], useFactory: (pool: Pool) => new PgTokenRevocationStore(pool) },

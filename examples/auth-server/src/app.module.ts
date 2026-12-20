@@ -1,5 +1,6 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { ThrottlerModule } from '@nestjs/throttler';
+import type { Pool } from 'pg';
 import {
   AuthenticationModule,
   fromBearerHeader,
@@ -24,11 +25,12 @@ import { UsersRepository } from './users/users.repository.js';
 
 @Module({})
 export class AppModule {
-  static forRoot(config: AuthServerConfig): DynamicModule {
+  /** `pool` (from `createPool`, when `config.databaseUrl` is set) selects the Postgres stores. */
+  static forRoot(config: AuthServerConfig, pool?: Pool): DynamicModule {
     return {
       module: AppModule,
       imports: [
-        StorageModule.forRoot(config),
+        StorageModule.forRoot(pool),
         KeysModule.forRoot(config),
         ThrottlerModule.forRoot([
           { name: 'default', ttl: config.loginLimit.ttlMs, limit: config.loginLimit.limit },
