@@ -73,6 +73,21 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
   if (!known) fail();
 }
 
+/**
+ * %TypedArray%.prototype[Symbol.toStringTag] getter, captured at load. It reads the internal
+ * [[TypedArrayName]] slot: undefined for any non-typed-array (a spoofed prototype, an own
+ * toStringTag, a Proxy, a DataView), and it never runs user code.
+ */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get as () => unknown;
+
+/** True only for a real Uint8Array (Buffer included), checked by internal slot. */
+function isRealUint8Array(value: unknown): value is Uint8Array {
+  return Reflect.apply(typedArrayName, value, []) === 'Uint8Array';
+}
+
 /** True when every byte is 0 (OR-accumulated: no early exit on the first non-zero byte). */
 function isAllZero(bytes: Uint8Array): boolean {
   let acc = 0;
@@ -88,8 +103,16 @@ function isAllZero(bytes: Uint8Array): boolean {
 function keyBytes(value: unknown, length: number, secret = false): Buffer {
   let temp: Uint8Array | undefined;
   if (typeof value === 'string') temp = decodeCanonical(value, length);
-  // new Uint8Array(typedArray) copies by the internal length slot, not an overridable getter.
-  else if (value instanceof Uint8Array) temp = new Uint8Array(value);
+  else {
+    try {
+      // new Uint8Array(typedArray) copies by the internal length slot, not an overridable getter.
+      // Only a real Uint8Array (Buffer included) gets there: a spoofed array-like would be copied
+      // element by element.
+      if (isRealUint8Array(value)) temp = new Uint8Array(value);
+    } catch {
+      return fail();
+    }
+  }
   if (!temp) return fail();
   try {
     if (temp.length !== length) return fail();

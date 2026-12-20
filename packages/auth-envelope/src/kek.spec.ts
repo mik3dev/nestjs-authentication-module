@@ -229,6 +229,46 @@ describe('parseKeyring', () => {
     }
   });
 
+  it('requires a real Uint8Array (internal slot): spoofed array-likes and Proxies fail', () => {
+    const spoof = (len: number, extra: PropertyDescriptorMap = {}): unknown =>
+      Object.create(Uint8Array.prototype, {
+        [Symbol.iterator]: { value: undefined },
+        length: { value: len },
+        0: { value: 1 },
+        ...extra,
+      });
+    const tagged = spoof(32, { [Symbol.toStringTag]: { value: 'Uint8Array' } });
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable(randomBytes(32), {});
+      revoke();
+      return proxy;
+    };
+    expect(spoof(32) instanceof Uint8Array).toBe(true);
+    expect(Object.prototype.toString.call(tagged)).toBe('[object Uint8Array]');
+    for (const v of [spoof(32), tagged, revoked(), new Proxy(randomBytes(32), {})]) {
+      rejects([{ id: 'a', mode: 'aes-kw', key: v, current: true }]);
+      rejects([{ id: 'x', mode: 'xwing', secretKey: v, current: true }]);
+    }
+    rejects([{ id: 'x', mode: 'xwing', publicKey: spoof(1216), current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', key: new Uint8ClampedArray(32).fill(1), current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', key: new DataView(randomBytes(32).buffer), current: true }]);
+    // A real Uint8Array over a detached buffer: the copy throws, mapped to the constant message.
+    const detached = new Uint8Array(32).fill(1);
+    structuredClone(detached.buffer, { transfer: [detached.buffer] });
+    rejects([{ id: 'a', mode: 'aes-kw', key: detached, current: true }]);
+  });
+
+  it('accepts a real Buffer, Uint8Array and a Uint8Array subarray view', () => {
+    const backing = randomBytes(48);
+    for (const key of [randomBytes(32), new Uint8Array(randomBytes(32)), backing.subarray(8, 40)]) {
+      const a = parseKeyring([{ id: 'a', mode: 'aes-kw', key, current: true }]).current;
+      expect(a.mode === 'aes-kw' && a.key.equals(key)).toBe(true);
+    }
+    const view = new Uint8Array(backing.buffer, backing.byteOffset + 4, 32);
+    const a = parseKeyring([{ id: 'a', mode: 'aes-kw', key: view, current: true }]).current;
+    expect(a.mode === 'aes-kw' && a.key.equals(view)).toBe(true);
+  });
+
   it('maps a Proxy keks array whose index getter throws to the constant message', () => {
     const keks = new Proxy([aes('a', { current: true })], {
       get(target, key, receiver) {
