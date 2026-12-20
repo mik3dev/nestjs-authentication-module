@@ -64,4 +64,4 @@ A handshake **without** a token still connects (guards do not run on `handleConn
 - **`DEV_INSECURE_JWKS=1`** is for local http only.
 - **socket.io**: the token is in the handshake, never a cookie, so a cross-site page holds no ambient credentials; CORS does not apply to the websocket transport.
 - **Bodies**: JSON only, 10 kb cap, constant `{"message":"invalid request"}`.
-- Behind a reverse proxy, configure Express `trust proxy` if you add per-IP limits (this app has none).
+- Behind a reverse proxy, if you add per-IP limits (this app has none), set `app.set('trust proxy', <hop count | proxy CIDR>)`, never `true` (the client controls the left-most `X-Forwarded-For` entry).

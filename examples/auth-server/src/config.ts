@@ -22,6 +22,8 @@ export type AuthServerConfig = {
    */
   resourceApiDbRole?: { name: string; password?: string };
   loginLimit: { limit: number; ttlMs: number };
+  /** Per-account (normalized email) budget shared by the password login routes. */
+  accountLoginLimit: { limit: number; ttlMs: number };
   /** Minimum time between two key rotations (the client JWKS cache must outlive the `next` pre-publication). */
   rotateMinIntervalSec: number;
 };
@@ -111,6 +113,10 @@ export function loadAuthServerConfig(env: Env): AuthServerConfig {
       : { databaseUrl: text(env, 'DATABASE_URL', /^postgres(ql)?:\/\/\S+$/) }),
     ...resourceApiDbRole(env),
     loginLimit: { limit: int(env, 'LOGIN_LIMIT', 5), ttlMs: int(env, 'LOGIN_TTL_MS', 60000) },
+    accountLoginLimit: {
+      limit: int(env, 'LOGIN_ACCOUNT_LIMIT', 10),
+      ttlMs: int(env, 'LOGIN_ACCOUNT_TTL_MS', 900000),
+    },
     rotateMinIntervalSec: int(env, 'ROTATE_MIN_INTERVAL_SEC', 900),
   };
 }

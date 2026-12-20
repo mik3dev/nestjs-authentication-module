@@ -90,7 +90,11 @@ async function startStackOn(port: number, options: StackOptions): Promise<Stack>
     ...(options.accessTtlSec === undefined ? {} : { ACCESS_TTL_SEC: String(options.accessTtlSec) }),
   });
   // Flows run far past the production default of 5 logins/min; the throttle test sets its own.
-  const config: AuthServerConfig = { ...base, loginLimit: options.loginLimit ?? { limit: 10_000, ttlMs: 60_000 } };
+  const config: AuthServerConfig = {
+    ...base,
+    loginLimit: options.loginLimit ?? { limit: 10_000, ttlMs: 60_000 },
+    accountLoginLimit: { limit: 10_000, ttlMs: 60_000 }, // flows log the same users in many times
+  };
 
   const issuerApp = await createIssuer(config, {
     logger: false,

@@ -15,6 +15,7 @@ describe('loadAuthServerConfig', () => {
     expect(config.accessTtlSec).toBe(300);
     expect(config.refreshTtlSec).toBe(86400);
     expect(config.loginLimit).toEqual({ limit: 5, ttlMs: 60000 });
+    expect(config.accountLoginLimit).toEqual({ limit: 10, ttlMs: 900000 });
     expect(config.hibp).toBe(false);
     expect(config.rotateMinIntervalSec).toBe(900);
     expect(config.sessionMaxAgeSec).toBe(604800);
@@ -44,6 +45,8 @@ describe('loadAuthServerConfig', () => {
     ['PORT', '3000.5'],
     ['ACCESS_TTL_SEC', '-1'],
     ['LOGIN_LIMIT', 'abc'],
+    ['LOGIN_ACCOUNT_LIMIT', '0'],
+    ['LOGIN_ACCOUNT_TTL_MS', 'x'],
     ['KEK', 'AAAA'],
     ['HIBP', 'yes'],
     ['ROTATE_MIN_INTERVAL_SEC', '0'],

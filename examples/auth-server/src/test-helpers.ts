@@ -24,7 +24,7 @@ export type TestServer = {
 };
 
 export async function startServer(env: Record<string, string> = {}): Promise<TestServer> {
-  const config = loadAuthServerConfig({ ...(await generateDevSecrets()), LOGIN_LIMIT: '1000', ROTATE_MIN_INTERVAL_SEC: '1', ...env });
+  const config = loadAuthServerConfig({ ...(await generateDevSecrets()), LOGIN_LIMIT: '1000', LOGIN_ACCOUNT_LIMIT: '1000', ROTATE_MIN_INTERVAL_SEC: '1', ...env });
   const app = await createApp(config, { logger: false });
   const http = request(app.getHttpServer());
   const users = app.get(UsersRepository);

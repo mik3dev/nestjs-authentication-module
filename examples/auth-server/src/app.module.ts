@@ -13,6 +13,7 @@ import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import { AdminController } from './admin/admin.controller.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
+import { ACCOUNT_THROTTLER } from './auth/login-throttler.guard.js';
 import { ACCESS_COOKIE, CookieController } from './auth/cookie.controller.js';
 import { MeController } from './auth/me.controller.js';
 import { DemoController } from './demo/demo.controller.js';
@@ -34,6 +35,13 @@ export class AppModule {
         KeysModule.forRoot(config),
         ThrottlerModule.forRoot([
           { name: 'default', ttl: config.loginLimit.ttlMs, limit: config.loginLimit.limit },
+          // Applied only by LoginThrottlerGuard (per account); every plain ThrottlerGuard skips it.
+          {
+            name: ACCOUNT_THROTTLER,
+            ttl: config.accountLoginLimit.ttlMs,
+            limit: config.accountLoginLimit.limit,
+            skipIf: () => true,
+          },
         ]),
         EnvelopeModule.registerAsync({
           // A copy: the module zeroes the factory result's key once the envelope has its own. That
