@@ -245,6 +245,57 @@ describe('options', () => {
     );
   });
 
+  it('keeps the caller own value when Object.prototype has an accessor for that key', async () => {
+    Object.defineProperty(Object.prototype, 'memoryKiB', {
+      get: () => 19456,
+      set: () => {}, // would swallow an assignment
+      configurable: true,
+    });
+    try {
+      const h = await createPasswordHasher({ memoryKiB: 32768 }).hash(PW);
+      expect(h).toMatch(/^\$argon2id\$v=19\$m=32768,t=2,p=1\$/);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).memoryKiB;
+    }
+  });
+
+  it('works when Object.prototype has a non-writable property for an allowed key', async () => {
+    Object.defineProperty(Object.prototype, 'passes', { value: 64, writable: false, configurable: true });
+    Object.defineProperty(Object.prototype, 'secret', { value: 1, writable: false, configurable: true });
+    try {
+      const hasher = createPasswordHasher({ passes: 3, peppers: [{ id: 'p1', secret: secret(5) }] });
+      expect(await hasher.hash(PW)).toMatch(/^\$argon2id\$v=19\$m=19456,t=3,p=1,pv=p1\$/);
+      expect(() => createPasswordHasher({})).not.toThrow();
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).passes;
+      delete (Object.prototype as Record<string, unknown>).secret;
+    }
+  });
+
+  it('a polluted Object.prototype.secret / associatedData does not reach crypto.argon2', async () => {
+    const hasher = createPasswordHasher();
+    const h = await hasher.hash(PW);
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.secret = Buffer.alloc(32, 1);
+    proto.associatedData = Buffer.alloc(8, 2);
+    try {
+      await expect(hasher.verify(h, PW)).resolves.toBe(true);
+    } finally {
+      delete proto.secret;
+      delete proto.associatedData;
+    }
+  });
+
+  it('maps a Proxy peppers array whose index getter throws to the constant message', () => {
+    const peppers = new Proxy([{ id: 'p1', secret: secret(1) }], {
+      get(target, key, receiver) {
+        if (key === '0') throw new Error('index detail');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(() => createPasswordHasher({ peppers })).toThrow(new Error('invalid password hasher options'));
+  });
+
   it('maps a throwing ownKeys trap to the constant message', () => {
     const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
     expect(() => createPasswordHasher(trap)).toThrow(new Error('invalid password hasher options'));

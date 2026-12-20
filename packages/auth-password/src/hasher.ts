@@ -111,8 +111,15 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
   const map = new Map<string, Pepper>();
   if (input === undefined) return { map };
   if (!Array.isArray(input)) return fail();
-  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry.
-  const resolved = Array.from(input as unknown[], resolvePepper);
+  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
+  // is taken first so a throwing Proxy trap or index getter gives the constant message.
+  let entries: unknown[];
+  try {
+    entries = Array.from(input as unknown[]);
+  } catch {
+    return fail();
+  }
+  const resolved = entries.map(resolvePepper);
   for (const p of resolved) {
     if (map.has(p.id)) fail();
     map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));

@@ -22,16 +22,19 @@ export function assertArgon2Available(): void {
 export function runArgon2(p: Argon2Params): Promise<Buffer> {
   assertArgon2Available();
   return new Promise<Buffer>((resolve, reject) => {
+    // Null prototype: Node reads optional parameters (`secret`, `associatedData`) with plain
+    // property access, so a polluted Object.prototype.secret would silently change every hash.
+    const parameters = Object.assign(Object.create(null) as Record<string, unknown>, {
+      message: p.message,
+      nonce: p.nonce,
+      memory: p.memory,
+      passes: p.passes,
+      parallelism: p.parallelism,
+      tagLength: p.tagLength,
+    }) as unknown as crypto.Argon2Parameters;
     crypto.argon2(
       'argon2id',
-      {
-        message: p.message,
-        nonce: p.nonce,
-        memory: p.memory,
-        passes: p.passes,
-        parallelism: p.parallelism,
-        tagLength: p.tagLength,
-      },
+      parameters,
       (err, key) => (err ? reject(err) : resolve(key)),
     );
   });

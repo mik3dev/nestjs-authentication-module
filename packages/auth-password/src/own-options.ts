@@ -11,7 +11,9 @@ export function readOwnOptions(
 ): Record<string, unknown> {
   try {
     if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) return fail();
-    const out: Record<string, unknown> = {};
+    // Null prototype: an accessor or non-writable property on Object.prototype cannot
+    // swallow, replace or block an assignment below.
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const k of allowed as ReadonlySet<string>) {
       out[k] = Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
     }
