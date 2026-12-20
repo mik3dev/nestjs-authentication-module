@@ -22,17 +22,18 @@ Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets 
 
 ## Configuration
 
-`dev:secrets` writes the secret ones. Others are optional.
+`dev:secrets` writes every **required** one (marked below). The rest are optional.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `KEK`, `KEK_ID`, `SIGNING_KEY_*`, `PEPPER_*` | from `dev:secrets` | sealed values + their KEK (dev-only layout) |
+| `KEK`, `KEK_ID`, `SIGNING_KEY_{ACTIVE,NEXT}_{KID,SEALED}`, `PEPPER_ID`, `PEPPER_SEALED` | required (written by `dev:secrets`) | sealed values + their KEK (dev-only layout) |
 | `PORT` | `3000` | |
-| `ISSUER` | `http://localhost:3000` | canonical origin; resource-api must match |
-| `AUDIENCE` | `example-api` | resource-api must match |
-| `WEB_ORIGIN` | `http://localhost:5173` | the only allowed `Origin` for cookie-authenticated unsafe requests |
+| `ISSUER` | required (written by `dev:secrets`: `http://localhost:3000`) | canonical origin; resource-api must match |
+| `AUDIENCE` | required (written by `dev:secrets`: `example-api`) | resource-api must match |
+| `WEB_ORIGIN` | required (written by `dev:secrets`: `http://localhost:5173`) | the only allowed `Origin` for cookie-authenticated unsafe requests |
 | `ACCESS_TTL_SEC` / `REFRESH_TTL_SEC` | `300` / `86400` | keep the access TTL short (see ban below) |
 | `LOGIN_LIMIT` / `LOGIN_TTL_MS` | `5` / `60000` | per-IP throttle budget |
+| `ROTATE_MIN_INTERVAL_SEC` | `900` | minimum time between two `POST /admin/keys/rotate` (429 inside it) |
 | `HIBP` | off | `1` enables the Pwned Passwords check on signup (fail-open) |
 | `DATABASE_URL` | unset = memory | Postgres |
 | `ADMIN_EMAIL` + `ADMIN_PASSWORD` | unset | both or neither; creates an admin at boot if absent (the password must pass the policy) |
@@ -75,7 +76,7 @@ JWKS: `curl -i $A/.well-known/jwks.json` → 200, `Cache-Control: public, max-ag
 
 ```bash
 W=http://localhost:5173        # WEB_ORIGIN
-# 204 + Set-Cookie: access_token=...; HttpOnly; Secure; SameSite=Strict (access only, see notes)
+# 204 + Set-Cookie: __Host-access_token=...; HttpOnly; Secure; SameSite=Strict; Path=/ (access only, see notes)
 curl -s -i -c jar -X POST $A/auth/login-cookie -H "$J" -d "{\"email\":\"$EMAIL\",\"password\":\"$PW\"}"
 curl -s -o /dev/null -w '%{http_code}\n' -b jar $A/me                                            # 200 (GET: no Origin needed)
 curl -s -o /dev/null -w '%{http_code}\n' -b jar -X POST $A/auth/logout-all                       # 403 no Origin
@@ -97,10 +98,12 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $A/admin/users/<id>/ban -H "Aut
 
 - **Throttling**: `login` and `login-cookie` share **one** per-IP budget (`LOGIN_LIMIT` per `LOGIN_TTL_MS`). `signup` and `refresh` each have their own per-route budget of the same size. Over budget: 429. Behind a reverse proxy set Express `trust proxy`, or all clients share one bucket.
 - **Validation and bodies**: JSON only, 10 kb cap (413), unknown fields rejected. Bad input gets a constant `{"message":"invalid request"}` (400 / 413); nothing says which constraint failed.
-- **Cookie flow is access-only**: the refresh token is never given to the browser (its unused session is revoked at once), so the cookie session ends when the access token expires. CSRF: an unsafe method (POST...) needs `Origin` equal to `WEB_ORIGIN` (or `Sec-Fetch-Site: same-origin`), else 403; GET / HEAD / OPTIONS are exempt. `/auth/logout-cookie` revokes the token and clears the cookie. The cookie is `Secure`; browsers (and curl) accept it on `localhost`.
+- **Cookie flow is access-only**: the refresh token is never given to the browser (its unused session is revoked at once), so the cookie session ends when the access token expires. CSRF: an unsafe method (POST...) needs `Origin` equal to `WEB_ORIGIN` (or `Sec-Fetch-Site: same-origin`), else 403; GET / HEAD / OPTIONS are exempt. `/auth/logout-cookie` revokes the token and clears the cookie. The cookie is named `__Host-access_token` (browsers accept that prefix only with `Secure`, `Path=/` and no `Domain`, so a sibling subdomain cannot plant it) and is `Secure`; browsers (and curl) accept it on `localhost`.
 - **Ban**: `validateUser` rejects a banned user's access token at once on auth-server, and ban revokes every refresh family (no new tokens). `resource-api` has no users DB, so it accepts an already-issued access token until `exp`: keep the access TTL short.
 - **Revocation**: in memory this app has its own denylist, so a logged-out access token is rejected here only. With `DATABASE_URL` both apps share `PgTokenRevocationStore`.
 - **`/auth/logout`** revokes the presented refresh token without checking it belongs to the caller (holding it already grants its power).
-- **Rotation**: `POST /admin/keys/rotate` moves next → active, active → retiring (verify-only), and creates a new next **in memory**. A restart returns to the sealed pair; production persists rotated keys sealed. Interval >= 15 min (client JWKS cache).
-- **Email** is trimmed and lowercased, nothing more (no Unicode normalization).
+- **Rotation**: `POST /admin/keys/rotate` moves next → active, active → retiring (verify-only), and creates a new next **in memory**. A restart returns to the sealed pair; production persists rotated keys sealed. The server enforces a minimum interval between rotations (`ROTATE_MIN_INTERVAL_SEC`, default 900 s = 15 min, the client JWKS cache time): a rotation inside it answers 429 `{"message":"rotation too soon"}` and changes nothing. The first rotation after boot is always allowed.
+- **Email** is trimmed and lowercased, nothing more (no Unicode normalization): `" A@X.com "` signs up and logs in as `a@x.com`.
+- **Ban vs login race**: login re-reads the user after issuing the session; if a ban landed in between, the new session is revoked and the answer is 401.
+- **KEK in memory**: `EnvelopeModule` zeroes its copy of the KEK, but `config.kek` and `process.env.KEK` live as long as the process. The KEK is as exposed as the process is; production should fetch it from a KMS / secret manager and avoid env vars where it can.
 - **Postgres**: `POSTGRES_PASSWORD` comes from env (no default), `POSTGRES_PORT` is optional, the port is bound to 127.0.0.1.

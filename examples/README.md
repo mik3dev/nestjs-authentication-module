@@ -70,7 +70,7 @@ socket.io, precisely: a handshake **without** a token still connects (the librar
 
 - **KEK**: from a secret manager / KMS, never next to the sealed values. Sealed values from config.
 - **Rotated keys live in memory only** (`SealedKeyStore`): a restart returns to the sealed active / next pair. A real deployment persists rotated keys sealed (e.g. in Postgres). The example does not.
-- **Rotation interval >= 15 minutes**, longer than the client's JWKS cache, or the `next` pre-publication is defeated. The e2e does exactly one rotation.
+- **Rotation interval >= 15 minutes**, longer than the client's JWKS cache, or the `next` pre-publication is defeated: auth-server enforces it (`ROTATE_MIN_INTERVAL_SEC`, default 900; a rotation inside it is a 429). The e2e sets 1 s. The e2e does exactly one rotation.
 - **`DEV_INSECURE_JWKS=1` is dev-only** (allows an `http://` JWKS URL). Production serves the JWKS over https and leaves it unset.
 - **Revocation needs a shared store.** In memory each app has its own denylist. With `DATABASE_URL` both share `PgTokenRevocationStore`. A cluster or separate resource servers need a shared store too.
 - **Behind a reverse proxy** configure Express `trust proxy`, or every client shares the proxy's IP and one throttle bucket. The examples do not set it.
