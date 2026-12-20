@@ -16,8 +16,9 @@ export interface Envelope {
   /** Decrypts; every failure is `EnvelopeError('envelope open failed')`. The caller may zero the result. */
   open(sealed: string, context: string): Promise<Buffer>;
   /**
-   * True when the value's kid is in the ring but is not the current KEK's; false for a
-   * malformed value or a kid this ring does not hold. Never throws.
+   * True when the value's kid is in the ring, is not the current KEK's, matches the value's
+   * mode and can open (aes-kw, or xwing with its secret key). False for a malformed value and
+   * for an unknown, seal-only or mode-mismatched kid. Never throws.
    */
   needsRewrap(sealed: string): boolean;
   /** Opens, then seals again under the current KEK with a fresh DEK. */
@@ -46,13 +47,13 @@ function resolveOptions(options: unknown): Keyring {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new Error(OPTIONS_ERROR);
   }
-  if (!Reflect.ownKeys(options).every((k) => OPTION_KEYS.has(k))) throw new Error(OPTIONS_ERROR);
   let keks: unknown;
   try {
+    if (!Reflect.ownKeys(options).every((k) => OPTION_KEYS.has(k))) throw new Error(OPTIONS_ERROR);
     // Own property only: a polluted Object.prototype.keks is never read.
     keks = Object.hasOwn(options, 'keks') ? (options as { keks?: unknown }).keks : undefined;
   } catch {
-    throw new Error(OPTIONS_ERROR); // a throwing getter
+    throw new Error(OPTIONS_ERROR); // also a throwing getter or Proxy trap
   }
   return parseKeyring(keks);
 }
@@ -115,6 +116,9 @@ function unwrapDek(kek: ParsedKek | undefined, parts: SealedParts): Buffer | und
     wk.fill(0);
   }
 }
+
+/** True when this entry holds the secret needed to open its values. */
+const canOpen = (kek: ParsedKek): boolean => kek.mode === 'aes-kw' || kek.decap !== undefined;
 
 function sealWith(kek: ParsedKek, plaintext: Buffer, context: string): string {
   const dek = crypto.randomBytes(DEK_BYTES);
@@ -181,8 +185,11 @@ export function createEnvelope(options: EnvelopeOptions): Envelope {
     open,
     needsRewrap(sealed: string): boolean {
       const parts = parse(sealed);
-      // A kid this ring does not hold cannot be rewrapped here: false, like garbage.
-      return parts !== undefined && parts.kid !== ring.current.id && ring.byId.has(parts.kid);
+      if (!parts || parts.kid === ring.current.id) return false;
+      // Only a value this ring can open can be rewrapped here: unknown, seal-only or
+      // mode-mismatched kids are false, like garbage.
+      const entry = ring.byId.get(parts.kid);
+      return entry !== undefined && entry.mode === parts.mode && canOpen(entry);
     },
     async rewrap(sealed: string, context: string): Promise<string> {
       const plaintext = await open(sealed, context);

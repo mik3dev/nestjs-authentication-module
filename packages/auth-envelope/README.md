@@ -95,7 +95,7 @@ export class AppModule {}
 - `createEnvelope({ keks })` returns a frozen `{ seal, open, needsRewrap, rewrap }`.
 - `seal(plaintext, context)`: fresh DEK and 12-byte iv per call, wrapped by the current KEK. Plaintext is 1 B to 65536 B; a string must be well-formed and is UTF-8 encoded without normalization.
 - `open(sealed, context)`: returns a `Buffer`. **Every** failure (malformed, wrong context, tampered, unknown or seal-only kid, mode mismatch, bad base64url) throws `EnvelopeError` with the message `envelope open failed` and no `cause`.
-- `needsRewrap(sealed)`: pure and non-throwing; `true` when the value's kid is in the ring but is not the current KEK, `false` for garbage and for a kid this ring does not hold (it could not be rewrapped here).
+- `needsRewrap(sealed)`: pure and non-throwing; `true` only when the value's kid is in the ring, is not the current KEK, matches the value's mode and can open (an `aes-kw` entry, or an `xwing` entry with its `secretKey`). `false` for garbage and for an unknown, seal-only or mode-mismatched kid: this ring could not rewrap such a value.
 - `rewrap(sealed, context)`: opens, then seals again under the current KEK with a fresh DEK. It throws `EnvelopeError` like `open` (e.g. on a corrupt value or a wrong context).
 - `generateKek(mode)`: see above. Typed per mode (`'aes-kw'` -> `{ key }`, `'xwing'` -> `{ secretKey, publicKey }`, a union mode -> the union).
 - `EnvelopeError`.
@@ -151,7 +151,7 @@ Sealed size, for an `n`-byte plaintext and a `k`-character kid (`ceil` rounds up
 
 1. Generate a new KEK and add it to `keks` with `current: true`; remove `current` from the old one, but keep it in the ring.
 2. Deploy. New seals use the new KEK; old values still open.
-3. Migrate stored values: where `needsRewrap(v)` is true, store `await rewrap(v, context)`. `rewrap` throws `EnvelopeError` on a corrupt value or a wrong context, so catch per value and log the row instead of stopping the loop. A value whose kid is not in the ring returns `false` from `needsRewrap`: it is under a KEK this ring does not have (or is corrupt), so find it separately (e.g. by parsing the kid field).
+3. Migrate stored values: where `needsRewrap(v)` is true, store `await rewrap(v, context)`. `rewrap` throws `EnvelopeError` on a corrupt value or a wrong context, so catch per value and log the row instead of stopping the loop. A value whose kid is unknown, seal-only or of another mode in this ring returns `false` from `needsRewrap`: this ring cannot open it (or it is corrupt), so find it separately (e.g. by parsing the kid field) and rewrap it where its secret KEK is.
 4. When nothing references the old kid, remove the old KEK. Removing it earlier makes those values fail to open. For an `xwing` KEK, remove it as soon as the migration is done (see [Security model](#security-model)).
 
 A compromised KEK needs the values rewrapped **and** the underlying secrets rotated: rewrap does not change the plaintext.

@@ -90,6 +90,19 @@ describe('createEnvelope options', () => {
     }
   });
 
+  it('maps a throwing ownKeys trap to the constant message', async () => {
+    const trap = new Proxy(
+      { keks: [kek('aes-kw', 'a', true)] },
+      {
+        ownKeys: () => {
+          throw new Error('trap detail');
+        },
+      },
+    );
+    const e = await caught(() => createEnvelope(trap));
+    expect(e.message).toBe(OPTIONS_MESSAGE);
+  });
+
   it('maps a throwing keks getter to the constant message', async () => {
     const options = {
       get keks(): never {
@@ -331,6 +344,27 @@ describe('rotation', () => {
     const env = createEnvelope({ keks: [oldKek, kek('aes-kw', 'new', true)] });
     expect(env.needsRewrap(await stranger.seal('x', CONTEXT))).toBe(false);
     expect(env.needsRewrap(await before.seal('x', CONTEXT))).toBe(true);
+  });
+
+  it('needsRewrap is false for a known kid this ring cannot open (seal-only or mode mismatch)', async () => {
+    const pair = generateKek('xwing');
+    const writer = createEnvelope({
+      keks: [{ id: 'p', mode: 'xwing', publicKey: pair.publicKey, current: true }],
+    });
+    const xwingOld = createEnvelope({ keks: [kek('xwing', 'old', true)] });
+    const env = createEnvelope({
+      keks: [
+        kek('aes-kw', 'new', true),
+        { id: 'p', mode: 'xwing', publicKey: pair.publicKey },
+        kek('aes-kw', 'old'),
+      ],
+    });
+    expect(env.needsRewrap(await writer.seal('x', CONTEXT))).toBe(false); // seal-only kid
+    expect(env.needsRewrap(await xwingOld.seal('x', CONTEXT))).toBe(false); // xwing value, aes-kw entry
+    const secretRing = createEnvelope({
+      keks: [kek('aes-kw', 'new', true), { id: 'p', mode: 'xwing', secretKey: pair.secretKey }],
+    });
+    expect(secretRing.needsRewrap(await writer.seal('x', CONTEXT))).toBe(true);
   });
 
   it('needsRewrap is false for garbage and never throws', () => {
