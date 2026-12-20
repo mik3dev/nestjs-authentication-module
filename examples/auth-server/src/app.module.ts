@@ -75,6 +75,9 @@ export class AppModule {
             audience: config.audience,
             accessTokenExpiresIn: config.accessTtlSec,
             refreshTokenExpiresIn: config.refreshTtlSec,
+            // Absolute cap (default 7 days): session data (roles, scopes) is frozen at login, and a
+            // sliding refresh token used at least once per REFRESH_TTL_SEC would otherwise live forever.
+            sessionMaxAge: config.sessionMaxAgeSec,
             refreshTokenStore,
             revocationStore,
             validateUser: async (payload: { sub?: string }) => {

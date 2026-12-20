@@ -17,6 +17,7 @@ describe('loadAuthServerConfig', () => {
     expect(config.loginLimit).toEqual({ limit: 5, ttlMs: 60000 });
     expect(config.hibp).toBe(false);
     expect(config.rotateMinIntervalSec).toBe(900);
+    expect(config.sessionMaxAgeSec).toBe(604800);
     expect(config.databaseUrl).toBeUndefined();
     expect(config.sealedSigningKeys.active.kid).not.toBe(config.sealedSigningKeys.next.kid);
   });
@@ -46,6 +47,8 @@ describe('loadAuthServerConfig', () => {
     ['KEK', 'AAAA'],
     ['HIBP', 'yes'],
     ['ROTATE_MIN_INTERVAL_SEC', '0'],
+    ['SESSION_MAX_AGE_SEC', '0'],
+    ['SESSION_MAX_AGE_SEC', '7d'],
     ['ROTATE_MIN_INTERVAL_SEC', '1.5'],
     ['SIGNING_KEY_NEXT_KID', 'same'],
   ])('rejects invalid %s=%s', async (name, value) => {

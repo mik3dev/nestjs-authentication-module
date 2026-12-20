@@ -31,7 +31,8 @@ Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets 
 | `ISSUER` | required (written by `dev:secrets`: `http://localhost:3000`) | canonical origin; resource-api must match |
 | `AUDIENCE` | required (written by `dev:secrets`: `example-api`) | resource-api must match |
 | `WEB_ORIGIN` | required (written by `dev:secrets`: `http://localhost:5173`) | the only allowed `Origin` for cookie-authenticated unsafe requests |
-| `ACCESS_TTL_SEC` / `REFRESH_TTL_SEC` | `300` / `86400` | keep the access TTL short (see ban below) |
+| `ACCESS_TTL_SEC` / `REFRESH_TTL_SEC` | `300` / `86400` | keep the access TTL short (see ban below); the refresh TTL slides on each refresh |
+| `SESSION_MAX_AGE_SEC` | `604800` (7 days) | absolute session cap (`sessionMaxAge`): no refresh extends a session past it, and no access token outlives it. Roles / scopes are frozen at login, so this also bounds how long a forgotten `revokeAllSessions` matters |
 | `LOGIN_LIMIT` / `LOGIN_TTL_MS` | `5` / `60000` | per-IP throttle budget |
 | `ROTATE_MIN_INTERVAL_SEC` | `900` | minimum time between two `POST /admin/keys/rotate` (429 inside it) |
 | `HIBP` | off | `1` enables the Pwned Passwords check on signup (fail-open) |

@@ -12,6 +12,8 @@ export type AuthServerConfig = {
   sealedPepper: { id: string; sealed: string };
   accessTtlSec: number;
   refreshTtlSec: number;
+  /** Absolute session lifetime: refreshing never extends a session past it (library `sessionMaxAge`). */
+  sessionMaxAgeSec: number;
   hibp: boolean;
   databaseUrl?: string;
   /**
@@ -102,6 +104,7 @@ export function loadAuthServerConfig(env: Env): AuthServerConfig {
     sealedPepper: { id: text(env, 'PEPPER_ID', ID), sealed: text(env, 'PEPPER_SEALED', SEALED) },
     accessTtlSec: int(env, 'ACCESS_TTL_SEC', 300),
     refreshTtlSec: int(env, 'REFRESH_TTL_SEC', 86400),
+    sessionMaxAgeSec: int(env, 'SESSION_MAX_AGE_SEC', 604800),
     hibp: hibp === '1',
     ...(env.DATABASE_URL === undefined
       ? {}
