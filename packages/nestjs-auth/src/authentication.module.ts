@@ -1,4 +1,11 @@
-import { Inject, Logger, Module, type DynamicModule, type OnModuleInit, type Provider } from '@nestjs/common';
+import {
+  Inject,
+  Logger,
+  Module,
+  type DynamicModule,
+  type OnModuleInit,
+  type Provider,
+} from '@nestjs/common';
 import { APP_GUARD, ModulesContainer, Reflector } from '@nestjs/core';
 import {
   KeyError,
@@ -58,7 +65,17 @@ async function assertKeyStore(store: KeyStore): Promise<void> {
 async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
   const store = options.keyStore ?? (await StaticKeyStore.create(options.keys as KeyInput[]));
   if (options.keyStore !== undefined) await assertKeyStore(store);
-  logKeyWarnings(new Logger(AuthenticationModule.name), await store.getVerificationKeys());
+  const keys = await store.getVerificationKeys();
+  const logger = new Logger(AuthenticationModule.name);
+  logKeyWarnings(logger, keys);
+  // next + active + retiring on purpose: warns before a `next` ML-DSA key starts signing, and a
+  // retiring ML-DSA key (after a rollback) keeps warning until it is removed.
+  warnMlDsaCookie(
+    options,
+    options.extractors,
+    keys.map(k => k.alg),
+    logger,
+  );
   return store;
 }
 
@@ -93,34 +110,21 @@ export class AuthenticationModule implements OnModuleInit {
   constructor(
     private readonly modules: ModulesContainer,
     @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
-    @Inject(AUTH_KEY_STORE) private readonly keyStore: KeyStore,
   ) {
     assertSingleRegistration(modules, AuthenticationModule);
   }
 
   /**
    * Boot checks that need the resolved options: one default-on global guard, cookie warning,
-   * and (Nest 11, global guard on) gateways the global guard cannot reach.
+   * and (Nest 11, global guard on) gateways the global guard cannot reach. The ML-DSA cookie
+   * warning runs in createKeyStore, which has the keys.
    */
   async onModuleInit(): Promise<void> {
     const enabled = this.options.globalGuard !== false;
     assertSingleGlobalGuard(this.modules, AuthenticationModule, enabled);
     const logger = new Logger(AuthenticationModule.name);
     warnCookieWithoutOrigins(this, this.options.extractors, logger);
-    await this.warnMlDsaCookie(logger);
     if (enabled) warnUnguardedGateways(this.modules, await nestCoreMajor(), logger);
-  }
-
-  /** Best effort: a store failure here must not change boot (the store's own errors surface elsewhere). */
-  private async warnMlDsaCookie(logger: Logger): Promise<void> {
-    try {
-      const keys = await this.keyStore.getVerificationKeys();
-      // next + active + retiring on purpose: warns before a `next` ML-DSA key starts signing, and a
-      // retiring ML-DSA key (after a rollback) keeps warning until it is removed.
-      warnMlDsaCookie(this, this.options.extractors, keys.map(k => k.alg), logger);
-    } catch {
-      // ignored on purpose
-    }
   }
 
   /** Registers the module with static options (shape validated immediately, keys at boot). */
@@ -219,12 +223,7 @@ export class AuthenticationModule implements OnModuleInit {
         JwtAuthGuard,
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
-      exports: [
-        AuthenticationService,
-        JwtAuthGuard,
-        ACCESS_TOKEN_VERIFIER,
-        ISSUER_GUARD_CONFIG,
-      ],
+      exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER, ISSUER_GUARD_CONFIG],
     };
   }
 }

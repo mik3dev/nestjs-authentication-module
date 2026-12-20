@@ -74,6 +74,6 @@ export function warnMlDsaCookie(
   if (!(extractors ?? []).some(isCookieExtractor)) return;
   warnedMlDsaCookie.add(owner);
   logger.warn(
-    'ML-DSA-65 access tokens are about 4.5 KB, above the 4096-byte cookie limit; prefer the Authorization header',
+    'ML-DSA-65 access tokens are about 4.7 KB or more, above the 4096-byte cookie limit; prefer the Authorization header',
   );
 }

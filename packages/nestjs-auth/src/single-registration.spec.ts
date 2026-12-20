@@ -4,7 +4,7 @@ import { warnMlDsaCookie } from './single-registration';
 import { fromBearerHeader, fromCookie } from './verification/extractors';
 
 const MESSAGE =
-  'ML-DSA-65 access tokens are about 4.5 KB, above the 4096-byte cookie limit; prefer the Authorization header';
+  'ML-DSA-65 access tokens are about 4.7 KB or more, above the 4096-byte cookie limit; prefer the Authorization header';
 const loggerMock = () => {
   const warn = vi.fn();
   return { logger: { warn } as unknown as Logger, warn };

@@ -24,7 +24,7 @@ import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
-import { ML_DSA_SUPPORTED } from './__fixtures__/ml-dsa';
+import { mlDsaSupported } from './__fixtures__/ml-dsa';
 
 @Public()
 @Controller()
@@ -290,7 +290,10 @@ async function startIssuer(
   return { app, jwksUrl, hits: () => hits };
 }
 
-const clientModule = (jwksUrl: string, algorithms?: ('ES256' | 'RS256' | 'Ed25519' | 'ML-DSA-65')[]) => {
+const clientModule = (
+  jwksUrl: string,
+  algorithms?: ('ES256' | 'RS256' | 'Ed25519' | 'ML-DSA-65')[],
+) => {
   @Module({
     imports: [
       AuthenticationClientModule.register({
@@ -785,7 +788,7 @@ describe('issuer and resource server in one app', () => {
   });
 });
 
-describe.runIf(ML_DSA_SUPPORTED)('ML-DSA-65 issuer', () => {
+describe.runIf(mlDsaSupported())('ML-DSA-65 issuer', () => {
   let issuer: Awaited<ReturnType<typeof startIssuer>>;
   let clientDefault: INestApplication;
   let clientEd: INestApplication;
