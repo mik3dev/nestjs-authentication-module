@@ -429,17 +429,15 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
         },
       },
     );
-    const app = await boot(PasswordModule.register({ hasher: FAST, breachCheck })).catch(
-      (e: unknown) => e,
-    );
-    if (app instanceof Error) {
-      expect(app.message).toMatch(/^invalid (password module|breach checker) options$/);
-      return;
-    }
-    const nest = app as INestApplication;
-    await nest.get(PasswordService).check(PASSWORD);
+    // resolvePasswordOptions reads the prototype exactly once (isPlainObject sees
+    // Object.prototype) and hibpBreachChecker snapshots own options without asking again, so
+    // boot succeeds with HIBP on and the flipped answer is never consulted.
+    const app = await boot(PasswordModule.register({ hasher: FAST, breachCheck }));
+    expect(protoReads).toBe(1);
+    await app.get(PasswordService).check(PASSWORD);
     expect(fetches).toBe(1);
-    await nest.close();
+    expect(protoReads).toBe(1);
+    await app.close();
   });
 
   it("invalid policy options fail boot with auth-password's message", async () => {
