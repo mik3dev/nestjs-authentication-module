@@ -8,7 +8,7 @@ import { signJwt, keyStoreResolver, localKeyResolver, verifyJwt, type VerifyOpti
 import { importKey, type ManagedKey } from './keys';
 import { MemoryKeyStore } from './key-store';
 import { ecPem, ed25519Pem, mlDsaPem, rsaPem, type PemPair } from './__fixtures__/keys';
-import { ML_DSA_SUPPORTED } from './ml-dsa';
+import { mlDsaSupported } from './ml-dsa';
 
 const ISS = 'https://issuer.test';
 const AUD = 'api';
@@ -120,7 +120,7 @@ describe('signJwt', () => {
 });
 
 describe('verifyJwt', () => {
-  it.each(SIGNING_ALGORITHMS.filter(a => a !== 'ML-DSA-65' || ML_DSA_SUPPORTED))(
+  it.each(SIGNING_ALGORITHMS.filter(a => a !== 'ML-DSA-65' || mlDsaSupported()))(
     'verifyJwt: round-trips for %s',
     async alg => {
       const key = await keyFor(alg);
@@ -403,7 +403,7 @@ describe('typ', () => {
 });
 
 describe('ML-DSA-65 tokens', () => {
-  it.runIf(ML_DSA_SUPPORTED)('signs and verifies an ML-DSA-65 token', async () => {
+  it.runIf(mlDsaSupported())('signs and verifies an ML-DSA-65 token', async () => {
     const key = await keyFor('ML-DSA-65');
     const token = await signJwt(
       key,
@@ -420,7 +420,7 @@ describe('ML-DSA-65 tokens', () => {
     expect(payload.sub).toBe('u1');
   });
 
-  it.runIf(ML_DSA_SUPPORTED)('rejects an ML-DSA-65 token against an Ed25519 key', async () => {
+  it.runIf(mlDsaSupported())('rejects an ML-DSA-65 token against an Ed25519 key', async () => {
     const mlKey = await keyFor('ML-DSA-65');
     const edKey = await keyFor('Ed25519');
     const token = await sign(mlKey);

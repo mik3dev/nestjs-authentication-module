@@ -1,4 +1,4 @@
-import { generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 
 /** Test-only keys, generated per run. Never commit key material. */
 export interface PemPair {
@@ -29,15 +29,26 @@ export function rsaPem(modulusLength: number): PemPair {
   });
 }
 
-/** ML-DSA-65 pair; only call where ML_DSA_SUPPORTED (Node >= 24.7). */
+/** ML-DSA-65 pair; only call where mlDsaSupported() (Node >= 24.7). */
 export function mlDsaPem(): PemPair {
-  // @types/node lacks ml-dsa-65 in the generateKeyPair overloads
-  return generateKeyPairSync('ml-dsa-65' as never, {
+  return generateKeyPairSync('ml-dsa-65', {
     publicKeyEncoding: { type: 'spki', format: 'pem' },
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-  }) as unknown as PemPair;
+  });
 }
 
 export function toJwkJson(key: KeyObject): string {
   return JSON.stringify(key.export({ format: 'jwk' }));
+}
+
+/**
+ * An ML-DSA-65 PKCS#8 PEM in the seed-only form, from a random seed generated per call. Built
+ * by hand so it exists on any Node: a Node that cannot generate ML-DSA keys may still parse one
+ * (Node 22 with OpenSSL 3.5 does, reporting no asymmetricKeyType).
+ */
+export function mlDsaSeedPem(): string {
+  // SEQUENCE { INTEGER 0, SEQUENCE { OID 2.16.840.1.101.3.4.3.18 }, OCTET STRING { [0] seed } }
+  const prefix = Buffer.from('3034020100300b0609608648016503040312042280' + '20', 'hex');
+  const der = Buffer.concat([prefix, randomBytes(32)]);
+  return `-----BEGIN PRIVATE KEY-----\n${der.toString('base64')}\n-----END PRIVATE KEY-----\n`;
 }
