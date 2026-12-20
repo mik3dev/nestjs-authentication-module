@@ -37,23 +37,24 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
         if: matrix.node != 22
-      # auth-password needs crypto.argon2 (Node >= 24.7.0)
-      - run: pnpm -r --filter "./packages/*" --filter "!@mik3dev/auth-password" test
+      # auth-password needs crypto.argon2 and auth-envelope needs ML-KEM (Node >= 24.7.0)
+      - run: pnpm -r --filter "./packages/*" --filter "!@mik3dev/auth-password" --filter "!@mik3dev/auth-envelope" test
         if: matrix.node == 22
-      - run: echo "auth-password skipped on Node 22 (requires >= 24.7.0)"
+      - run: echo "auth-password and auth-envelope skipped on Node 22 (require >= 24.7.0)"
         if: matrix.node == 22
       # build re-syncs the injected copies used by tests/compat-* (syncInjectedDepsAfterScripts)
       - run: pnpm build
       - run: pnpm --filter @mik3dev/auth-crypto check:package
       - run: pnpm --filter @mik3dev/nestjs-auth check:package
       - run: pnpm --filter @mik3dev/auth-password check:package
+      - run: pnpm --filter @mik3dev/auth-envelope check:package
       - run: pnpm test:compat
         if: matrix.node != 22
-      # auth-password-floor needs crypto.argon2 and auth-crypto-ml-dsa-floor needs ML-DSA-65
-      # (both Node >= 24.7.0): excluded on Node 22
-      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" --filter "!auth-crypto-ml-dsa-floor" test
+      # auth-password-floor (argon2), auth-crypto-ml-dsa-floor (ML-DSA-65) and auth-envelope-floor
+      # (ML-KEM) need Node >= 24.7.0: excluded on Node 22
+      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" --filter "!auth-crypto-ml-dsa-floor" --filter "!auth-envelope-floor" test
         if: matrix.node == 22
-      - run: echo "auth-password-floor and auth-crypto-ml-dsa-floor skipped on Node 22 (require >= 24.7.0)"
+      - run: echo "auth-password-floor, auth-crypto-ml-dsa-floor and auth-envelope-floor skipped on Node 22 (require >= 24.7.0)"
         if: matrix.node == 22
 
   runtime-floor:
@@ -80,7 +81,7 @@ jobs:
         working-directory: tests/compat-nest11
       - run: node --test test.mjs
         working-directory: tests/compat-nest12
-      # auth-password needs crypto.argon2 and ML-DSA-65 needs Node >= 24.7.0: their floor smokes run on 24.7.0
+      # auth-password needs crypto.argon2, ML-DSA-65 and auth-envelope (ML-KEM) need Node >= 24.7.0: their floor smokes run on 24.7.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.7.0
@@ -90,6 +91,9 @@ jobs:
       # ML-DSA-65 (Node >= 24.7.0) over the built auth-crypto dist
       - run: node --test test.mjs
         working-directory: tests/auth-crypto-ml-dsa-floor
+      # envelope (AES-KW, X-Wing / ML-KEM-768) over the built auth-envelope dist
+      - run: node --test test.mjs test.cjs
+        working-directory: tests/auth-envelope-floor
 
   audit:
     runs-on: ubuntu-latest

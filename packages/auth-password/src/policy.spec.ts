@@ -3,6 +3,50 @@ import { checkPassword } from './policy';
 
 const OPTIONS_ERROR = 'invalid password policy options';
 
+/** A species result whose length is always 1: it would satisfy a `.length !== 1` check. */
+class FakeSpecies {
+  get length(): number {
+    return 1;
+  }
+}
+
+/**
+ * Runs `fn` once with `Array.prototype.constructor` and once with `Array[Symbol.species]`
+ * redirected to FakeSpecies, restoring both in `finally`. Returns each run's outcome so the
+ * assertions run on clean intrinsics.
+ */
+function underSpeciesPollution<T>(fn: () => T): ({ value: T } | { error: unknown })[] {
+  const ctor = Object.getOwnPropertyDescriptor(Array.prototype, 'constructor') as PropertyDescriptor;
+  const species = Object.getOwnPropertyDescriptor(Array, Symbol.species) as PropertyDescriptor;
+  const pollute = [
+    (): void => {
+      Object.defineProperty(Array.prototype, 'constructor', {
+        value: { [Symbol.species]: FakeSpecies },
+        configurable: true,
+        writable: true,
+      });
+    },
+    (): void => {
+      Object.defineProperty(Array, Symbol.species, { get: () => FakeSpecies, configurable: true });
+    },
+  ];
+  const out: ({ value: T } | { error: unknown })[] = [];
+  for (const p of pollute) {
+    let outcome: { value: T } | { error: unknown };
+    try {
+      p();
+      outcome = { value: fn() };
+    } catch (error) {
+      outcome = { error };
+    } finally {
+      Object.defineProperty(Array.prototype, 'constructor', ctor);
+      Object.defineProperty(Array, Symbol.species, species);
+    }
+    out.push(outcome);
+  }
+  return out;
+}
+
 describe('checkPassword malformed strings', () => {
   it('treats a lone surrogate like non-string input', async () => {
     const nonString = await checkPassword(42 as never);
@@ -147,5 +191,74 @@ describe('checkPassword breachChecker', () => {
         breachChecker: { isBreached: () => Promise.reject(new Error('breach check failed')) },
       }),
     ).rejects.toThrow('breach check failed');
+  });
+});
+
+describe('checkPassword options are own properties only', () => {
+  it('ignores Object.prototype.minLength / maxLength pollution', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.minLength = 50;
+    proto.maxLength = 1; // invalid if it were read
+    try {
+      await expect(checkPassword('abcdefghij', {})).resolves.toEqual({ ok: true, problems: [] });
+      await expect(checkPassword('abcdefghij')).resolves.toEqual({ ok: true, problems: [] });
+    } finally {
+      delete proto.minLength;
+      delete proto.maxLength;
+    }
+  });
+
+  it('maps a throwing getter or ownKeys trap to the constant message', async () => {
+    const getter = {
+      get minLength(): number {
+        throw new Error('getter detail');
+      },
+    };
+    await expect(checkPassword('abcdefghij', getter)).rejects.toThrow(new Error(OPTIONS_ERROR));
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    await expect(checkPassword('abcdefghij', trap)).rejects.toThrow(new Error(OPTIONS_ERROR));
+  });
+});
+
+describe('checkPassword forbiddenWords hardening', () => {
+  it('maps a Proxy forbiddenWords whose index or length getter throws to the constant message', async () => {
+    for (const bad of ['0', 'length']) {
+      const forbiddenWords = new Proxy(['acme'], {
+        get(target, key, receiver) {
+          if (key === bad) throw new Error('trap detail');
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      await expect(checkPassword('abcdefghij', { forbiddenWords })).rejects.toThrow(
+        new Error(OPTIONS_ERROR),
+      );
+    }
+  });
+});
+
+describe('checkPassword under Array species pollution', () => {
+  it('still applies forbidden words', async () => {
+    const runs = underSpeciesPollution(() =>
+      checkPassword('xxALICExxyy', { forbiddenWords: ['Alice', 'abc'] }),
+    );
+    const settled = await Promise.allSettled(
+      runs.map((r) => ('value' in r ? r.value : Promise.reject(r.error))),
+    );
+    for (const s of settled) {
+      expect(s).toEqual({
+        status: 'fulfilled',
+        value: { ok: false, problems: ['contains_forbidden_word'] },
+      });
+    }
+  });
+});
+
+describe('PasswordPolicyOptions types', () => {
+  it('accepts readonly (as const) forbiddenWords (checked by tsc)', async () => {
+    const forbiddenWords = ['Alice', 'example'] as const;
+    expect(await checkPassword('xxALICExxyy', { forbiddenWords })).toEqual({
+      ok: false,
+      problems: ['contains_forbidden_word'],
+    });
   });
 });

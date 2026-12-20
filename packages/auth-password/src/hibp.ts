@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
+import { readOwnOptions } from './own-options';
 
 export interface BreachChecker {
   isBreached(password: string): Promise<boolean>;
@@ -86,11 +87,25 @@ function countFor(body: string, suffix: string): number {
   return found;
 }
 
+/**
+ * Null-prototype fetch init with every member set explicitly, so a polluted Object.prototype
+ * (`body`, `method`, `credentials`, `dispatcher`, ...) cannot reach the request.
+ */
+function requestInit(signal: AbortSignal): RequestInit {
+  const headers = new Headers();
+  headers.set('Add-Padding', 'true');
+  return Object.assign(Object.create(null) as RequestInit, {
+    method: 'GET',
+    headers,
+    redirect: 'error' as const,
+    signal,
+  });
+}
+
 export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
   const o = (options === undefined ? {} : options) as unknown;
   if (typeof o !== 'object' || o === null || Array.isArray(o)) return fail();
-  if (!Reflect.ownKeys(o).every((k) => OPTION_KEYS.has(k))) return fail();
-  const raw = o as Record<string, unknown>;
+  const raw = readOwnOptions(o, OPTION_KEYS, fail);
   const timeoutMs = positiveInt(raw.timeoutMs, 2000);
   const minCount = positiveInt(raw.minCount, 1);
   if (raw.failClosed !== undefined && typeof raw.failClosed !== 'boolean') return fail();
@@ -121,12 +136,7 @@ export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
     const work = (async () => {
       let response: Response;
       try {
-        response = await doFetch(`${RANGE_URL}${prefix}`, {
-          method: 'GET',
-          headers: { 'Add-Padding': 'true' },
-          redirect: 'error',
-          signal: controller.signal,
-        });
+        response = await doFetch(`${RANGE_URL}${prefix}`, requestInit(controller.signal));
       } catch {
         // The underlying error can carry the request URL (hash prefix): drop it.
         throw failed('request failed');

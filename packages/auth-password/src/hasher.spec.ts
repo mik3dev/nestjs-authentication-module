@@ -44,6 +44,50 @@ const REF =
   '$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc';
 const PW = 'correct horse battery staple';
 const secret = (fill: number): Uint8Array => new Uint8Array(32).fill(fill);
+
+/** A species result whose length is always 1: it would satisfy a `.length !== 1` check. */
+class FakeSpecies {
+  get length(): number {
+    return 1;
+  }
+}
+
+/**
+ * Runs `fn` once with `Array.prototype.constructor` and once with `Array[Symbol.species]`
+ * redirected to FakeSpecies, restoring both in `finally`. Returns each run's outcome so the
+ * assertions run on clean intrinsics.
+ */
+function underSpeciesPollution<T>(fn: () => T): ({ value: T } | { error: unknown })[] {
+  const ctor = Object.getOwnPropertyDescriptor(Array.prototype, 'constructor') as PropertyDescriptor;
+  const species = Object.getOwnPropertyDescriptor(Array, Symbol.species) as PropertyDescriptor;
+  const pollute = [
+    (): void => {
+      Object.defineProperty(Array.prototype, 'constructor', {
+        value: { [Symbol.species]: FakeSpecies },
+        configurable: true,
+        writable: true,
+      });
+    },
+    (): void => {
+      Object.defineProperty(Array, Symbol.species, { get: () => FakeSpecies, configurable: true });
+    },
+  ];
+  const out: ({ value: T } | { error: unknown })[] = [];
+  for (const p of pollute) {
+    let outcome: { value: T } | { error: unknown };
+    try {
+      p();
+      outcome = { value: fn() };
+    } catch (error) {
+      outcome = { error };
+    } finally {
+      Object.defineProperty(Array.prototype, 'constructor', ctor);
+      Object.defineProperty(Array, Symbol.species, species);
+    }
+    out.push(outcome);
+  }
+  return out;
+}
 const b64 = (n: number, fill = 7): string =>
   Buffer.alloc(n, fill).toString('base64').replace(/=+$/, '');
 const stored = (params: string): string => `$argon2id$v=19$${params}$${b64(16)}$${b64(32)}`;
@@ -202,6 +246,106 @@ describe('options', () => {
       }),
     ).not.toThrow();
     expect(() => createPasswordHasher({ peppers: undefined })).not.toThrow();
+  });
+
+  it('reads options as own properties only (Object.prototype pollution is ignored)', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.peppers = [{ id: 'evil', secret: secret(3), current: true }];
+    proto.memoryKiB = 1; // invalid if it were read
+    proto.allowUnpepperedHashes = 'yes';
+    try {
+      const h = await createPasswordHasher({}).hash(PW);
+      expect(h).not.toContain('pv=');
+      expect(h).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+    } finally {
+      delete proto.peppers;
+      delete proto.memoryKiB;
+      delete proto.allowUnpepperedHashes;
+    }
+  });
+
+  it('reads pepper fields as own properties only', () => {
+    const inherited = Object.assign(Object.create({ secret: secret(4) }), { id: 'p1' });
+    expect(() => createPasswordHasher({ peppers: [inherited] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+  });
+
+  it('maps a throwing option getter to the constant message', () => {
+    const options = {
+      get passes(): number {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => createPasswordHasher(options)).toThrow(new Error('invalid password hasher options'));
+    const pepperEntry = {
+      id: 'p1',
+      get secret(): Uint8Array {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => createPasswordHasher({ peppers: [pepperEntry] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+  });
+
+  it('keeps the caller own value when Object.prototype has an accessor for that key', async () => {
+    Object.defineProperty(Object.prototype, 'memoryKiB', {
+      get: () => 19456,
+      set: () => {}, // would swallow an assignment
+      configurable: true,
+    });
+    try {
+      const h = await createPasswordHasher({ memoryKiB: 32768 }).hash(PW);
+      expect(h).toMatch(/^\$argon2id\$v=19\$m=32768,t=2,p=1\$/);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).memoryKiB;
+    }
+  });
+
+  it('works when Object.prototype has a non-writable property for an allowed key', async () => {
+    Object.defineProperty(Object.prototype, 'passes', { value: 64, writable: false, configurable: true });
+    Object.defineProperty(Object.prototype, 'secret', { value: 1, writable: false, configurable: true });
+    try {
+      const hasher = createPasswordHasher({ passes: 3, peppers: [{ id: 'p1', secret: secret(5) }] });
+      expect(await hasher.hash(PW)).toMatch(/^\$argon2id\$v=19\$m=19456,t=3,p=1,pv=p1\$/);
+      expect(() => createPasswordHasher({})).not.toThrow();
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).passes;
+      delete (Object.prototype as Record<string, unknown>).secret;
+    }
+  });
+
+  it('a polluted Object.prototype.secret / associatedData does not reach crypto.argon2', async () => {
+    const hasher = createPasswordHasher();
+    const h = await hasher.hash(PW);
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.secret = Buffer.alloc(32, 1);
+    proto.associatedData = Buffer.alloc(8, 2);
+    try {
+      await expect(hasher.verify(h, PW)).resolves.toBe(true);
+    } finally {
+      delete proto.secret;
+      delete proto.associatedData;
+    }
+  });
+
+  it('maps a Proxy peppers array whose index getter throws to the constant message', () => {
+    const peppers = new Proxy([{ id: 'p1', secret: secret(1) }], {
+      get(target, key, receiver) {
+        if (key === '0') throw new Error('index detail');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(() => createPasswordHasher({ peppers })).toThrow(new Error('invalid password hasher options'));
+  });
+
+  it('maps a throwing ownKeys trap to the constant message', () => {
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    expect(() => createPasswordHasher(trap)).toThrow(new Error('invalid password hasher options'));
+    expect(() => createPasswordHasher({ peppers: [trap as never] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
   });
 
   it('throws the Node error when crypto.argon2 is unavailable', () => {
@@ -438,5 +582,37 @@ describe('concurrency and errors', () => {
     const hasher = createPasswordHasher();
     await hasher.verify(await hasher.hash(PW), PW);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createPasswordHasher under Array species pollution', () => {
+  it('still resolves the current pepper and rejects two or zero explicit currents', async () => {
+    const p1 = { id: 'p1', secret: secret(1) };
+    const p2 = { id: 'p2', secret: secret(2), current: true };
+    const runs = underSpeciesPollution(() => createPasswordHasher({ peppers: [p1, p2] }));
+    for (const r of runs) {
+      expect('value' in r).toBe(true);
+      if ('value' in r) expect(await r.value.hash('correct horse battery')).toContain(',pv=p2$');
+    }
+    const bad = [
+      [p1, { ...p2, id: 'p3' }, p2],
+      [p1, { ...p2, current: false }],
+    ];
+    for (const peppers of bad) {
+      for (const r of underSpeciesPollution(() => createPasswordHasher({ peppers }))) {
+        expect('error' in r && (r.error as Error).message).toBe('invalid password hasher options');
+      }
+    }
+  });
+});
+
+describe('PasswordHasherOptions types', () => {
+  it('accepts readonly (as const) peppers (checked by tsc)', async () => {
+    const peppers = [
+      { id: 'p1', secret: secret(1) },
+      { id: 'p2', secret: secret(2), current: true },
+    ] as const;
+    const hasher = createPasswordHasher({ peppers });
+    expect(await hasher.hash('correct horse battery')).toContain(',pv=p2$');
   });
 });

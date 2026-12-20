@@ -40,7 +40,8 @@ Turn the current JWT helper module into a robust, security-first, open-source au
 packages/
   auth-crypto/     @mik3dev/auth-crypto     no Nest deps
   auth-password/   @mik3dev/auth-password   no Nest deps
-  nestjs-auth/     @mik3dev/nestjs-auth     Nest integration (depends on the two above)
+  auth-envelope/   @mik3dev/auth-envelope   no Nest deps
+  nestjs-auth/     @mik3dev/nestjs-auth     Nest integration (depends on auth-crypto; auth-password and auth-envelope are standalone)
 examples/
   auth-server/     Nest app issuing tokens
   resource-api/    Nest app validating via JWKS

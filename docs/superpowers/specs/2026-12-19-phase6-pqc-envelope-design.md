@@ -104,12 +104,12 @@ Per `draft-connolly-cfrg-xwing-kem-11` (individual draft, not adopted; chosen be
 - `ss = SHA3-256(ss_M || ss_X || ct_X || pk_X || 0x5c2e2f2f5e5c)`.
 - Encaps uses `crypto.encapsulate` (ML-KEM) + an ephemeral X25519 key; Decaps `crypto.decapsulate` + X25519 ECDH.
 - KAT: the draft's Appendix C vectors pin keygen (seed → pk) and decaps (seed, ct → ss). Node's encapsulate is not derandomizable, so encaps is tested by round trip only.
-- `crypto.argon2`-style availability check: `createEnvelope` throws `@mik3dev/auth-envelope requires Node >= 24.7.0` when `encapsulate` / `ml-kem-768` are missing.
+- `crypto.argon2`-style availability check: `createEnvelope` throws `@mik3dev/auth-envelope requires Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM)` when `encapsulate` / `ml-kem-768` are missing.
 
 ### 5.4 Errors and hygiene
 
 - Every `open` failure (malformed, non-canonical, unknown mode, unknown kid, seal-only kid, unwrap failure, tag failure, wrong context) → `EnvelopeError('envelope open failed')`, no `cause` carrying details.
-- `seal` / factory input errors are `TypeError` / `RangeError` with constant messages (no values).
+- `seal` input errors are `TypeError` / `RangeError` with constant messages (no values). Factory option errors (`createEnvelope`, `generateKek` with an unknown mode) are `Error('invalid envelope options')`.
 - AES-KW unwrap integrity check and GCM tag are the only comparisons; no secret comparison in JS.
 
 ## 6. Testing

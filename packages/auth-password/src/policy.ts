@@ -1,5 +1,6 @@
 import type { BreachChecker } from './hibp';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
+import { readOwnOptions } from './own-options';
 
 export type PasswordProblem = 'too_short' | 'too_long' | 'contains_forbidden_word' | 'breached';
 
@@ -14,7 +15,7 @@ export interface PasswordPolicyOptions {
   /** Default 64; integer >= 64, >= minLength and <= 1024. */
   maxLength?: number;
   /** Context words (username, email local part...). Words under 4 code points are ignored. */
-  forbiddenWords?: string[];
+  forbiddenWords?: readonly string[];
   breachChecker?: BreachChecker;
 }
 
@@ -50,21 +51,27 @@ const codePoints = (s: string): number => Array.from(s).length;
 function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail();
-  if (!Reflect.ownKeys(input).every((k) => OPTION_KEYS.has(k))) return fail();
-  const o = input as Record<string, unknown>;
+  const o = readOwnOptions(input, OPTION_KEYS, fail);
   const minLength = intOption(o.minLength, 8, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
   if (maxLength > MAX_PASSWORD_BYTES) return fail();
   if (maxLength < minLength) return fail();
 
-  let words: string[] = [];
+  const words: string[] = [];
   if (o.forbiddenWords !== undefined) {
     if (!Array.isArray(o.forbiddenWords)) return fail();
-    // Array.from visits holes as undefined, so a sparse array fails the type check.
-    const list = Array.from(o.forbiddenWords as unknown[], (w) =>
-      typeof w === 'string' ? nfkc(w).toLowerCase() : fail(),
-    );
-    words = list.filter((w) => codePoints(w) >= MIN_FORBIDDEN_WORD);
+    // Array.from visits holes as undefined, so a sparse array fails the type check. A throwing
+    // Proxy trap, index or length getter fails with the constant message too.
+    let list: string[];
+    try {
+      list = Array.from(o.forbiddenWords as unknown[], (w) =>
+        typeof w === 'string' ? nfkc(w).toLowerCase() : fail(),
+      );
+    } catch {
+      return fail();
+    }
+    // A plain loop, not .filter: species / Array.prototype.constructor pollution cannot redirect it.
+    for (const w of list) if (codePoints(w) >= MIN_FORBIDDEN_WORD) words.push(w);
   }
 
   const checker = o.breachChecker;

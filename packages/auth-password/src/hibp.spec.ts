@@ -247,3 +247,53 @@ describe('hibpBreachChecker generic failures', () => {
     expect(f).not.toHaveBeenCalled();
   });
 });
+
+describe('hibpBreachChecker options are own properties only', () => {
+  it('ignores Object.prototype.timeoutMs / minCount / failClosed pollution', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.timeoutMs = -1; // invalid if it were read
+    proto.minCount = 1000;
+    proto.failClosed = true;
+    try {
+      const hit = hibpBreachChecker({ fetch: fakeFetch(`${SUFFIX}:3\r\n`) as never });
+      await expect(hit.isBreached(PASSWORD)).resolves.toBe(true); // minCount stays 1
+      const down = hibpBreachChecker({ fetch: fakeFetch('', 503) as never });
+      await expect(down.isBreached(PASSWORD)).resolves.toBe(false); // still fail-open
+    } finally {
+      delete proto.timeoutMs;
+      delete proto.minCount;
+      delete proto.failClosed;
+    }
+  });
+
+  it('maps a throwing getter or ownKeys trap to the constant message', () => {
+    const getter = {
+      get timeoutMs(): number {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => hibpBreachChecker(getter)).toThrow(new Error(OPTIONS_ERROR));
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    expect(() => hibpBreachChecker(trap)).toThrow(new Error(OPTIONS_ERROR));
+  });
+});
+
+describe('hibpBreachChecker request init', () => {
+  it('sends a GET with no inherited body, method or credentials (Object.prototype pollution)', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    const polluted = { method: 'POST', body: 'x', credentials: 'include', dispatcher: {} };
+    Object.assign(proto, polluted);
+    try {
+      const f = fakeFetch(`${SUFFIX}:3\r\n`);
+      await hibpBreachChecker({ fetch: f as never }).isBreached(PASSWORD);
+      const [, init] = f.mock.calls[0] as [string, RequestInit];
+      expect(init.method).toBe('GET');
+      expect(init.body).toBeUndefined();
+      expect(init.credentials).toBeUndefined();
+      expect((init as Record<string, unknown>).dispatcher).toBeUndefined();
+      expect(init.redirect).toBe('error');
+    } finally {
+      for (const k of Object.keys(polluted)) delete proto[k];
+    }
+  });
+});

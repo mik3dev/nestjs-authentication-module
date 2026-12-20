@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { assertArgon2Available, runArgon2 } from './argon2';
 import { normalizePassword } from './normalize';
+import { readOwnOptions } from './own-options';
 import { applyPepper } from './pepper';
 import { formatPhc, parsePhc, type PhcHash, type PhcLimits } from './phc';
 import { createSemaphore, type Limiter } from './semaphore';
@@ -19,7 +20,7 @@ export interface PasswordHasherOptions {
   passes?: number;
   /** Default 1; 1 to 16. */
   parallelism?: number;
-  peppers?: PepperInput[];
+  peppers?: readonly PepperInput[];
   /** Default false. Accept hashes without `pv` while peppers are configured (migration only). */
   allowUnpepperedHashes?: boolean;
   /**
@@ -88,11 +89,6 @@ const fail = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
 
-/** Fails on any own key (string or symbol) outside `allowed`; a key set to undefined is still known. */
-function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
-  if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) fail();
-}
-
 function intOption(value: unknown, fallback: number, min: number, max: number): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
@@ -103,8 +99,7 @@ function intOption(value: unknown, fallback: number, min: number, max: number): 
 
 function resolvePepper(input: unknown): Pepper & { current: boolean | undefined } {
   if (typeof input !== 'object' || input === null) return fail();
-  assertKnownKeys(input, PEPPER_KEYS);
-  const { id, secret, current } = input as Record<string, unknown>;
+  const { id, secret, current } = readOwnOptions(input, PEPPER_KEYS, fail);
   if (typeof id !== 'string' || !PEPPER_ID_RE.test(id)) return fail();
   if (!(secret instanceof Uint8Array) || secret.byteLength < MIN_PEPPER_BYTES) return fail();
   if (current !== undefined && typeof current !== 'boolean') return fail();
@@ -116,19 +111,37 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
   const map = new Map<string, Pepper>();
   if (input === undefined) return { map };
   if (!Array.isArray(input)) return fail();
-  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry.
-  const resolved = Array.from(input as unknown[], resolvePepper);
+  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
+  // is taken first so a throwing Proxy trap or index getter gives the constant message.
+  let entries: unknown[];
+  try {
+    entries = Array.from(input as unknown[]);
+  } catch {
+    return fail();
+  }
+  // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
+  const resolved = Array.from(entries, resolvePepper);
   for (const p of resolved) {
     if (map.has(p.id)) fail();
     map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));
   }
   if (resolved.length === 0) return { map };
-  const explicit = resolved.filter((p) => p.current === true);
+  // A plain loop, not .filter: species / Array.prototype.constructor pollution cannot fake the count.
+  let explicit = 0;
+  let currentId: string | undefined;
+  for (const p of resolved) {
+    if (p.current !== true) continue;
+    explicit++;
+    currentId = p.id;
+  }
   // A single pepper is current implicitly, unless it says current: false.
-  const sole = resolved.length === 1 && resolved[0]?.current !== false ? resolved : [];
-  const currents = explicit.length > 0 ? explicit : sole;
-  if (currents.length !== 1) return fail();
-  return { map, current: map.get((currents[0] as Pepper).id) };
+  const sole = resolved[0] as Pepper & { current: boolean | undefined };
+  if (explicit === 0 && resolved.length === 1 && sole.current !== false) {
+    explicit = 1;
+    currentId = sole.id;
+  }
+  if (explicit !== 1) return fail();
+  return { map, current: map.get(currentId as string) };
 }
 
 /**
@@ -144,8 +157,7 @@ export function defaultConcurrency(cores: number, threadpoolSize: string | undef
 function resolveOptions(options: unknown): ResolvedOptions {
   if (options === undefined) options = {};
   if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
-  assertKnownKeys(options, OPTION_KEYS);
-  const o = options as Record<string, unknown>;
+  const o = readOwnOptions(options, OPTION_KEYS, fail);
   const memoryKiB = intOption(o.memoryKiB, 19456, 19456, 1048576);
   const passes = intOption(o.passes, 2, 2, 64);
   const parallelism = intOption(o.parallelism, 1, 1, 16);

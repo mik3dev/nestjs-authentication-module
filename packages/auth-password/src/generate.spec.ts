@@ -156,3 +156,33 @@ describe('generatePassphrase', () => {
     expect(generatePassphrase()).not.toBe(generatePassphrase());
   });
 });
+
+describe('generator options are own properties only', () => {
+  it('ignores Object.prototype.alphabet / words / separator pollution', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.alphabet = '!@';
+    proto.words = 1; // invalid if it were read
+    proto.separator = '+';
+    try {
+      expect(generatePassword({})).toMatch(DEFAULT_ALPHABET);
+      const phrase = generatePassphrase({});
+      expect(phrase.split('-')).toHaveLength(6);
+      expect(phrase).not.toContain('+');
+    } finally {
+      delete proto.alphabet;
+      delete proto.words;
+      delete proto.separator;
+    }
+  });
+
+  it('maps a throwing getter or ownKeys trap to the constant message', () => {
+    const getter = {
+      get alphabet(): string {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => generatePassword(getter)).toThrow(new Error(PASSWORD_ERROR));
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    expect(() => generatePassphrase(trap)).toThrow(new Error(PASSWORD_ERROR));
+  });
+});
