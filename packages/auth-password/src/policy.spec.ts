@@ -290,3 +290,34 @@ describe('checkPassword options from a revoked Proxy', () => {
     );
   });
 });
+
+describe('checkPassword calls the validated isBreached', () => {
+  it('a getter returning another function on a later read cannot swap the checker', async () => {
+    const validated = vi.fn().mockResolvedValue(true);
+    const swapped = vi.fn().mockResolvedValue(false);
+    let reads = 0;
+    const breachChecker = {
+      get isBreached() {
+        reads += 1;
+        return reads === 1 ? validated : swapped;
+      },
+    };
+    const result = await checkPassword('a'.repeat(10), { breachChecker });
+    expect(validated).toHaveBeenCalledWith('a'.repeat(10));
+    expect(swapped).not.toHaveBeenCalled();
+    expect(result).toEqual({ ok: false, problems: ['breached'] });
+    expect(reads).toBe(1);
+  });
+
+  it('calls isBreached with the checker as this', async () => {
+    const checker = {
+      seen: undefined as unknown,
+      async isBreached(this: { seen: unknown }): Promise<boolean> {
+        this.seen = this;
+        return false;
+      },
+    };
+    await checkPassword('a'.repeat(10), { breachChecker: checker });
+    expect(checker.seen).toBe(checker);
+  });
+});

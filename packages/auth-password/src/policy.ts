@@ -37,7 +37,8 @@ interface ResolvedPolicy {
   readonly minLength: number;
   readonly maxLength: number;
   readonly words: readonly string[];
-  readonly breachChecker: BreachChecker | undefined;
+  /** The validated isBreached, read once and bound to its checker (a getter cannot swap it later). */
+  readonly isBreached: ((password: string) => Promise<boolean>) | undefined;
 }
 
 function intOption(value: unknown, fallback: number, min: number): number {
@@ -75,18 +76,21 @@ function resolve(options: unknown): ResolvedPolicy {
   }
 
   const checker = o.breachChecker;
+  let isBreached: ResolvedPolicy['isBreached'];
   if (checker !== undefined) {
     if (typeof checker !== 'object' || checker === null) return fail();
-    let callable: boolean;
+    let fn: unknown;
     try {
-      // Inside the try: a revoked Proxy or a throwing getter throws here.
-      callable = typeof (checker as BreachChecker).isBreached === 'function';
+      // Read once, inside the try: a revoked Proxy or a throwing getter gives the constant error.
+      fn = (checker as BreachChecker).isBreached;
     } catch {
       return fail();
     }
-    if (!callable) return fail();
+    if (typeof fn !== 'function') return fail();
+    // Reflect.apply, not fn.bind / fn.call: an own or polluted bind / call cannot redirect it.
+    isBreached = (password) => Reflect.apply(fn, checker, [password]) as Promise<boolean>;
   }
-  return { minLength, maxLength, words, breachChecker: checker as BreachChecker | undefined };
+  return { minLength, maxLength, words, isBreached };
 }
 
 /** NIST SP 800-63B style policy: length only (code points after NFKC), no composition rules. */
@@ -114,8 +118,8 @@ export async function checkPassword(
   const lower = normalized.toLowerCase();
   if (policy.words.some((w) => lower.includes(w))) problems.push('contains_forbidden_word');
 
-  if (problems.length === 0 && policy.breachChecker !== undefined) {
-    if (await policy.breachChecker.isBreached(password)) problems.push('breached');
+  if (problems.length === 0 && policy.isBreached !== undefined) {
+    if (await policy.isBreached(password)) problems.push('breached');
   }
   return { ok: problems.length === 0, problems };
 }
