@@ -1,0 +1,17 @@
+# Local Postgres for the examples. Usage:
+#   export POSTGRES_PASSWORD=$(openssl rand -hex 16)
+#   docker compose -f examples/docker-compose.yml up -d
+#   export DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/postgres
+# POSTGRES_PORT moves the host port if 5432 is taken. Listens on localhost only.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 2s
+      timeout: 3s
+      retries: 15
