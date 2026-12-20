@@ -7,7 +7,7 @@ import { parseKeyring, type KekInput, type Keyring, type ParsedKek } from './kek
 import { xwingDecaps, xwingEncaps } from './xwing';
 
 export interface EnvelopeOptions {
-  keks: KekInput[];
+  keks: readonly KekInput[];
 }
 
 export interface Envelope {

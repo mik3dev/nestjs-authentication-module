@@ -403,3 +403,14 @@ describe('error hygiene', () => {
     expect(String(e.stack)).not.toContain(fields(sealed)[3]);
   });
 });
+
+describe('EnvelopeOptions types', () => {
+  it('accepts a readonly (as const) keyring (checked by tsc)', async () => {
+    const keks = [
+      { id: 'old', mode: 'aes-kw', key: generateKek('aes-kw').key },
+      { id: 'new', mode: 'xwing', secretKey: generateKek('xwing').secretKey, current: true },
+    ] as const;
+    const env = createEnvelope({ keks });
+    expect(Buffer.from(await env.open(await env.seal('hi', CONTEXT), CONTEXT)).toString()).toBe('hi');
+  });
+});
