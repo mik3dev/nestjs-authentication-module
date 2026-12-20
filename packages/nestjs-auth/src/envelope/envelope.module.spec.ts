@@ -139,6 +139,97 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     await module.close();
   });
 
+  const bytesOf = (b64: string): Buffer => Buffer.from(b64, 'base64url');
+
+  it('registerAsync zeroes Uint8Array KEK key / secretKey bytes after boot, never publicKey', async () => {
+    const aesKey = new Uint8Array(bytesOf(generateKek('aes-kw').key));
+    const xw = generateKek('xwing');
+    const seed = bytesOf(xw.secretKey);
+    const sealOnly = generateKek('xwing');
+    const publicKey = bytesOf(sealOnly.publicKey);
+    const publicCopy = Buffer.from(publicKey);
+    const app = await boot(
+      EnvelopeModule.registerAsync({
+        useFactory: async () => ({
+          keks: [
+            { id: 'a', mode: 'aes-kw', key: aesKey, current: true },
+            { id: 'x', mode: 'xwing', secretKey: seed },
+            { id: 's', mode: 'xwing', publicKey },
+          ],
+        }),
+      }),
+    );
+    expect(aesKey.every(b => b === 0)).toBe(true);
+    expect(seed.every(b => b === 0)).toBe(true);
+    expect(publicKey.equals(publicCopy)).toBe(true);
+    const envelope = app.get<Envelope>(ENVELOPE);
+    const sealed = await envelope.seal('still works', CONTEXT);
+    expect((await envelope.open(sealed, CONTEXT)).toString()).toBe('still works');
+    await app.close();
+  });
+
+  it('registerAsync zeroes the returned KEK buffer (the same object) after boot', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    const app = await boot(
+      EnvelopeModule.registerAsync({
+        useFactory: () => ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] }),
+      }),
+    );
+    expect(key.every(b => b === 0)).toBe(true);
+    const envelope = app.get<Envelope>(ENVELOPE);
+    const sealed = await envelope.seal('v', CONTEXT);
+    expect((await envelope.open(sealed, CONTEXT)).toString()).toBe('v');
+    await app.close();
+  });
+
+  it('registerAsync zeroes the KEK bytes even when boot fails', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    await expect(
+      boot(
+        EnvelopeModule.registerAsync({
+          useFactory: () =>
+            ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }], extra: 1 }) as never,
+        }),
+      ),
+    ).rejects.toThrow(/^invalid envelope options$/);
+    expect(key.every(b => b === 0)).toBe(true);
+  });
+
+  it('registerAsync zeroes the valid entries of a keks list with a non-object entry', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    for (const keks of ['keks', [null, { id: 'k1', mode: 'aes-kw', key, current: true }]]) {
+      await expect(
+        boot(EnvelopeModule.registerAsync({ useFactory: () => ({ keks }) as never })),
+      ).rejects.toThrow(/^invalid envelope options$/);
+    }
+    expect(key.every(b => b === 0)).toBe(true);
+  });
+
+  it('register never mutates the KEK bytes', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    const copy = Buffer.from(key);
+    const app = await boot(
+      EnvelopeModule.register({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] }),
+    );
+    expect(key.equals(copy)).toBe(true);
+    await app.close();
+  });
+
+  it('zeroing survives a throwing getter on the factory result', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    let reads = 0;
+    const options = {
+      get keks() {
+        reads += 1;
+        if (reads > 1) throw new Error('getter detail');
+        return [{ id: 'k1', mode: 'aes-kw', key, current: true }];
+      },
+    };
+    const app = await boot(EnvelopeModule.registerAsync({ useFactory: () => options as never }));
+    expect(app.get(ENVELOPE)).toBeDefined();
+    await app.close();
+  });
+
   /** Every provider instance of the EnvelopeModule's own Nest module, after boot. */
   const envelopeProviders = (app: INestApplication) => {
     const envelopeModule = [...app.get(ModulesContainer).values()].find(

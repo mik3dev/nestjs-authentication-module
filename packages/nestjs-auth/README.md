@@ -447,7 +447,7 @@ EnvelopeModule.registerAsync({
 });
 ```
 
-Return the KEK bytes un-zeroed: `createEnvelope` copies them when the module is built, so a `finally { key.fill(0) }` in the factory would run first and leave an all-zero KEK (rejected as `invalid envelope options`). Zero your own buffer only after boot, if you keep one.
+Return the KEK bytes un-zeroed: `createEnvelope` copies them when the module is built, so a `finally { key.fill(0) }` in the factory would run first and leave an all-zero KEK (rejected as `invalid envelope options`). After `createEnvelope` has copied them, `registerAsync` zeroes every `Buffer` / `Uint8Array` `key` / `secretKey` in the factory's result (never `publicKey`), also when boot fails, so never return a long-lived or cached buffer you still need. `register()` never mutates its input.
 
 #### Sealed issuer signing key
 
