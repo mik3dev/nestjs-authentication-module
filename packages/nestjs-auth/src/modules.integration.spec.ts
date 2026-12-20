@@ -7,12 +7,14 @@ import {
   Module,
   Post,
   Body,
+  Logger,
   type LoggerService,
   type INestApplication,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { EnvelopeError, createEnvelope, generateKek } from '@mik3dev/auth-envelope';
+import { createPasswordHasher } from '@mik3dev/auth-password';
 import { argon2Supported } from './__fixtures__/argon2';
 import { envelopeSupported } from './__fixtures__/envelope';
 import { ed25519Pair } from './__fixtures__/keys';
@@ -127,6 +129,8 @@ describe.skipIf(!envelopeSupported() || !argon2Supported())(
     const apps: INestApplication[] = [];
     afterEach(async () => {
       vi.restoreAllMocks();
+      // Restore Nest's default static logger (the failure test installs a capturing one).
+      Logger.overrideLogger(true);
       await Promise.all(apps.splice(0).map(a => a.close()));
     });
 
@@ -135,6 +139,7 @@ describe.skipIf(!envelopeSupported() || !argon2Supported())(
       const pem = ed25519Pair().privateKey;
       const sealedPem = await sealWith(k, pem, SIGNING_CONTEXT);
       const pepper = randomBytes(32);
+      const pepperCopy = Buffer.from(pepper);
       const sealedPepper = await sealWith(k, pepper, PEPPER_CONTEXT);
       let opened: Buffer | undefined;
       const app = await boot(appModule(k, sealedPem, sealedPepper, { onPepper: b => (opened = b) }));
@@ -147,10 +152,17 @@ describe.skipIf(!envelopeSupported() || !argon2Supported())(
       const passwords = app.get(PasswordService);
       const hash = await passwords.hash(PASSWORD);
       expect(hash).toContain(',pv=p1$');
+      // Zeroing came after the copy: an independent hasher with the real pepper verifies it.
+      const reference = createPasswordHasher({
+        ...FAST,
+        peppers: [{ id: 'p1', secret: pepperCopy, current: true }],
+      });
+      expect(await reference.verify(hash, PASSWORD)).toBe(true);
       app.get(Users).hash = hash;
 
       const http = app.getHttpServer();
       const bad = await request(http).post('/login').send({ password: 'wrong password!' });
+      expect(bad.status).toBe(201);
       expect(bad.body).toEqual({ error: 'bad' });
 
       const login = await request(http).post('/login').send({ password: PASSWORD }).expect(201);
@@ -175,7 +187,7 @@ describe.skipIf(!envelopeSupported() || !argon2Supported())(
         ],
       })
       class NoEnvelope {}
-      await expect(boot(NoEnvelope)).rejects.toThrow();
+      await expect(boot(NoEnvelope)).rejects.toThrow(/ENVELOPE|resolve dependencies/);
     });
 
     it('a signing key opened with the wrong context fails boot without logging key material', async () => {
