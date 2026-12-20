@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5, 6a and 6b (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying; phase 6b: `@mik3dev/auth-envelope`, envelope encryption with AES-KW or X-Wing KEKs) are done.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5, 6a, 6b and 7a (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying; phase 6b: `@mik3dev/auth-envelope`, envelope encryption with AES-KW or X-Wing KEKs; phase 7a: `EnvelopeModule` / `PasswordModule` on the `/envelope` and `/password` subpaths, spec `docs/superpowers/specs/2026-12-20-phase7a-nest-modules-design.md`) are done.
 
 ## Commands
 
@@ -13,12 +13,13 @@ Node 24 for development (`.nvmrc`; runtime floor `>=22.12.0`). A fresh shell may
 ```bash
 pnpm install --frozen-lockfile
 pnpm lint && pnpm typecheck && pnpm test   # also run by the husky pre-commit hook
-pnpm build                                  # tsdown dual ESM/CJS build of both packages -> packages/*/dist
+pnpm test:scripts                           # node --test scripts/*.test.mjs (check-dist-imports)
+pnpm build                                  # tsdown dual ESM/CJS build of every package -> packages/*/dist
 pnpm --filter @mik3dev/auth-crypto check:package   # publint + attw + every dist import is a declared dep
 pnpm --filter @mik3dev/nestjs-auth check:package   # same, for the Nest package
 pnpm --filter @mik3dev/auth-password check:package  # same, for the password package
 pnpm --filter @mik3dev/auth-envelope check:package  # same, for the envelope package
-pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps against the built dist; build first
+pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps + floor smokes against the built dist; build first
 pnpm audit --prod --audit-level high        # blocking in CI
 
 # single test file / test name (from the package dir)
@@ -37,6 +38,8 @@ Four packages:
 - `nestjs-auth/src` has two dynamic modules, both built the same way:
   - `AuthenticationModule` is the **issuer**. It issues sessions (`AuthenticationService.issueSession` / `refreshSession` / `revokeSession` / `revokeAllSessions` / `revokeAccessToken`) and serves `GET /.well-known/jwks.json`.
   - `AuthenticationClientModule` is the **resource server**. It only validates tokens, using local `keys` or a remote `jwksUrl`.
+- `nestjs-auth` subpaths (phase 7a, tsdown entries `index` / `envelope` / `password`, exports map `import`/`require` + types each): `@mik3dev/nestjs-auth/envelope` (`src/envelope/`: `EnvelopeModule.register` / `registerAsync` -> frozen `Envelope` under the exported Symbol `ENVELOPE`, `@InjectEnvelope()`) and `@mik3dev/nestjs-auth/password` (`src/password/`: `PasswordModule` -> `PasswordService` by class token; `verifyAndRehash` = `{ ok: false }` | `{ ok: true, newHash? }` (newHash only when `needsRehash`), never calls `verifyDummy`). Both global + single registration. `@mik3dev/auth-envelope` / `@mik3dev/auth-password` are **optional peers** (`workspace:^`, devDeps `workspace:*`), statically imported only by their subpath, never by the root entry (the Node 22.12.0 compat apps import the root with both absent). PasswordModule: unknown top-level keys fail (`hasher` / `policy` / `breachCheck`, own props); policy snapshotted (arrays copied + frozen) and validated at boot by one `checkPassword` without network; `breachCheck` default off, `{}` = HIBP fail-open; resolved options are never a provider; `registerAsync` zeroes every Buffer / Uint8Array pepper secret of the factory result after the hasher copies it, also on boot failure (`register()` never mutates input). Specs below 24.7.0 skip by probe and `vitest.config.ts` drops `src/envelope/**` / `src/password/**` from coverage there.
+- `scripts/check-dist-imports.mjs` checks every dist entry of the exports map and follows its relative imports (shared chunks included): an optional peer is allowed statically only from the entry that owns it (`OWNERS`: `envelope` -> `@mik3dev/auth-envelope`, `password` -> `@mik3dev/auth-password`), elsewhere only as dynamic `import()`; a relative import whose file is missing fails. Tests: `pnpm test:scripts`.
 
 How the modules are built:
 - Both modules are `global: true` (like the Passport strategies they replaced), so guards work in feature modules that do not import them. There is no toggle.
@@ -80,7 +83,7 @@ Token rules (security-critical, keep consistent across files):
 - Guard tests run real `jose` signing/verification; token crafting helpers are in `__fixtures__/tokens.ts` (`signRaw`, `claims`). Don't mock jose.
 - Keys are generated at runtime (`__fixtures__/keys.ts`). Never commit or print key material.
 - `auth.integration.spec.ts` boots real Nest apps with supertest: a resource server validating against the issuer's live JWKS over http (`allowInsecureJwksUrl: true`), a `MemoryKeyStore` rotation with a fake clock (counting JWKS hits), ES256/RS256 interop and an unreachable `jwksUrl`.
-- `tests/compat-nest11` installs the lib as an injected copy. `tests/compat-nest12` ends up symlinked under pnpm 12. That is why `scripts/check-dist-imports.mjs` and the same-`@nestjs/core` realpath assertions exist. Both run the shared `tests/fixtures` (Ed25519 issuer + client in one app).
+- `tests/compat-nest11` installs the lib as an injected copy. `tests/compat-nest12` ends up symlinked under pnpm 12. That is why `scripts/check-dist-imports.mjs` and the same-`@nestjs/core` realpath assertions exist. Both run the shared `tests/fixtures` (Ed25519 issuer + client in one app) and must **not** depend on `@mik3dev/auth-envelope` / `@mik3dev/auth-password` (root entry with the optional peers absent). `tests/compat-modules-nest11` (CJS) / `-nest12` (ESM) depend (injected) on the lib and both peers and run `tests/fixtures/modules.cjs` (EnvelopeModule + PasswordModule + issuer with a sealed key and pepper, login, guarded route); pnpm may give the injected lib its own copy of a workspace peer, so they compare peer versions, not realpaths.
 
 ## Toolchain gotchas
 
@@ -92,7 +95,7 @@ Token rules (security-critical, keep consistent across files):
   - `blockExoticSubdeps`
   - `strictDepBuilds` (`@swc/core` build denied)
   - `autoInstallPeers: false`: peers are installed only where declared, so `vite` (vitest's peer) is a devDependency of both packages and the optional peer `@nestjs/websockets` is a devDependency of nestjs-auth only. `check-dist-imports.mjs` accepts an optional peer only as a dynamic `import()`. The compat apps also depend on `@nestjs/websockets` of their major.
-- Node floors differ: the repo floor is `>=22.12.0`, but `auth-password` and `auth-envelope` need `>=24.7.0`. In CI the Node 22 matrix job skips their tests (`--filter "!@mik3dev/auth-password" --filter "!@mik3dev/auth-envelope"`); the `runtime-floor` job runs the Nest compat floor on 22.12.0, then `tests/auth-password-floor` (ESM + CJS smoke) and `tests/auth-crypto-ml-dsa-floor` (ESM ML-DSA-65 importKey / signJwt / verifyJwt over the built dist) and `tests/auth-envelope-floor` (ESM + CJS aes-kw / xwing seal, open, tamper over the built dist), all also run by `pnpm test:compat` and excluded from the Node 22 compat run, on 24.7.0.
+- Node floors differ: the repo floor is `>=22.12.0`, but `auth-password` and `auth-envelope` need `>=24.7.0`. In CI the Node 22 matrix job skips their tests (`--filter "!@mik3dev/auth-password" --filter "!@mik3dev/auth-envelope"`); the `runtime-floor` job runs the Nest compat floor on 22.12.0, then `tests/auth-password-floor` (ESM + CJS smoke) and `tests/auth-crypto-ml-dsa-floor` (ESM ML-DSA-65 importKey / signJwt / verifyJwt over the built dist) and `tests/auth-envelope-floor` (ESM + CJS aes-kw / xwing seal, open, tamper over the built dist), then `tests/compat-modules-nest11` / `-nest12`, all also run by `pnpm test:compat` and excluded from the Node 22 compat run (`--filter "!<name>"` + echo), on 24.7.0.
 - Peer ranges are `^11.0.0 || ^12.0.0`. Keep anything Nest-specific compatible with both.
 
 ## Repo rules
