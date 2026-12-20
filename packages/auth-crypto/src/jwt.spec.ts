@@ -7,7 +7,8 @@ import { TokenError } from './errors';
 import { signJwt, keyStoreResolver, localKeyResolver, verifyJwt, type VerifyOptions } from './jwt';
 import { importKey, type ManagedKey } from './keys';
 import { MemoryKeyStore } from './key-store';
-import { ecPem, ed25519Pem, rsaPem, type PemPair } from './__fixtures__/keys';
+import { ecPem, ed25519Pem, mlDsaPem, rsaPem, type PemPair } from './__fixtures__/keys';
+import { mlDsaSupported } from './ml-dsa';
 
 const ISS = 'https://issuer.test';
 const AUD = 'api';
@@ -16,6 +17,7 @@ function pemFor(alg: SigningAlgorithm): PemPair {
   if (alg === 'Ed25519') return ed25519Pem();
   if (alg === 'ES256') return ecPem('P-256');
   if (alg === 'ES384') return ecPem('P-384');
+  if (alg === 'ML-DSA-65') return mlDsaPem();
   return rsaPem(2048);
 }
 
@@ -118,13 +120,16 @@ describe('signJwt', () => {
 });
 
 describe('verifyJwt', () => {
-  it.each(SIGNING_ALGORITHMS)('verifyJwt: round-trips for %s', async alg => {
-    const key = await keyFor(alg);
-    const token = await sign(key);
-    const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
-    expect(payload.sub).toBe('u1');
-    expect(payload.iss).toBe(ISS);
-  });
+  it.each(SIGNING_ALGORITHMS.filter(a => a !== 'ML-DSA-65' || mlDsaSupported()))(
+    'verifyJwt: round-trips for %s',
+    async alg => {
+      const key = await keyFor(alg);
+      const token = await sign(key);
+      const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
+      expect(payload.sub).toBe('u1');
+      expect(payload.iss).toBe(ISS);
+    },
+  );
 
   it('verifyJwt: requires sub and exp', async () => {
     const key = await keyFor('Ed25519');
@@ -394,5 +399,43 @@ describe('typ', () => {
     const key = await keyFor('Ed25519');
     const out = await verifyTyp(key, await typToken(key, 'whatever'));
     expect(out.sub).toBe('u1');
+  });
+});
+
+describe('ML-DSA-65 tokens', () => {
+  it.runIf(mlDsaSupported())('signs and verifies an ML-DSA-65 token', async () => {
+    const key = await keyFor('ML-DSA-65');
+    const token = await signJwt(
+      key,
+      { sub: 'u1' },
+      {
+        issuer: ISS,
+        audience: AUD,
+        expiresIn: 60,
+        typ: 'at+jwt',
+      },
+    );
+    expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'ML-DSA-65', typ: 'at+jwt' });
+    const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
+    expect(payload.sub).toBe('u1');
+  });
+
+  it.runIf(mlDsaSupported())('rejects an ML-DSA-65 token against an Ed25519 key', async () => {
+    const mlKey = await keyFor('ML-DSA-65');
+    const edKey = await keyFor('Ed25519');
+    const token = await sign(mlKey);
+    // Same kid, Ed25519 key: the header alg must not select the verification algorithm.
+    const forgedKey = { ...edKey, kid: mlKey.kid } as ManagedKey;
+    await expect(
+      verifyJwt(
+        token,
+        localKeyResolver([forgedKey]),
+        opts(mlKey, { algorithms: SIGNING_ALGORITHMS }),
+      ),
+    ).rejects.toMatchObject({
+      name: 'TokenError',
+      // bind() throws a bare TokenError (no specific cause), not a jose or typ/key-resolution error.
+      cause: { name: 'TokenError' },
+    });
   });
 });

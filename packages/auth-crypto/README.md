@@ -2,7 +2,7 @@
 
 Framework-agnostic JWT key management and signing primitives built on [jose](https://github.com/panva/jose). No Nest dependency. Used by [`@mik3dev/nestjs-auth`](../nestjs-auth).
 
-Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`. `none`, `HS*` and the polymorphic `EdDSA` are never accepted.
+Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65` (post-quantum, Node >= 24.7). `none`, `HS*` and the polymorphic `EdDSA` are never accepted.
 
 ## Keys
 
@@ -26,6 +26,18 @@ const store = await StaticKeyStore.create([
 - Key states: `next` (published, does not sign yet), `active` (signs and verifies), `retiring` (verifies only). Removing a key revokes it.
 - RSA keys below 2048 bits are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })` creates an `active` and a `next` key; `rotate()` promotes `next`, retires the old key for `gracePeriodMs` and publishes a fresh `next`. A `retiring` key never keeps its `privateKey`. Keys live in memory only: lost on restart, not shared across instances.
+
+## Post-quantum signing (ML-DSA-65)
+
+`ML-DSA-65` (FIPS 204) is opt-in: Ed25519 stays the default. Give `importKey` / `StaticKeyStore` an ML-DSA PEM (or an `AKP` JWK) or `alg: 'ML-DSA-65'`, or use `MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs })`. `RemoteJwks` and the `@mik3dev/nestjs-auth` modules default `algorithms` to the whole allow-list, so they accept it unless restricted; `verifyJwt` has no default and requires `algorithms`.
+
+- Needs Node >= 24.7.0 **built with OpenSSL >= 3.5**. Anything else (including a Node linked to an older shared OpenSSL) fails the same capability probe with the same message: `ML-DSA-65 requires Node >= 24.7.0`. The probe checks what jose actually uses (node:crypto keys and their WebCrypto conversion); it runs on first use, never at import.
+- On Node < 24.7, an ML-DSA PEM without `alg` fails with a `KeyError`: `privateKey is not a valid PEM or JWK key` (or `publicKey ...`) where OpenSSL cannot parse it, `ML-DSA-65 requires Node >= 24.7.0` where it can (Node 22 builds with OpenSSL 3.5). Pass `alg: 'ML-DSA-65'` to always get the explicit message.
+- `RemoteJwks` skips an allowed ML-DSA-65 JWKS key that this Node cannot use (the other keys keep working) and calls `onRefreshError` once per refresh with the fixed `Error('ML-DSA-65 key skipped: requires Node >= 24.7.0')` (no kid, no key data). Keys skipped for other reasons stay silent.
+- Tokens are about 4.7 KB or more: send them in the `Authorization` header, not in cookies (4096-byte limit).
+- On Node 24.7.x the first ML-DSA sign or verify prints an `ExperimentalWarning`: Node's WebCrypto ML-DSA, which jose uses, is experimental.
+- The post-quantum guarantee only holds once no classical key is trusted: remove the classical keys from the issuer and set `algorithms: ['ML-DSA-65']` on verifiers. Until then, tokens under a classical key that is still published can be forged by a quantum attacker.
+- A key is only used with the alg it was imported for; an `ML-DSA-65` header against an Ed25519 key (and the reverse) is rejected.
 
 ## Signing and verifying
 
@@ -75,7 +87,7 @@ await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'
 | `maxStaleMs` | 1 h | Fail closed: after this long without a successful refresh the set is dropped and tokens are rejected until a refresh works |
 | `timeoutMs` | 5 s | Abort a slower fetch |
 | `maxBytes` | 64 KiB | Reject a larger body |
-| `onRefreshError` | none | Called when a fetch fails, also at cold start, at most once per cooldown. The error never contains the URL or response content |
+| `onRefreshError` | none | Called when a fetch fails, also at cold start, at most once per cooldown. The error never contains the URL or response content. Also called once per refresh with `ML-DSA-65 key skipped: requires Node >= 24.7.0` when an allowed ML-DSA-65 key is skipped on a Node without ML-DSA |
 
 Notes:
 

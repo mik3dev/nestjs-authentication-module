@@ -1,5 +1,5 @@
 /** Single source of truth: signing algorithm -> key type, curve and minimum size. */
-export const SIGNING_ALGORITHMS = ['Ed25519', 'ES256', 'ES384', 'PS256', 'RS256'] as const;
+export const SIGNING_ALGORITHMS = ['Ed25519', 'ES256', 'ES384', 'PS256', 'RS256', 'ML-DSA-65'] as const;
 export type SigningAlgorithm = (typeof SIGNING_ALGORITHMS)[number];
 
 /** RFC 9864 fully-specified identifier (not the deprecated polymorphic `EdDSA`). */
@@ -13,7 +13,7 @@ export const KEY_STATUSES: readonly KeyStatus[] = ['next', 'active', 'retiring']
 
 export interface AlgorithmSpec {
   /** node:crypto `asymmetricKeyType` the alg requires. */
-  readonly keyType: 'ed25519' | 'ec' | 'rsa';
+  readonly keyType: 'ed25519' | 'ec' | 'rsa' | 'ml-dsa-65';
   /** Required EC curve in node:crypto naming (EC algs only). */
   readonly curve?: string;
   /** Matching JWK `crv` (EC algs only). */
@@ -26,6 +26,7 @@ export const ALGORITHM_SPECS: Readonly<Record<SigningAlgorithm, AlgorithmSpec>> 
   ES384: { keyType: 'ec', curve: 'secp384r1', jwkCurve: 'P-384' },
   PS256: { keyType: 'rsa' },
   RS256: { keyType: 'rsa' },
+  'ML-DSA-65': { keyType: 'ml-dsa-65' },
 };
 
 export function isSigningAlgorithm(value: unknown): value is SigningAlgorithm {
@@ -39,6 +40,7 @@ export function inferAlgorithm(
 ): SigningAlgorithm | undefined {
   if (keyType === 'ed25519') return 'Ed25519';
   if (keyType === 'rsa') return 'RS256';
+  if (keyType === 'ml-dsa-65') return 'ML-DSA-65';
   if (keyType === 'ec') {
     return SIGNING_ALGORITHMS.find(
       a => ALGORITHM_SPECS[a].keyType === 'ec' && ALGORITHM_SPECS[a].curve === curve,

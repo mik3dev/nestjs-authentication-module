@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { ed25519Pem, rsaPem } from './__fixtures__/keys';
+import { ed25519Pem, mlDsaPem, rsaPem } from './__fixtures__/keys';
+import { mlDsaSupported } from './ml-dsa';
 import { importKey } from './keys';
 import { signJwt, verifyJwt } from './jwt';
 import { KeyError, TokenError } from './errors';
@@ -567,6 +568,144 @@ describe('RemoteJwks', () => {
       await expect(
         verifyJwt(foreign, remote.resolver, { ...options, algorithms: ['RS256'] }),
       ).rejects.toBeInstanceOf(TokenError);
+    });
+  });
+  describe('ML-DSA-65', () => {
+    const mlDsaJwk = async (kid: string) => {
+      const pair = mlDsaPem();
+      const signer = await importKey({ privateKey: pair.privateKey, alg: 'ML-DSA-65', kid });
+      return { signer, jwk: { ...signer.publicJwk, kid } as PublicJwkJson };
+    };
+    const claimsOptions = { issuer: 'iss', audience: 'aud' };
+
+    it.runIf(mlDsaSupported())('verifies an ML-DSA-65 token from a fetched JWKS', async () => {
+      const { signer, jwk } = await mlDsaJwk('m1');
+      const { remote } = await setup([jwk]);
+      const token = await signJwt(signer, { sub: 'u1' }, { ...claimsOptions, expiresIn: 60 });
+      await expect(
+        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['ML-DSA-65'] }),
+      ).resolves.toMatchObject({ sub: 'u1' });
+    });
+
+    it.runIf(mlDsaSupported())('skips a JWKS entry carrying priv', async () => {
+      const { jwk } = await mlDsaJwk('m1');
+      const edSigner = await importKey({ privateKey: ed25519Pem().privateKey, kid: 'k1' });
+      const sibling = { ...edSigner.publicJwk, kid: 'k1' } as PublicJwkJson;
+      // `priv: 'AAAA'` is intentionally not a valid key: the entry is skipped by the private-member check.
+      const { remote } = await setup([{ ...jwk, priv: 'AAAA' }, sibling]);
+      // Per-entry skip: the valid sibling still resolves, the priv entry's kid is unknown.
+      const token = await signJwt(edSigner, { sub: 'u1' }, { ...claimsOptions, expiresIn: 60 });
+      await expect(
+        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['Ed25519'] }),
+      ).resolves.toMatchObject({ sub: 'u1' });
+      await expect(remote.resolver(header('m1', 'ML-DSA-65'))).rejects.toMatchObject({
+        name: 'TokenError',
+        cause: { name: 'UnknownKid' },
+      });
+    });
+
+    it.runIf(mlDsaSupported())('skips an AKP key whose alg is not in algorithms', async () => {
+      const { jwk } = await mlDsaJwk('m1');
+      const { remote } = await setup([jwk, await publishedJwk(ed25519Pem(), 'k1')], {
+        algorithms: ['Ed25519'],
+      });
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+      await expect(remote.resolver(header('m1', 'ML-DSA-65'))).rejects.toMatchObject({
+        cause: { name: 'AlgorithmNotAllowed' },
+      });
+    });
+
+    it.runIf(mlDsaSupported())(
+      'skips the AKP key in the cache when ML-DSA-65 is not in algorithms',
+      async () => {
+        const { jwk } = await mlDsaJwk('m1');
+        const { remote } = await setup([jwk, await publishedJwk(ed25519Pem(), 'k1')], {
+          algorithms: ['Ed25519', 'ES256'],
+        });
+        await remote.resolver(header('k1'));
+        await expect(remote.resolver(header('m1', 'Ed25519'))).rejects.toMatchObject({
+          cause: { name: 'UnknownKid' },
+        });
+      },
+    );
+
+    // Needs no ML-DSA support: only the header names ML-DSA-65, the JWKS holds an Ed25519 key.
+    it('rejects a token whose header alg ML-DSA-65 maps to an Ed25519 kid', async () => {
+      const { remote } = await setup();
+      await expect(remote.resolver(header('k1', 'ML-DSA-65'))).rejects.toMatchObject({
+        name: 'TokenError',
+        cause: { name: 'AlgorithmMismatch' },
+      });
+    });
+
+    it.runIf(mlDsaSupported())(
+      'rejects an Ed25519-header token whose kid maps to an ML-DSA-65 key',
+      async () => {
+        const { jwk } = await mlDsaJwk('m1');
+        const { remote } = await setup([jwk]);
+        await expect(remote.resolver(header('m1', 'Ed25519'))).rejects.toMatchObject({
+          name: 'TokenError',
+          cause: { name: 'AlgorithmMismatch' },
+        });
+      },
+    );
+
+    it.runIf(mlDsaSupported())('a 3-key ML-DSA-65 JWKS fits under the 64 KiB cap', async () => {
+      const keys = await Promise.all(
+        ['m1', 'm2', 'm3'].map(async kid => (await mlDsaJwk(kid)).jwk),
+      );
+      const size = Buffer.byteLength(JSON.stringify({ keys }));
+      expect(size).toBeLessThan(65_536);
+      const { remote } = await setup(keys);
+      for (const kid of ['m1', 'm2', 'm3']) {
+        await expect(remote.resolver(header(kid, 'ML-DSA-65'))).resolves.toMatchObject({
+          type: 'public',
+        });
+      }
+    });
+
+    it.runIf(!mlDsaSupported())(
+      'an ML-DSA key in the JWKS is skipped, Ed25519 keys still verify',
+      async () => {
+        const akp = { kty: 'AKP', alg: 'ML-DSA-65', kid: 'm1', pub: 'AAAA' };
+        const { remote } = await setup([akp, await publishedJwk()]);
+        await expect(remote.resolver(header('k1'))).resolves.toMatchObject({ type: 'public' });
+        await expect(remote.resolver(header('m1', 'ML-DSA-65'))).rejects.toBeInstanceOf(TokenError);
+      },
+    );
+
+    it.runIf(!mlDsaSupported())(
+      'reports skipped ML-DSA keys to onRefreshError once per refresh, with a fixed message',
+      async () => {
+        const onRefreshError = vi.fn();
+        const akp = (kid: string) => ({ kty: 'AKP', alg: 'ML-DSA-65', kid, pub: 'AAAA' });
+        const { remote, advance } = await setup([akp('m1'), akp('m2'), await publishedJwk()], {
+          onRefreshError,
+        });
+        await expect(remote.resolver(header('k1'))).resolves.toMatchObject({ type: 'public' });
+        expect(onRefreshError).toHaveBeenCalledTimes(1);
+        const [error] = onRefreshError.mock.calls[0] as [Error];
+        expect(error).toBeInstanceOf(Error);
+        expect(error.message).toBe('ML-DSA-65 key skipped: requires Node >= 24.7.0');
+        expect(JSON.stringify([error.message, error.cause])).not.toMatch(/m1|m2|AAAA/);
+        advance(30_000);
+        await expect(remote.resolver(header('unknown'))).rejects.toBeInstanceOf(TokenError);
+        expect(onRefreshError).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('does not report keys skipped for other reasons', async () => {
+      const onRefreshError = vi.fn();
+      const akp = { kty: 'AKP', alg: 'ML-DSA-65', kid: 'm1', pub: 'AAAA' };
+      const { remote } = await setup(
+        [akp, { kty: 'OKP', alg: 'Ed25519', kid: 'bad' }, await publishedJwk()],
+        {
+          algorithms: ['Ed25519'],
+          onRefreshError,
+        },
+      );
+      await expect(remote.resolver(header('k1'))).resolves.toMatchObject({ type: 'public' });
+      expect(onRefreshError).not.toHaveBeenCalled();
     });
   });
 });

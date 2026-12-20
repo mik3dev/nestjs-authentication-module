@@ -24,6 +24,7 @@ import { MemoryTokenRevocationStore } from './sessions/token-revocation-store';
 import type { JwtPayload } from './interfaces';
 import { clientOptions, rsaPair, serverOptions, type PemPair } from './__fixtures__/keys';
 import { claims, signRaw } from './__fixtures__/tokens';
+import { mlDsaSupported } from './__fixtures__/ml-dsa';
 
 @Public()
 @Controller()
@@ -289,7 +290,10 @@ async function startIssuer(
   return { app, jwksUrl, hits: () => hits };
 }
 
-const clientModule = (jwksUrl: string, algorithms?: ('ES256' | 'RS256' | 'Ed25519')[]) => {
+const clientModule = (
+  jwksUrl: string,
+  algorithms?: ('ES256' | 'RS256' | 'Ed25519' | 'ML-DSA-65')[],
+) => {
   @Module({
     imports: [
       AuthenticationClientModule.register({
@@ -781,5 +785,49 @@ describe('issuer and resource server in one app', () => {
     })
     class BothOn {}
     await expect(start(BothOn)).rejects.toThrow(/both install the global guard/);
+  });
+});
+
+describe.runIf(mlDsaSupported())('ML-DSA-65 issuer', () => {
+  let issuer: Awaited<ReturnType<typeof startIssuer>>;
+  let clientDefault: INestApplication;
+  let clientEd: INestApplication;
+
+  beforeAll(async () => {
+    const keyStore = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 60_000 });
+    @Module({
+      imports: [
+        AuthenticationModule.register({
+          keyStore,
+          issuer: 'test-issuer',
+          audience: 'test-audience',
+          accessTokenExpiresIn: '15m',
+          refreshTokenExpiresIn: '7d',
+        }),
+      ],
+    })
+    class MlDsaIssuerApp {}
+    issuer = await startIssuer(MlDsaIssuerApp);
+    clientDefault = await start(clientModule(issuer.jwksUrl));
+    clientEd = await start(clientModule(issuer.jwksUrl, ['Ed25519']));
+  });
+  afterAll(async () => {
+    await clientDefault.close();
+    await clientEd.close();
+    await issuer.app.close();
+  });
+
+  it('issuer signs ML-DSA-65 and a client validates it over the live JWKS', async () => {
+    const token = await accessToken(issuer.app.get(AuthenticationService), 'u1');
+    expect(JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString())).toMatchObject({
+      alg: 'ML-DSA-65',
+    });
+    const res = await get(clientDefault, '/orders', token).expect(200);
+    expect(res.body).toEqual({ owner: 'u1' });
+  });
+
+  it("a client with algorithms ['Ed25519'] rejects the ML-DSA token", async () => {
+    const token = await accessToken(issuer.app.get(AuthenticationService), 'u1');
+    await get(clientEd, '/orders', token).expect(401);
   });
 });

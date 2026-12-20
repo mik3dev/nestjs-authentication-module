@@ -4,7 +4,7 @@
 
 JWT authentication for NestJS services: an **issuer** module that signs and validates tokens and publishes a JWKS, and a **resource-server** module that only validates them.
 
-- Ed25519 by default (also ES256, ES384, PS256, RS256), built on [jose](https://github.com/panva/jose) through [`@mik3dev/auth-crypto`](../auth-crypto)
+- Ed25519 by default (also ES256, ES384, PS256, RS256, and opt-in ML-DSA-65), built on [jose](https://github.com/panva/jose) through [`@mik3dev/auth-crypto`](../auth-crypto)
 - Sessions: short-lived `at+jwt` access tokens plus opaque, single-use refresh tokens with rotation and reuse detection
 - Logout, `revokeAllSessions` and optional access-token revocation by `jti`
 - Key rotation without downtime: a `next` key is published before it signs
@@ -223,6 +223,17 @@ await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiri
 
 Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
 
+#### Post-quantum signing (ML-DSA-65)
+
+Opt-in on the issuer: use a key with `alg: 'ML-DSA-65'` (PEM or `AKP` JWK) in `keys`, or `MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs })`. Ed25519 stays the default.
+
+- **Node >= 24.7.0 (OpenSSL >= 3.5) on the issuer and on every resource server before you rotate.** A client on an older Node cannot verify ML-DSA tokens; clients accept `ML-DSA-65` by default, so restrict `algorithms` only to opt out.
+- Tokens are about 4.7 KB or more: use the `Authorization` header. With a cookie extractor the issuer logs a boot warning (`ML-DSA-65 access tokens are about 4.7 KB or more, above the 4096-byte cookie limit; prefer the Authorization header`).
+- Migration with `StaticKeyStore`: add the ML-DSA key as `status: 'next'` and deploy; once every client has refreshed its JWKS (>= 15 minutes, see the runbook above) and runs Node >= 24.7, promote it to `active` and set the old key `retiring`.
+- To get the post-quantum guarantee after migrating, remove the classical keys from the issuer and set `algorithms: ['ML-DSA-65']` on clients. Until then, a classical key that is still published can be used by a quantum attacker to forge tokens.
+- A client with `jwksUrl` on a Node without ML-DSA skips the ML-DSA key (its tokens get 401, the other keys keep working) and logs a warn once per JWKS refresh: `JWKS refresh failed: ML-DSA-65 key skipped: requires Node >= 24.7.0` (the `RemoteJwks` `onRefreshError` signal).
+- On Node 24.7.x the first ML-DSA sign or verify prints an `ExperimentalWarning` (Node's WebCrypto ML-DSA is experimental).
+
 ## Resource server
 
 ```typescript
@@ -408,7 +419,8 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 
 - `issuer` or `audience` is missing or empty (otherwise the `iss`/`aud` checks would be silently skipped)
 - both or neither of `keys` / `keyStore` (issuer) or `keys` / `jwksUrl` (client) are set
-- a key is not a valid PEM or JWK, does not match its `alg`, uses an algorithm outside the allow-list (`Ed25519`, `ES256`, `ES384`, `PS256`, `RS256`), or is an RSA key shorter than 2048 bits (2048 to 3071 bits is accepted with a boot warning)
+- a key is not a valid PEM or JWK, does not match its `alg`, uses an algorithm outside the allow-list (`Ed25519`, `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65`), or is an RSA key shorter than 2048 bits (2048 to 3071 bits is accepted with a boot warning)
+- an ML-DSA-65 key on a Node without ML-DSA (`ML-DSA-65 requires Node >= 24.7.0`). An ML-DSA PEM without `alg` on such a Node fails as `privateKey is not a valid PEM or JWK key` (or `publicKey ...`) when its OpenSSL cannot parse ML-DSA, and with the gate message when it can (Node 22 builds with OpenSSL 3.5); set `alg: 'ML-DSA-65'` (or use an `AKP` JWK) to always get the gate message
 - the issuer has no single `active` key with a `privateKey`, or two keys share a `kid`, or one key is configured under two kids
 - `AuthenticationModule` or `AuthenticationClientModule` is registered more than once in the application
 - `globalGuard` is not a boolean (`globalGuard must be a boolean`), `extractors` is not a non-empty array of functions (`extractors must be a non-empty array of functions`; a sparse array fails too), or `validateUser` is not a function (`validateUser must be a function`)

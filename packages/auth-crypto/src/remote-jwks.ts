@@ -3,6 +3,7 @@ import { isSigningAlgorithm, SIGNING_ALGORITHMS, type SigningAlgorithm } from '.
 import { KeyError, TokenError } from './errors';
 import { PRIVATE_MEMBERS } from './jwk-members';
 import { importKey } from './keys';
+import { ML_DSA_GATE_MESSAGE } from './ml-dsa';
 import type { JwsHeaderLike, KeyResolver } from './jwt';
 
 export interface RemoteJwksOptions {
@@ -25,7 +26,9 @@ export interface RemoteJwksOptions {
   /**
    * Called when a fetch fails, whether or not cached keys keep being served, so an unreachable
    * or wrong URL is visible at cold start too (at most once per cooldown). The error never
-   * carries response content or the URL.
+   * carries response content or the URL. Also called once per refresh, with the fixed message
+   * `ML-DSA-65 key skipped: requires Node >= 24.7.0`, when the set holds an allowed ML-DSA-65 key
+   * this Node cannot use; the other keys are still served.
    */
   onRefreshError?: (error: unknown) => void;
   /**
@@ -55,6 +58,12 @@ function fetchFailure(message: string, cause?: unknown): Error {
   const name = (cause as { name?: unknown } | undefined)?.name;
   return new Error(message, { cause: { name: typeof name === 'string' ? name : 'Error' } });
 }
+
+/** importJwk's result for an allowed ML-DSA-65 key that this Node cannot use. */
+const ML_DSA_UNSUPPORTED = Symbol('ML_DSA_UNSUPPORTED');
+
+/** Fixed message: no kid, no key data. */
+const mlDsaSkippedError = () => new Error('ML-DSA-65 key skipped: requires Node >= 24.7.0');
 
 /** NaN and non-positive values would silently disable the limit they configure. */
 function positive(name: string, value: number | undefined, fallback: number): number {
@@ -173,11 +182,7 @@ export class RemoteJwks {
       .catch((error: unknown) => {
         // Keep serving a stale key set if we have one; fail only when there is none.
         // The operator hears about it either way (once per attempt, hence once per cooldown).
-        try {
-          this.onRefreshError(error);
-        } catch {
-          // A faulty callback must not change key resolution.
-        }
+        this.reportError(error);
         if (this.keys.size === 0) throw jwksUnavailable();
       })
       .finally(() => {
@@ -200,9 +205,11 @@ export class RemoteJwks {
 
     const usable = new Map<string, CachedKey>();
     const duplicates = new Set<string>();
+    let mlDsaSkipped = false;
     for (const jwk of parsed.keys as unknown[]) {
       const entry = await this.importJwk(jwk);
-      if (entry === undefined) continue;
+      if (entry === ML_DSA_UNSUPPORTED) mlDsaSkipped = true;
+      if (entry === undefined || entry === ML_DSA_UNSUPPORTED) continue;
       if (usable.has(entry.kid) || duplicates.has(entry.kid)) {
         // Which of two keys under one kid is right is unknowable: refuse the kid.
         duplicates.add(entry.kid);
@@ -211,12 +218,27 @@ export class RemoteJwks {
         usable.set(entry.kid, entry.key);
       }
     }
+    // Without this signal, tokens under the skipped ML-DSA key would only fail as an unknown kid.
+    if (mlDsaSkipped) this.reportError(mlDsaSkippedError());
     if (usable.size === 0) throw fetchFailure('JWKS has no usable keys');
     return usable;
   }
 
-  /** Returns undefined for any key that must be skipped; never throws on a bad key. */
-  private async importJwk(jwk: unknown): Promise<{ kid: string; key: CachedKey } | undefined> {
+  private reportError(error: unknown): void {
+    try {
+      this.onRefreshError(error);
+    } catch {
+      // A faulty callback must not change key resolution.
+    }
+  }
+
+  /**
+   * Returns undefined for any key that must be skipped (ML_DSA_UNSUPPORTED for an allowed ML-DSA
+   * key this Node cannot use); never throws on a bad key.
+   */
+  private async importJwk(
+    jwk: unknown,
+  ): Promise<{ kid: string; key: CachedKey } | typeof ML_DSA_UNSUPPORTED | undefined> {
     if (!isRecord(jwk)) return undefined;
     const { kid, alg } = jwk;
     if (typeof kid !== 'string' || kid === '') return undefined;
@@ -232,7 +254,10 @@ export class RemoteJwks {
     try {
       const managed = await importKey({ publicKey: JSON.stringify(jwk), alg });
       return { kid, key: { alg: managed.alg, publicKey: managed.publicKey } };
-    } catch {
+    } catch (error) {
+      if (error instanceof KeyError && error.message === ML_DSA_GATE_MESSAGE) {
+        return ML_DSA_UNSUPPORTED;
+      }
       return undefined;
     }
   }

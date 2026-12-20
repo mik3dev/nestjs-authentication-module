@@ -1,17 +1,25 @@
-import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { calculateJwkThumbprint } from 'jose';
 import { describe, expect, it } from 'vitest';
-import { ecPem, ed25519Pem, rsaPem, toJwkJson } from './__fixtures__/keys';
-import { DEFAULT_ALGORITHM, SIGNING_ALGORITHMS } from './algorithms';
+import { ecPem, ed25519Pem, mlDsaPem, mlDsaSeedPem, rsaPem, toJwkJson } from './__fixtures__/keys';
+import { DEFAULT_ALGORITHM, inferAlgorithm, SIGNING_ALGORITHMS } from './algorithms';
 import { KeyError } from './errors';
 import { importKey } from './keys';
+import { mlDsaSupported } from './ml-dsa';
 
 const rsa2048 = rsaPem(2048);
 const rsa3072 = rsaPem(3072);
 
 describe('algorithms', () => {
   it('has the exact allow-list and Ed25519 default', () => {
-    expect([...SIGNING_ALGORITHMS]).toEqual(['Ed25519', 'ES256', 'ES384', 'PS256', 'RS256']);
+    expect([...SIGNING_ALGORITHMS]).toEqual([
+      'Ed25519',
+      'ES256',
+      'ES384',
+      'PS256',
+      'RS256',
+      'ML-DSA-65',
+    ]);
     expect(DEFAULT_ALGORITHM).toBe('Ed25519');
   });
 });
@@ -284,4 +292,110 @@ describe('importKey: private key material in publicKey', () => {
       await expect(importKey({ ...pair, kid: 'x'.repeat(256) })).resolves.toBeDefined();
     });
   });
+});
+
+const GATE_MESSAGE = 'ML-DSA-65 requires Node >= 24.7.0';
+const GATE = /ML-DSA-65 requires Node >= 24\.7\.0/;
+
+describe('ML-DSA-65 keys', () => {
+  it.runIf(mlDsaSupported())('imports an ML-DSA-65 private PEM and infers alg', async () => {
+    const key = await importKey({ privateKey: mlDsaPem().privateKey });
+    expect(key.alg).toBe('ML-DSA-65');
+    expect(key.publicJwk.kty).toBe('AKP');
+    expect(key.publicJwk).toHaveProperty('pub');
+    expect(key.publicJwk).not.toHaveProperty('priv');
+    expect(key.privateKey).toBeDefined();
+  });
+
+  it.runIf(mlDsaSupported())('imports an AKP public JWK', async () => {
+    const pair = mlDsaPem();
+    const jwk = toJwkJson(createPublicKey(pair.publicKey));
+    const key = await importKey({ publicKey: jwk });
+    expect(key.alg).toBe('ML-DSA-65');
+    expect(key.privateKey).toBeUndefined();
+    const fromPem = await importKey({ publicKey: pair.publicKey });
+    expect(key.kid).toBe(fromPem.kid);
+  });
+
+  it.runIf(mlDsaSupported())('kid is the RFC 7638 thumbprint', async () => {
+    const key = await importKey({ privateKey: mlDsaPem().privateKey });
+    const { kty, alg, pub } = key.publicJwk as unknown as Record<string, string>;
+    expect(key.kid).toBe(await calculateJwkThumbprint({ kty, alg, pub }));
+  });
+
+  it.runIf(mlDsaSupported())('refuses a publicKey JWK carrying priv', async () => {
+    const privJwk = toJwkJson(createPrivateKey(mlDsaPem().privateKey));
+    await expect(importKey({ publicKey: privJwk })).rejects.toThrow(
+      'publicKey must be a public key; it contains private key material',
+    );
+  });
+
+  it.runIf(mlDsaSupported())('rejects alg ML-DSA-65 with an Ed25519 key', async () => {
+    await expect(
+      importKey({ privateKey: ed25519Pem().privateKey, alg: 'ML-DSA-65' }),
+    ).rejects.toThrow('key does not match alg ML-DSA-65');
+  });
+
+  it.runIf(mlDsaSupported())('rejects alg Ed25519 with an ML-DSA key', async () => {
+    await expect(importKey({ privateKey: mlDsaPem().privateKey, alg: 'Ed25519' })).rejects.toThrow(
+      'key does not match alg Ed25519',
+    );
+  });
+
+  it.runIf(!mlDsaSupported())('importKey of an AKP JWK throws the gate message', async () => {
+    const akp = JSON.stringify({ kty: 'AKP', alg: 'ML-DSA-65', pub: 'AAAA' });
+    await expect(importKey({ publicKey: akp })).rejects.toThrow(GATE);
+    await expect(importKey({ privateKey: akp })).rejects.toThrow(GATE);
+  });
+
+  it.runIf(!mlDsaSupported())(
+    "importKey({ alg: 'ML-DSA-65' }) throws the gate message",
+    async () => {
+      await expect(
+        importKey({ privateKey: ed25519Pem().privateKey, alg: 'ML-DSA-65' }),
+      ).rejects.toThrow(GATE);
+    },
+  );
+
+  it('inferAlgorithm maps ml-dsa-65 to ML-DSA-65', () => {
+    expect(inferAlgorithm('ml-dsa-65', undefined)).toBe('ML-DSA-65');
+  });
+
+  it.runIf(mlDsaSupported())('imports a seed-form ML-DSA-65 PEM', async () => {
+    const key = await importKey({ privateKey: mlDsaSeedPem() });
+    expect(key.alg).toBe('ML-DSA-65');
+  });
+
+  it.runIf(mlDsaSupported())('refuses another ML-DSA parameter set (ml-dsa-44)', async () => {
+    const { privateKey } = generateKeyPairSync('ml-dsa-44', {
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    await expect(importKey({ privateKey })).rejects.toThrow(
+      new KeyError('key type or curve is not supported'),
+    );
+  });
+
+  it.runIf(!mlDsaSupported())(
+    'an ML-DSA PEM without alg fails with a KeyError, never a raw Error',
+    async () => {
+      const pem = mlDsaSeedPem();
+      // OpenSSL >= 3.5 (Node 22.20+) parses ML-DSA although this Node has no key type for it.
+      let parseable = true;
+      try {
+        createPrivateKey(pem);
+      } catch {
+        parseable = false;
+      }
+      const error = await importKey({ privateKey: pem }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(KeyError);
+      expect((error as Error).message).toBe(
+        parseable ? GATE_MESSAGE : 'privateKey is not a valid PEM or JWK key',
+      );
+      if (parseable) {
+        const publicKey = createPublicKey(pem).export({ type: 'spki', format: 'pem' }) as string;
+        await expect(importKey({ publicKey })).rejects.toThrow(new KeyError(GATE_MESSAGE));
+      }
+    },
+  );
 });

@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
+import { createPrivateKey, createPublicKey, type JsonWebKey, type KeyObject } from 'node:crypto';
 import { calculateJwkThumbprint } from 'jose';
 import {
   ALGORITHM_SPECS,
@@ -12,6 +12,7 @@ import {
 } from './algorithms';
 import { KeyError } from './errors';
 import { PRIVATE_MEMBERS, PUBLIC_MEMBERS } from './jwk-members';
+import { assertMlDsaSupported } from './ml-dsa';
 
 export interface KeyInput {
   /** PEM (PKCS#8) or JWK JSON string. */
@@ -39,6 +40,8 @@ export interface PublicJwk {
   y?: string;
   n?: string;
   e?: string;
+  /** ML-DSA public key (JWK kty AKP). */
+  pub?: string;
 }
 
 export interface ManagedKey {
@@ -72,6 +75,26 @@ function jwkKid(value: string | undefined): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The `kty` of a JWK JSON string, when it is a string. Never throws. */
+function jwkKty(value: string | undefined): unknown {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return undefined;
+  try {
+    const jwk = JSON.parse(value) as unknown;
+    return typeof jwk === 'object' && jwk !== null ? (jwk as { kty?: unknown }).kty : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** ML-DSA is requested explicitly (alg) or by an AKP JWK input. */
+function requiresMlDsa(input: KeyInput): boolean {
+  return (
+    input.alg === 'ML-DSA-65' ||
+    jwkKty(input.privateKey) === 'AKP' ||
+    jwkKty(input.publicKey) === 'AKP'
+  );
 }
 
 /** A resource server's publicKey must never hold private material (PEM or JWK). */
@@ -113,6 +136,35 @@ function parseKey(field: Field, value: unknown): KeyObject {
   }
 }
 
+const UNSUPPORTED_KEY = 'key type or curve is not supported';
+
+/**
+ * A parsed key whose type this Node does not know (OpenSSL >= 3.5 under Node 22 parses ML-DSA
+ * but reports no asymmetricKeyType) may be ML-DSA: the gate speaks first, then a fixed error.
+ */
+function assertKnownKeyType(publicKey: KeyObject): void {
+  const type = publicKey.asymmetricKeyType;
+  if (type === undefined || type.startsWith('ml-dsa')) assertMlDsaSupported();
+  if (type === undefined) throw new KeyError(UNSUPPORTED_KEY);
+}
+
+/** Never forwards the underlying error: a fixed KeyError instead. */
+function exportPublicJwk(publicKey: KeyObject): JsonWebKey {
+  try {
+    return publicKey.export({ format: 'jwk' });
+  } catch {
+    throw new KeyError(UNSUPPORTED_KEY);
+  }
+}
+
+async function thumbprint(members: Record<string, string>): Promise<string> {
+  try {
+    return await calculateJwkThumbprint(members as never, 'sha256');
+  } catch {
+    throw new KeyError(UNSUPPORTED_KEY);
+  }
+}
+
 function spki(key: KeyObject): Buffer {
   return key.export({ type: 'spki', format: 'der' });
 }
@@ -126,7 +178,7 @@ function resolveAlg(
     throw new KeyError('alg is not an allowed signing algorithm');
   }
   const alg = input.alg ?? inferAlgorithm(publicKey.asymmetricKeyType, curve);
-  if (alg === undefined) throw new KeyError('key type or curve is not supported');
+  if (alg === undefined) throw new KeyError(UNSUPPORTED_KEY);
   const spec = ALGORITHM_SPECS[alg];
   if (
     publicKey.asymmetricKeyType !== spec.keyType ||
@@ -155,12 +207,15 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
     throw new KeyError('either privateKey or publicKey is required');
   }
 
+  if (requiresMlDsa(input)) assertMlDsaSupported();
+
   const privateKey =
     input.privateKey === undefined ? undefined : parseKey('privateKey', input.privateKey);
   const publicKey =
     input.publicKey === undefined
       ? createPublicKey(privateKey as KeyObject)
       : parseKey('publicKey', input.publicKey);
+  assertKnownKeyType(publicKey);
   if (
     privateKey &&
     input.publicKey !== undefined &&
@@ -169,7 +224,7 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
     throw new KeyError('privateKey does not match publicKey');
   }
 
-  const exported = publicKey.export({ format: 'jwk' });
+  const exported = exportPublicJwk(publicKey);
   const alg = resolveAlg(input, publicKey, publicKey.asymmetricKeyDetails?.namedCurve);
   const warnings = ALGORITHM_SPECS[alg].keyType === 'rsa' ? checkRsaSize(publicKey) : [];
 
@@ -183,10 +238,7 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
     throw new KeyError('kid of the privateKey JWK does not match kid of the publicKey JWK');
   }
   const explicit = input.kid !== undefined ? input.kid : (privateKid ?? publicKid);
-  const kid =
-    explicit !== undefined
-      ? validateKid(explicit)
-      : await calculateJwkThumbprint(members as never, 'sha256');
+  const kid = explicit !== undefined ? validateKid(explicit) : await thumbprint(members);
   const publicJwk = { ...members, kid, alg, use: 'sig' } as unknown as PublicJwk;
 
   return { kid, alg, status, publicKey, privateKey, publicJwk, warnings };

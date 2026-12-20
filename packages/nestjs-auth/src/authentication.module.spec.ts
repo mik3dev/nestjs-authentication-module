@@ -13,6 +13,7 @@ import { MemoryRefreshTokenStore } from './sessions/refresh-token-store';
 import { JwksController } from './jwks.controller';
 import { clientOptions, rsaPair, serverOptions, testPair } from './__fixtures__/keys';
 import { bearer } from './__fixtures__/tokens';
+import { mlDsaSupported } from './__fixtures__/ml-dsa';
 
 const payloadOf = (token: string) =>
   JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as Record<string, unknown>;
@@ -373,14 +374,19 @@ describe('AuthenticationModule global guard', () => {
   });
 
   it('globalGuard: false leaves routes open', async () => {
-    await withApp([AuthenticationModule.register({ ...serverOptions, globalGuard: false })], async app => {
-      await request(app.getHttpServer()).get('/plain').expect(200);
-    });
+    await withApp(
+      [AuthenticationModule.register({ ...serverOptions, globalGuard: false })],
+      async app => {
+        await request(app.getHttpServer()).get('/plain').expect(200);
+      },
+    );
   });
 
   it('registerAsync factory returning globalGuard: false leaves routes open', async () => {
     const imports = [
-      AuthenticationModule.registerAsync({ useFactory: () => ({ ...serverOptions, globalGuard: false }) }),
+      AuthenticationModule.registerAsync({
+        useFactory: () => ({ ...serverOptions, globalGuard: false }),
+      }),
     ];
     await withApp(imports, async app => {
       await request(app.getHttpServer()).get('/plain').expect(200);
@@ -410,9 +416,17 @@ describe('AuthenticationModule global guard', () => {
   it('warns once for a CSRF cookie extractor without allowedOrigins, not otherwise', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const cookieWarnings = () =>
-      warn.mock.calls.filter(([m]) => String(m).startsWith('Cookie extractor without allowedOrigins'));
+      warn.mock.calls.filter(([m]) =>
+        String(m).startsWith('Cookie extractor without allowedOrigins'),
+      );
     await withApp(
-      [AuthenticationModule.register({ ...serverOptions, globalGuard: false, extractors: [fromCookie('at')] })],
+      [
+        AuthenticationModule.register({
+          ...serverOptions,
+          globalGuard: false,
+          extractors: [fromCookie('at')],
+        }),
+      ],
       async () => undefined,
     );
     expect(cookieWarnings()).toEqual([
@@ -435,5 +449,59 @@ describe('AuthenticationModule global guard', () => {
       async () => undefined,
     );
     expect(cookieWarnings()).toHaveLength(0);
+  });
+
+  it.runIf(mlDsaSupported())(
+    'warns for an ML-DSA-65 issuer key with a cookie extractor, not for Ed25519',
+    async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const mlDsaWarnings = () =>
+        warn.mock.calls.filter(([m]) =>
+          String(m).startsWith('ML-DSA-65 access tokens are about 4.7 KB or more'),
+        );
+      const keyStore = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 1000 });
+      const opts = {
+        issuer: serverOptions.issuer,
+        audience: serverOptions.audience,
+        accessTokenExpiresIn: serverOptions.accessTokenExpiresIn,
+        refreshTokenExpiresIn: serverOptions.refreshTokenExpiresIn,
+        globalGuard: false,
+        extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
+      };
+      await withApp([AuthenticationModule.register({ ...opts, keyStore })], async () => undefined);
+      expect(mlDsaWarnings()).toEqual([
+        [
+          'ML-DSA-65 access tokens are about 4.7 KB or more, above the 4096-byte cookie limit; prefer the Authorization header',
+        ],
+      ]);
+      warn.mockClear();
+      await withApp(
+        [AuthenticationModule.register({ ...opts, keys: serverOptions.keys })],
+        async () => undefined,
+      );
+      expect(mlDsaWarnings()).toHaveLength(0);
+    },
+  );
+
+  it.runIf(!mlDsaSupported())(
+    'issuer boot with an AKP JWK key fails with the gate message',
+    async () => {
+      // Never a usable key: on this Node the gate refuses it before any parsing.
+      const akp = JSON.stringify({ kty: 'AKP', alg: 'ML-DSA-65', pub: 'AAAA', priv: 'AAAA' });
+      await expect(
+        compile(AuthenticationModule.register({ ...serverOptions, keys: [{ privateKey: akp }] })),
+      ).rejects.toThrow(new KeyError('ML-DSA-65 requires Node >= 24.7.0'));
+    },
+  );
+
+  it('does not warn for the client module', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await withApp(
+      [AuthenticationClientModule.register({ ...clientOptions, extractors: [fromCookie('at')] })],
+      async () => undefined,
+    );
+    expect(
+      warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens')),
+    ).toHaveLength(0);
   });
 });

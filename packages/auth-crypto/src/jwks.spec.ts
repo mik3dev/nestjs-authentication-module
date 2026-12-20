@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { toPublicJwks } from './jwks';
 import { importKey, type ManagedKey } from './keys';
-import { ecPem, ed25519Pem, rsaPem } from './__fixtures__/keys';
+import { ecPem, ed25519Pem, mlDsaPem, rsaPem } from './__fixtures__/keys';
+import { mlDsaSupported } from './ml-dsa';
 
 describe('toPublicJwks', () => {
   it('toPublicJwks: one JWK per key, only public members, kid/alg/use present', async () => {
@@ -51,4 +52,17 @@ describe('toPublicJwks', () => {
     expect(Object.keys(jwk).sort()).toEqual(['alg', 'crv', 'kid', 'kty', 'use', 'x']);
     expect(jwk).toMatchObject({ kid: real.kid, alg: real.alg, use: 'sig' });
   });
+
+  it.runIf(mlDsaSupported())(
+    "toPublicJwks drops priv from a custom store's publicJwk",
+    async () => {
+      const real = await importKey({ privateKey: mlDsaPem().privateKey });
+      const hostile = {
+        ...real,
+        publicJwk: { ...real.publicJwk, priv: 'SECRET', d: 'D' },
+      } as unknown as ManagedKey;
+      const [jwk] = toPublicJwks([hostile]).keys;
+      expect(Object.keys(jwk).sort()).toEqual(['alg', 'kid', 'kty', 'pub', 'use']);
+    },
+  );
 });

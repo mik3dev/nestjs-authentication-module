@@ -9,6 +9,7 @@ import {
   type SigningAlgorithm,
 } from './algorithms';
 import { KeyError } from './errors';
+import { assertMlDsaSupported } from './ml-dsa';
 import { assertDistinctKeys, importKey, type KeyInput, type ManagedKey } from './keys';
 
 export interface KeyStore {
@@ -93,7 +94,7 @@ interface RetiringEntry {
 
 // promisify's overload resolution cannot express the PEM-encoded result type.
 const generateKeyPairAsync = promisify(generateKeyPair) as unknown as (
-  type: 'ed25519' | 'ec' | 'rsa',
+  type: 'ed25519' | 'ec' | 'rsa' | 'ml-dsa-65',
   options: object,
 ) => Promise<{ privateKey: string }>;
 
@@ -103,6 +104,9 @@ async function generatePrivatePem(alg: SigningAlgorithm): Promise<string> {
   let privateKey: string;
   if (spec.keyType === 'ed25519') {
     ({ privateKey } = await generateKeyPairAsync('ed25519', encoding));
+  } else if (spec.keyType === 'ml-dsa-65') {
+    assertMlDsaSupported();
+    ({ privateKey } = await generateKeyPairAsync('ml-dsa-65', encoding));
   } else if (spec.keyType === 'ec') {
     ({ privateKey } = await generateKeyPairAsync('ec', {
       namedCurve: spec.curve as string,

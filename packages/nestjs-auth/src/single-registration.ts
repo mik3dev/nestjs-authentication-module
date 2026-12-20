@@ -1,6 +1,7 @@
 import type { Logger, Type } from '@nestjs/common';
 import { isCookieExtractor, type TokenExtractor } from './verification/extractors';
 import type { ModulesContainer } from '@nestjs/core';
+import type { SigningAlgorithm } from '@mik3dev/auth-crypto';
 
 /**
  * The modules are global, so a second registration would silently give modules that import
@@ -56,5 +57,23 @@ export function warnCookieWithoutOrigins(
   warnedCookie.add(owner);
   logger.warn(
     'Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused',
+  );
+}
+
+const warnedMlDsaCookie = new WeakSet<object>();
+
+/** An ML-DSA-65 issuer key with a cookie extractor: tokens exceed the cookie limit. Once per owner. */
+export function warnMlDsaCookie(
+  owner: object,
+  extractors: readonly TokenExtractor[] | undefined,
+  signingAlgs: readonly SigningAlgorithm[],
+  logger: Logger,
+): void {
+  if (warnedMlDsaCookie.has(owner)) return;
+  if (!signingAlgs.includes('ML-DSA-65')) return;
+  if (!(extractors ?? []).some(isCookieExtractor)) return;
+  warnedMlDsaCookie.add(owner);
+  logger.warn(
+    'ML-DSA-65 access tokens are about 4.7 KB or more, above the 4096-byte cookie limit; prefer the Authorization header',
   );
 }
