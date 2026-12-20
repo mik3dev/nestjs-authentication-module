@@ -109,7 +109,7 @@ Per `draft-connolly-cfrg-xwing-kem-11` (individual draft, not adopted; chosen be
 ### 5.4 Errors and hygiene
 
 - Every `open` failure (malformed, non-canonical, unknown mode, unknown kid, seal-only kid, unwrap failure, tag failure, wrong context) → `EnvelopeError('envelope open failed')`, no `cause` carrying details.
-- `seal` / factory input errors are `TypeError` / `RangeError` with constant messages (no values).
+- `seal` input errors are `TypeError` / `RangeError` with constant messages (no values). Factory option errors (`createEnvelope`, `generateKek` with an unknown mode) are `Error('invalid envelope options')`.
 - AES-KW unwrap integrity check and GCM tag are the only comparisons; no secret comparison in JS.
 
 ## 6. Testing

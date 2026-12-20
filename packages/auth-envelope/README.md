@@ -26,40 +26,78 @@ Values are base64url strings. Store the KEK (`key` or `secretKey`) in a secret m
 ## Usage
 
 ```ts
-import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
+import { createEnvelope } from '@mik3dev/auth-envelope';
 
 const envelope = createEnvelope({
   keks: [{ id: 'k2', mode: 'aes-kw', key: process.env.KEK_K2!, current: true }],
 });
 
-const sealed = await envelope.seal(plaintext, 'pepper:p1'); // string | Uint8Array
-const secret = await envelope.open(sealed, 'pepper:p1'); // Buffer
+// inside an async function (or an ES module with top-level await)
+const sealed = await envelope.seal('my api secret', 'api-key:billing'); // string | Uint8Array
+const secret = await envelope.open(sealed, 'api-key:billing'); // Buffer
 secret.fill(0); // zero it when you are done with it
 ```
 
-Boot example: open a sealed signing key and a sealed pepper, then hand the plaintext to the modules.
+Boot example: open a sealed signing key and a sealed pepper inside async factories, then hand the plaintext to the modules. `seal` / `open` are async, so do this in `registerAsync` (or a provider's `useFactory`) rather than at module scope, which would need top-level await and therefore ESM.
 
 ```ts
-const signingKey = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'signing-key:main');
-const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'pepper:p1'); // 32+ random bytes
+import { Module } from '@nestjs/common';
+import { createEnvelope } from '@mik3dev/auth-envelope';
+import { createPasswordHasher } from '@mik3dev/auth-password';
+import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 
-AuthenticationModule.register({ keys: [{ privateKey: signingKey.toString('utf8') }] /* ... */ });
-createPasswordHasher({ peppers: [{ id: 'p1', secret: pepper, current: true }] });
+const envelope = createEnvelope({
+  keks: [{ id: 'k2', mode: 'aes-kw', key: process.env.KEK_K2!, current: true }],
+});
 
-signingKey.fill(0);
-pepper.fill(0);
+export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
+
+@Module({
+  imports: [
+    AuthenticationModule.registerAsync({
+      useFactory: async () => {
+        const signingKey = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'signing-key:main');
+        try {
+          return {
+            keys: [{ privateKey: signingKey.toString('utf8') }],
+            issuer: 'https://auth.example.com',
+            audience: 'api',
+            accessTokenExpiresIn: '15m',
+            refreshTokenExpiresIn: '7d',
+          };
+        } finally {
+          signingKey.fill(0);
+        }
+      },
+    }),
+  ],
+  providers: [
+    {
+      provide: PASSWORD_HASHER,
+      useFactory: async () => {
+        const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'pepper:p1'); // 32+ random bytes
+        try {
+          return createPasswordHasher({ peppers: [{ id: 'p1', secret: pepper, current: true }] });
+        } finally {
+          pepper.fill(0); // the hasher keeps its own copy
+        }
+      },
+    },
+  ],
+})
+export class AppModule {}
 ```
 
-(`Buffer` is a `Uint8Array`; zero the buffers once the consumers have copied what they need.)
+(`Buffer` is a `Uint8Array`; zero the buffers once the consumers have copied what they need. The PEM string made by `toString` cannot be zeroed.)
 
 ### API
 
 - `createEnvelope({ keks })` returns a frozen `{ seal, open, needsRewrap, rewrap }`.
 - `seal(plaintext, context)`: fresh DEK and 12-byte iv per call, wrapped by the current KEK. Plaintext is 1 B to 65536 B; a string must be well-formed and is UTF-8 encoded without normalization.
 - `open(sealed, context)`: returns a `Buffer`. **Every** failure (malformed, wrong context, tampered, unknown or seal-only kid, mode mismatch, bad base64url) throws `EnvelopeError` with the message `envelope open failed` and no `cause`.
-- `needsRewrap(sealed)`: pure and non-throwing; `true` when the value's kid is not the current KEK, `false` for garbage.
-- `rewrap(sealed, context)`: opens, then seals again under the current KEK with a fresh DEK.
-- `generateKek(mode)`: see above.
+- `needsRewrap(sealed)`: pure and non-throwing; `true` when the value's kid is in the ring but is not the current KEK, `false` for garbage and for a kid this ring does not hold (it could not be rewrapped here).
+- `rewrap(sealed, context)`: opens, then seals again under the current KEK with a fresh DEK. It throws `EnvelopeError` like `open` (e.g. on a corrupt value or a wrong context).
+- `generateKek(mode)`: see above. Typed per mode (`'aes-kw'` -> `{ key }`, `'xwing'` -> `{ secretKey, publicKey }`, a union mode -> the union).
 - `EnvelopeError`.
 
 ### KEK options
@@ -88,6 +126,7 @@ A seal-only (public) KEK can seal but never open: a value whose kid names it fai
 ## Security model
 
 - **X-Wing gives confidentiality, not sender authentication.** Anyone holding the `publicKey` can create a value that the secret key opens as genuine, so a party with the public key and write access to your database can substitute a stored secret (a TOTP secret, a pepper, a signing key) with one they chose. Do not publish the public key; keep it restricted to the services meant to write. Where substitution matters, use `aes-kw` (only holders of the secret KEK can seal) or integrity-protected storage.
+- **The forgery risk lasts as long as the X-Wing secret key is in the opener's ring**, even after it stops being `current`: values sealed by a holder of the old public key still open. After rotating away from an `xwing` KEK and rewrapping, remove its entry from the ring.
 - **No version binding, in both modes.** An older sealed value for the same row and context still opens, so someone with write access can roll a value back to an earlier one. If that matters, bind a version into the context (e.g. `"user:42:totp:v7"`) and keep the version where an attacker cannot change it.
 
 ## Format
@@ -99,12 +138,21 @@ A seal-only (public) KEK can seal but never open: a value whose kid names it fai
 - `xwing`: the X-Wing shared secret goes through HKDF-SHA-256 (empty salt, info `mik3dev/auth-envelope v1 xwing`, 32 B) to get a key that AES-KW-wraps the DEK.
 - Input length is checked before any base64url decoding.
 
+Sealed size, for an `n`-byte plaintext and a `k`-character kid (`ceil` rounds up):
+
+| Mode | Length (characters) | 1 B, kid of 2 | 65536 B, kid of 32 (max) |
+|---|---|---|---|
+| `aes-kw` | `83 + k + ceil(4 * (n + 16) / 3)` | 108 | 87518 |
+| `xwing` | `1575 + k + ceil(4 * (n + 16) / 3)` | 1600 | 89010 |
+
+`open` rejects any string longer than 89010 characters before parsing it.
+
 ## Rotation runbook
 
 1. Generate a new KEK and add it to `keks` with `current: true`; remove `current` from the old one, but keep it in the ring.
 2. Deploy. New seals use the new KEK; old values still open.
-3. Migrate stored values: where `needsRewrap(v)` is true, store `await rewrap(v, context)`.
-4. When nothing references the old kid, remove the old KEK. Removing it earlier makes those values fail to open.
+3. Migrate stored values: where `needsRewrap(v)` is true, store `await rewrap(v, context)`. `rewrap` throws `EnvelopeError` on a corrupt value or a wrong context, so catch per value and log the row instead of stopping the loop. A value whose kid is not in the ring returns `false` from `needsRewrap`: it is under a KEK this ring does not have (or is corrupt), so find it separately (e.g. by parsing the kid field).
+4. When nothing references the old kid, remove the old KEK. Removing it earlier makes those values fail to open. For an `xwing` KEK, remove it as soon as the migration is done (see [Security model](#security-model)).
 
 A compromised KEK needs the values rewrapped **and** the underlying secrets rotated: rewrap does not change the plaintext.
 
@@ -112,7 +160,7 @@ A compromised KEK needs the values rewrapped **and** the underlying secrets rota
 
 X-Wing here follows `draft-connolly-cfrg-xwing-kem-11`, an **individual** Internet-Draft (not adopted by any working group; KAT vectors from its appendix pin key generation and decapsulation). Node's encapsulate is not derandomizable, so encapsulation is covered by round trips only.
 
-There is no final X-Wing standard yet. The sealed format (HKDF + AES-KW over the KEM) is specific to this library and readable only by this package; no interoperability with any future standard is promised. `v1` values stay readable; a changed construction would ship as a new format version.
+There is no final X-Wing standard yet. ML-KEM-768 + X25519 hybrids from other drafts or stacks (for example the CFRG hybrid KEM drafts or TLS key shares) are different constructions and are not assumed compatible with this format. The sealed format (HKDF + AES-KW over the KEM) is specific to this library and readable only by this package; no interoperability with any future standard is promised. `v1` values stay readable; a changed construction would ship as a new format version.
 
 ## Limits
 
