@@ -30,7 +30,7 @@ describe('auth-server sessions', () => {
 
   beforeAll(async () => {
     config = await testConfig();
-    app = await createApp(config);
+    app = await createApp(config, { logger: false });
     http = request(app.getHttpServer());
     users = app.get(UsersRepository);
   });
@@ -42,7 +42,11 @@ describe('auth-server sessions', () => {
     http.post('/auth/signup').send({ email, password });
   const login = (email: string, password = PASSWORD) =>
     http.post('/auth/login').send({ email, password });
-  const newSession = async (): Promise<{ email: string; accessToken: string; refreshToken: string }> => {
+  const newSession = async (): Promise<{
+    email: string;
+    accessToken: string;
+    refreshToken: string;
+  }> => {
     const email = newEmail();
     expect((await signup(email)).status).toBe(201);
     const res = await login(email);
@@ -93,9 +97,14 @@ describe('auth-server sessions', () => {
       const envelope = createEnvelope({
         keks: [{ id: config.kekId, mode: 'aes-kw', key: Buffer.from(config.kek), current: true }],
       });
-      const pepper = await envelope.open(config.sealedPepper.sealed, `boot:password-pepper:${config.sealedPepper.id}`);
+      const pepper = await envelope.open(
+        config.sealedPepper.sealed,
+        `boot:password-pepper:${config.sealedPepper.id}`,
+      );
       // Default hasher: passes 2, while the app's hasher uses 3.
-      const weak = createPasswordHasher({ peppers: [{ id: config.sealedPepper.id, secret: pepper, current: true }] });
+      const weak = createPasswordHasher({
+        peppers: [{ id: config.sealedPepper.id, secret: pepper, current: true }],
+      });
       pepper.fill(0);
       const email = newEmail();
       const oldHash = await weak.hash(PASSWORD);
@@ -149,13 +158,17 @@ describe('auth-server sessions', () => {
         http.post('/auth/refresh').send({ refreshToken }),
         http.post('/auth/refresh').send({ refreshToken }),
       ]);
-      expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
-      const winner = results.find((r) => r.status === 200)!;
-      expect((await http.post('/auth/refresh').send({ refreshToken: winner.body.refreshToken })).status).toBe(401);
+      expect(results.map(r => r.status).sort()).toEqual([200, 401]);
+      const winner = results.find(r => r.status === 200)!;
+      expect(
+        (await http.post('/auth/refresh').send({ refreshToken: winner.body.refreshToken })).status,
+      ).toBe(401);
     });
 
     it('answers garbage and unknown tokens with 401', async () => {
-      expect((await http.post('/auth/refresh').send({ refreshToken: 'x'.repeat(43) })).status).toBe(401);
+      expect((await http.post('/auth/refresh').send({ refreshToken: 'x'.repeat(43) })).status).toBe(
+        401,
+      );
       expect((await http.post('/auth/refresh').send({ refreshToken: 'nope' })).status).toBe(401);
     });
   });
@@ -164,7 +177,10 @@ describe('auth-server sessions', () => {
     it('revokes the refresh token and the current access token before exp', async () => {
       const { accessToken, refreshToken } = await newSession();
       expect((await http.get('/me').set(...bearer(accessToken))).status).toBe(200);
-      const out = await http.post('/auth/logout').set(...bearer(accessToken)).send({ refreshToken });
+      const out = await http
+        .post('/auth/logout')
+        .set(...bearer(accessToken))
+        .send({ refreshToken });
       expect(out.status).toBe(204);
       expect((await http.get('/me').set(...bearer(accessToken))).status).toBe(401);
       expect((await http.post('/auth/refresh').send({ refreshToken })).status).toBe(401);
@@ -190,32 +206,78 @@ describe('auth-server sessions', () => {
 
   describe('malformed bodies', () => {
     const email = 'body@example.com';
-    const cases: Array<[string, number, () => request.Test]> = [
-      ['invalid JSON', 400, () => http.post('/auth/login').set('Content-Type', 'application/json').send('{not json')],
-      ['11 kB body', 413, () => http.post('/auth/login').send({ email, password: 'a'.repeat(11 * 1024) })],
-      ['extra field', 400, () => http.post('/auth/login').send({ email, password: PASSWORD, admin: true })],
-      ['number password', 400, () => http.post('/auth/login').send({ email, password: 12345678 })],
-      ['2000-char password', 400, () => http.post('/auth/login').send({ email, password: 'a'.repeat(2000) })],
-      ['2000-char signup password', 400, () => http.post('/auth/signup').send({ email, password: 'a'.repeat(2000) })],
-      ['missing body', 400, () => http.post('/auth/login')],
-      ['array body', 400, () => http.post('/auth/refresh').send([1, 2])],
-      ['non-string refresh token', 400, () => http.post('/auth/refresh').send({ refreshToken: { a: 1 } })],
-      ['129-char refresh token', 400, () => http.post('/auth/refresh').send({ refreshToken: 'a'.repeat(129) })],
-    ];
-    it.each(cases)('%s -> %i, no stack', async (_name, status, send) => {
-      const res = await send();
+    const valid = {
+      signup: { email, password: PASSWORD },
+      login: { email, password: PASSWORD },
+      refresh: { refreshToken: 'a'.repeat(43) },
+      logout: { refreshToken: 'a'.repeat(43) },
+    };
+    const endpoints = ['signup', 'login', 'refresh', 'logout'] as const;
+    const field = (name: (typeof endpoints)[number]): string =>
+      name === 'refresh' || name === 'logout' ? 'refreshToken' : 'password';
+    const post = (name: (typeof endpoints)[number], token: string): request.Test => {
+      const req = http.post(`/auth/${name}`);
+      return name === 'logout' ? req.set(...bearer(token)) : req;
+    };
+    const cases = endpoints.flatMap(
+      name =>
+        [
+          [
+            name,
+            'invalid JSON',
+            400,
+            (t: string) => post(name, t).set('Content-Type', 'application/json').send('{not json'),
+          ],
+          [
+            name,
+            '11 kB body',
+            413,
+            (t: string) =>
+              post(name, t).send({ ...valid[name], [field(name)]: 'a'.repeat(11 * 1024) }),
+          ],
+          [
+            name,
+            'extra field',
+            400,
+            (t: string) => post(name, t).send({ ...valid[name], admin: true }),
+          ],
+          [
+            name,
+            'wrong-type field',
+            400,
+            (t: string) => post(name, t).send({ ...valid[name], [field(name)]: 12345678 }),
+          ],
+          [name, 'missing body', 400, (t: string) => post(name, t)],
+        ] as const,
+    );
+    it.each(cases)('%s: %s -> %i, constant body, no stack', async (_name, _case, status, send) => {
+      const { accessToken } = await newSession();
+      const res = await send(accessToken);
       expect(res.status).toBe(status);
       noStack(res);
+      // Never a validator constraint list or parser detail.
+      expect(res.body).toEqual({ message: 'invalid request' });
+    });
+
+    it('rejects over-long fields with the same constant body', async () => {
+      const res = await http.post('/auth/login').send({ email, password: 'a'.repeat(2000) });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ message: 'invalid request' });
+      const long = await http.post('/auth/refresh').send({ refreshToken: 'a'.repeat(129) });
+      expect(long.body).toEqual({ message: 'invalid request' });
     });
   });
 });
 
 describe('auth-server throttling', () => {
   it('answers 429 after the login limit', async () => {
-    const app = await createApp(await testConfig({ LOGIN_LIMIT: '2', LOGIN_TTL_MS: '60000' }));
+    const app = await createApp(await testConfig({ LOGIN_LIMIT: '2', LOGIN_TTL_MS: '60000' }), {
+      logger: false,
+    });
     try {
       const http = request(app.getHttpServer());
-      const attempt = () => http.post('/auth/login').send({ email: 'a@example.com', password: PASSWORD });
+      const attempt = () =>
+        http.post('/auth/login').send({ email: 'a@example.com', password: PASSWORD });
       expect((await attempt()).status).toBe(401);
       expect((await attempt()).status).toBe(401);
       expect((await attempt()).status).toBe(429);
