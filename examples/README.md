@@ -6,7 +6,7 @@ Two runnable Nest 12 apps built on `@mik3dev/nestjs-auth`, plus an end-to-end su
 |---|---|---|
 | [`auth-server`](auth-server) | Issuer: signup / login / refresh / logout, cookie login, admin, key rotation, JWKS | [auth-server/README.md](auth-server/README.md) |
 | [`resource-api`](resource-api) | Resource server: validates the issuer's tokens through its JWKS; HTTP routes and a socket.io gateway | [resource-api/README.md](resource-api/README.md) |
-| [`e2e`](e2e) | Both apps booted in-process, every flow over HTTP / socket.io, in memory and against Postgres | (this file) |
+| [`e2e`](e2e) (`examples-e2e`) | Both apps booted in-process, every flow over HTTP / socket.io, in memory and against Postgres | (this file) |
 
 Needs Node >= 24.7.0 (`.nvmrc` is 24) and pnpm.
 

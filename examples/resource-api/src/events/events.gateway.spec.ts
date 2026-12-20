@@ -61,4 +61,13 @@ describe('events gateway (socket.io)', () => {
     socket.emit('whoami', { n: 1 });
     expect(await denied).toMatchObject({ status: 'error', message: 'Unauthorized' });
   });
+
+  it('whoami with a token but a non-object or missing payload has no user and is refused', async () => {
+    const socket = await connect({ token: await issuer.issue('user-7') });
+    for (const send of [() => socket.emit('whoami', 'x'), () => socket.emit('whoami')]) {
+      const denied = denial(socket);
+      send();
+      expect(await denied).toMatchObject({ status: 'error', message: 'Unauthorized' });
+    }
+  });
 });

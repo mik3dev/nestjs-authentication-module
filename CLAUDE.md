@@ -85,7 +85,7 @@ Token rules (security-critical, keep consistent across files):
 - `SealedKeyStore` (`auth-server/src/keys/`): the example's own `KeyStore` (neither `MemoryKeyStore` nor `StaticKeyStore` rotates): opens a sealed active + next Ed25519 pair at boot (context `boot:signing-key:<kid>`), `rotate()` is next -> active, active -> retiring (verify only), new next in memory. Rotated keys are not persisted (restart = sealed pair).
 - `.env.local` (git-ignored, `examples/**/.env.local`, mode 0600) is written once by `dev:secrets` and holds the KEK next to the values it seals: dev-only. `DEV_INSECURE_JWKS=1` (resource-api, http JWKS) is dev-only too.
 - Postgres (`auth-server/src/storage/pg/`, `pg` only, schema applied idempotently at boot, times are `double precision` ms, pruning statements in `schema.sql`): `PgRefreshTokenStore.consume` is one atomic statement; `PgTokenRevocationStore` is shared by resource-api (`auth-server/storage/pg-revocation` export). In memory each app has its own denylist.
-- socket.io on resource-api: a handshake without a token connects, guarded messages are refused (`Unauthorized`), `@Public` ones work; message payloads must be objects (per-message user).
+- socket.io on resource-api: a handshake without a token connects, guarded messages are refused (`Unauthorized`), `@Public` ones work; a guarded message whose payload is not an object has no per-message user and is refused as `Unauthorized` (`whoami` throws `WsException`).
 
 ## Testing conventions
 

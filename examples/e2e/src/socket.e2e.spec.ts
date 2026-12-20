@@ -73,4 +73,14 @@ describe('socket.io on resource-api', () => {
       expect(await denied).toMatchObject({ status: 'error', message: 'Unauthorized' });
     }
   });
+
+  it('whoami with a token but a non-object or missing payload is refused', async () => {
+    const user = await newUser(stack);
+    const socket = await connect({ auth: { token: user.accessToken } });
+    for (const send of [() => socket.emit('whoami', 'x'), () => socket.emit('whoami')]) {
+      const denied = denial(socket);
+      send();
+      expect(await denied).toMatchObject({ status: 'error', message: 'Unauthorized' });
+    }
+  });
 });

@@ -41,7 +41,7 @@ resource-api fetched the JWKS from the issuer to verify these; after an issuer r
 
 ### socket.io
 
-A handshake carries the token in `auth.token` (or an `Authorization: Bearer` header). Messages need an **object** payload (the per-message user is keyed by it; a primitive payload has no user).
+A handshake carries the token in `auth.token` (or an `Authorization: Bearer` header). The per-message user is keyed by the message payload object: a guarded message whose payload is not an object has no per-message user and is refused as `Unauthorized`.
 
 ```js
 import { io } from 'socket.io-client';
