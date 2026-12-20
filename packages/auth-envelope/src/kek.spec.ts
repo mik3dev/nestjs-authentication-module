@@ -1,0 +1,264 @@
+import { randomBytes } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { EnvelopeError } from './errors';
+import { generateKek, parseKeyring, type KekInput } from './kek';
+import { xwingKeyPair } from './xwing';
+
+const b64u = (b: Uint8Array): string => Buffer.from(b).toString('base64url');
+const aes = (id: string, extra: object = {}): Record<string, unknown> => ({
+  id,
+  mode: 'aes-kw',
+  key: randomBytes(32),
+  ...extra,
+});
+const OPTIONS_MESSAGE = 'invalid envelope options';
+
+function rejects(keks: unknown, secret?: string): void {
+  let message = '';
+  try {
+    parseKeyring(keks);
+  } catch (e) {
+    message = (e as Error).message;
+  }
+  expect(message).toBe(OPTIONS_MESSAGE);
+  if (secret) expect(message).not.toContain(secret);
+}
+
+describe('parseKeyring', () => {
+  it('accepts aes-kw, xwing secret and xwing public KEKs', () => {
+    const pair = generateKek('xwing');
+    const ring = parseKeyring([
+      aes('a', { current: true }),
+      { id: 'x', mode: 'xwing', secretKey: pair.secretKey },
+      { id: 'p', mode: 'xwing', publicKey: generateKek('xwing').publicKey },
+    ]);
+    expect(ring.current.id).toBe('a');
+    expect([...ring.byId.keys()]).toEqual(['a', 'x', 'p']);
+    const x = ring.byId.get('x');
+    expect(x?.mode === 'xwing' && x.decap !== undefined).toBe(true);
+    const p = ring.byId.get('p');
+    expect(p?.mode === 'xwing' && p.decap === undefined).toBe(true);
+  });
+
+  it('treats Uint8Array and base64url string inputs the same', () => {
+    const key = randomBytes(32);
+    const seed = randomBytes(32);
+    const other = generateKek('xwing').publicKey;
+    const fromBytes = parseKeyring([
+      { id: 'a', mode: 'aes-kw', key, current: true },
+      { id: 'x', mode: 'xwing', secretKey: seed },
+      { id: 'p', mode: 'xwing', publicKey: Buffer.from(other, 'base64url') },
+    ]);
+    const fromStrings = parseKeyring([
+      { id: 'a', mode: 'aes-kw', key: b64u(key), current: true },
+      { id: 'x', mode: 'xwing', secretKey: b64u(seed) },
+      { id: 'p', mode: 'xwing', publicKey: other },
+    ]);
+    const a1 = fromBytes.byId.get('a');
+    const a2 = fromStrings.byId.get('a');
+    expect(a1?.mode === 'aes-kw' && a2?.mode === 'aes-kw' && a1.key.equals(a2.key)).toBe(true);
+    const x1 = fromBytes.byId.get('x');
+    const x2 = fromStrings.byId.get('x');
+    expect(x1?.mode === 'xwing' && x2?.mode === 'xwing' && x1.encap.pkX.equals(x2.encap.pkX)).toBe(
+      true,
+    );
+    const p1 = fromBytes.byId.get('p');
+    const p2 = fromStrings.byId.get('p');
+    expect(p1?.mode === 'xwing' && p2?.mode === 'xwing' && p1.encap.pkX.equals(p2.encap.pkX)).toBe(
+      true,
+    );
+  });
+
+  it('accepts a public-key KEK as current (seal-only)', () => {
+    const { publicKey } = generateKek('xwing');
+    const ring = parseKeyring([{ id: 'p', mode: 'xwing', publicKey, current: true }]);
+    expect(ring.current.id).toBe('p');
+  });
+
+  it('copies key bytes (caller mutation does not change the ring)', () => {
+    const key = randomBytes(32);
+    const copy = Buffer.from(key);
+    const ring = parseKeyring([{ id: 'a', mode: 'aes-kw', key, current: true }]);
+    key.fill(0);
+    const a = ring.current;
+    expect(a.mode === 'aes-kw' && a.key.equals(copy)).toBe(true);
+  });
+
+  it('rejects a non-array, an empty array and holes', () => {
+    rejects(undefined);
+    rejects(null);
+    rejects({});
+    rejects('x');
+    rejects([]);
+    // eslint-disable-next-line no-sparse-arrays
+    rejects([aes('a', { current: true }), , aes('b')]);
+    rejects([null]);
+    rejects(['a']);
+  });
+
+  it('requires exactly one current: true', () => {
+    rejects([aes('a'), aes('b')]);
+    rejects([aes('a', { current: true }), aes('b', { current: true })]);
+    rejects([aes('a')]);
+  });
+
+  it('rejects current set to anything but true', () => {
+    for (const current of [false, 1, 'true', null, {}]) {
+      rejects([aes('a', { current }), aes('b', { current: true })]);
+    }
+    rejects([aes('a', { current: false })]);
+  });
+
+  it('rejects duplicate ids and bad ids', () => {
+    rejects([aes('a', { current: true }), aes('a')]);
+    for (const id of ['', 'a.b', 'a b', 'a'.repeat(33), 'é', 1, undefined, null]) {
+      rejects([aes('x', { current: true }), { ...aes('y'), id }]);
+    }
+  });
+
+  it('rejects unknown mode', () => {
+    rejects([{ ...aes('a', { current: true }), mode: 'rsa' }]);
+    rejects([{ ...aes('a', { current: true }), mode: undefined }]);
+  });
+
+  it('rejects unknown own string and symbol keys, even undefined-valued', () => {
+    rejects([aes('a', { current: true, extra: 1 })]);
+    rejects([aes('a', { current: true, extra: undefined })]);
+    rejects([aes('a', { current: true, [Symbol('s')]: 1 })]);
+    rejects([aes('a', { current: true, [Symbol('s')]: undefined })]);
+    // key names of the other variants are unknown for this one
+    rejects([aes('a', { current: true, secretKey: randomBytes(32) })]);
+    rejects([
+      { id: 'x', mode: 'xwing', secretKey: generateKek('xwing').secretKey, key: undefined, current: true },
+    ]);
+  });
+
+  it('rejects both secretKey and publicKey, and neither', () => {
+    const { secretKey, publicKey } = generateKek('xwing');
+    rejects([{ id: 'x', mode: 'xwing', secretKey, publicKey, current: true }]);
+    rejects([{ id: 'x', mode: 'xwing', current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', current: true }]);
+  });
+
+  it('rejects wrong key lengths and types', () => {
+    for (const len of [0, 16, 31, 33, 64]) {
+      rejects([{ id: 'a', mode: 'aes-kw', key: randomBytes(len), current: true }]);
+      rejects([{ id: 'a', mode: 'aes-kw', key: b64u(randomBytes(len)), current: true }]);
+      rejects([{ id: 'x', mode: 'xwing', secretKey: randomBytes(len), current: true }]);
+    }
+    const pk = Buffer.from(generateKek('xwing').publicKey, 'base64url');
+    rejects([{ id: 'x', mode: 'xwing', publicKey: pk.subarray(0, 1215), current: true }]);
+    rejects([{ id: 'x', mode: 'xwing', publicKey: Buffer.concat([pk, Buffer.alloc(1)]), current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', key: 42, current: true }]);
+    rejects([{ id: 'a', mode: 'aes-kw', key: [1, 2, 3], current: true }]);
+  });
+
+  it('rejects an invalid X-Wing public key (right length, bad content)', () => {
+    rejects([{ id: 'x', mode: 'xwing', publicKey: Buffer.alloc(1216, 0xff), current: true }]);
+  });
+
+  it('rejects non-canonical base64url without echoing the value', () => {
+    const key = randomBytes(32);
+    const canonical = b64u(key);
+    expect(canonical).toHaveLength(43);
+    const lastIdx = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'.indexOf(
+      canonical[42] as string,
+    );
+    // 32 bytes leave 2 spare bits: set one so the encoding is non-canonical
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const tweaked = canonical.slice(0, 42) + alphabet[lastIdx ^ 1];
+    const variants = [
+      canonical + '=',
+      tweaked,
+      canonical.replace(/[-_]/g, '+'),
+      canonical + 'A',
+      canonical.slice(0, 42),
+      ` ${canonical}`,
+      `${canonical}\n`,
+      Buffer.from(key).toString('base64'),
+    ].filter((v) => v !== canonical);
+    for (const v of variants) {
+      rejects([{ id: 'a', mode: 'aes-kw', key: v, current: true }], v);
+    }
+    const slashy = Buffer.from([0xfb, 0xff, 0xbf, ...randomBytes(29)]);
+    const std = slashy.toString('base64');
+    expect(std).toMatch(/[+/]/);
+    rejects([{ id: 'a', mode: 'aes-kw', key: std, current: true }], std);
+  });
+
+  it('rejects equal key material under two ids', () => {
+    const key = randomBytes(32);
+    rejects([
+      { id: 'a', mode: 'aes-kw', key, current: true },
+      { id: 'b', mode: 'aes-kw', key: b64u(key) },
+    ]);
+    const seed = randomBytes(32);
+    const { publicKey } = xwingKeyPair(seed);
+    rejects([
+      { id: 'a', mode: 'aes-kw', key: randomBytes(32), current: true },
+      { id: 'x', mode: 'xwing', secretKey: seed },
+      { id: 'p', mode: 'xwing', publicKey },
+    ]);
+    rejects([
+      { id: 'x', mode: 'xwing', secretKey: seed, current: true },
+      { id: 'y', mode: 'xwing', secretKey: b64u(seed) },
+    ]);
+  });
+
+  it('error messages never contain key material', () => {
+    const key = b64u(randomBytes(32));
+    try {
+      parseKeyring([{ id: 'a', mode: 'aes-kw', key, extra: 1, current: true }]);
+    } catch (e) {
+      expect((e as Error).message).toBe(OPTIONS_MESSAGE);
+      expect((e as Error).message).not.toContain(key);
+      expect((e as Error).stack ?? '').not.toContain(key);
+    }
+  });
+
+  it('is not an EnvelopeError (that class is for open failures)', () => {
+    try {
+      parseKeyring([]);
+    } catch (e) {
+      expect(e).not.toBeInstanceOf(EnvelopeError);
+    }
+  });
+});
+
+describe('generateKek', () => {
+  it('aes-kw returns a canonical 32-byte base64url key that parses', () => {
+    const k = generateKek('aes-kw');
+    expect(Object.keys(k)).toEqual(['key']);
+    expect(Buffer.from(k.key, 'base64url')).toHaveLength(32);
+    expect(Buffer.from(k.key, 'base64url').toString('base64url')).toBe(k.key);
+    expect(() => parseKeyring([{ id: 'a', mode: 'aes-kw', key: k.key, current: true }])).not.toThrow();
+    expect(generateKek('aes-kw').key).not.toBe(k.key);
+  });
+
+  it('xwing returns a seed and matching public key that round-trip through parseKeyring', () => {
+    const k = generateKek('xwing');
+    expect(Object.keys(k).sort()).toEqual(['publicKey', 'secretKey']);
+    expect(Buffer.from(k.secretKey, 'base64url')).toHaveLength(32);
+    expect(Buffer.from(k.publicKey, 'base64url')).toHaveLength(1216);
+    const full = parseKeyring([{ id: 'x', mode: 'xwing', secretKey: k.secretKey, current: true }]);
+    const pub = parseKeyring([{ id: 'x', mode: 'xwing', publicKey: k.publicKey, current: true }]);
+    const f = full.current;
+    const p = pub.current;
+    expect(f.mode === 'xwing' && p.mode === 'xwing' && f.encap.pkX.equals(p.encap.pkX)).toBe(true);
+  });
+
+  it('throws a constant error for an unknown mode', () => {
+    for (const mode of ['nope', '', undefined, null, 1]) {
+      expect(() => generateKek(mode as never)).toThrow(OPTIONS_MESSAGE);
+    }
+  });
+
+  it('KekInput type accepts the three shapes', () => {
+    const inputs: KekInput[] = [
+      { id: 'a', mode: 'aes-kw', key: 'x', current: true },
+      { id: 'b', mode: 'xwing', secretKey: 'x' },
+      { id: 'c', mode: 'xwing', publicKey: 'x' },
+    ];
+    expect(inputs).toHaveLength(3);
+  });
+});

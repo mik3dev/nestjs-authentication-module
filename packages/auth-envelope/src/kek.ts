@@ -1,0 +1,166 @@
+import crypto from 'node:crypto';
+import { assertAvailable } from './availability';
+import {
+  xwingKeyPair,
+  xwingPublicKey,
+  type XWingDecapKey,
+  type XWingEncapKey,
+} from './xwing';
+
+const OPTIONS_ERROR = 'invalid envelope options';
+const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const B64URL_RE = /^[A-Za-z0-9_-]*$/;
+const AES_KEY_BYTES = 32;
+const SEED_BYTES = 32;
+const PUBLIC_KEY_BYTES = 1216;
+
+export type KekInput =
+  | { id: string; mode: 'aes-kw'; key: Uint8Array | string; current?: true }
+  | { id: string; mode: 'xwing'; secretKey: Uint8Array | string; current?: true }
+  | { id: string; mode: 'xwing'; publicKey: Uint8Array | string; current?: true };
+
+export type ParsedKek =
+  | { readonly id: string; readonly mode: 'aes-kw'; readonly key: Buffer }
+  | {
+      readonly id: string;
+      readonly mode: 'xwing';
+      readonly encap: XWingEncapKey;
+      readonly decap?: XWingDecapKey;
+    };
+
+export interface Keyring {
+  readonly current: ParsedKek;
+  readonly byId: ReadonlyMap<string, ParsedKek>;
+}
+
+const AES_KEYS: ReadonlySet<PropertyKey> = new Set(['id', 'mode', 'key', 'current']);
+const XWING_SECRET_KEYS: ReadonlySet<PropertyKey> = new Set(['id', 'mode', 'secretKey', 'current']);
+const XWING_PUBLIC_KEYS: ReadonlySet<PropertyKey> = new Set(['id', 'mode', 'publicKey', 'current']);
+
+const fail = (): never => {
+  throw new Error(OPTIONS_ERROR);
+};
+
+/** Fails on any own key (string or symbol) outside `allowed`; a key set to undefined is still known. */
+function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
+  if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) fail();
+}
+
+/** Private copy of exactly `length` bytes; a string must be canonical unpadded base64url. */
+function keyBytes(value: unknown, length: number): Buffer {
+  if (typeof value === 'string') {
+    // Reject by length before decoding (4/3 expansion, no padding).
+    if (value.length !== Math.ceil((length * 4) / 3) || !B64URL_RE.test(value)) return fail();
+    const decoded = Buffer.from(value, 'base64url');
+    if (decoded.length !== length || decoded.toString('base64url') !== value) {
+      decoded.fill(0);
+      return fail();
+    }
+    return decoded;
+  }
+  if (value instanceof Uint8Array && value.byteLength === length) {
+    return Buffer.from(value);
+  }
+  return fail();
+}
+
+interface Resolved {
+  readonly kek: ParsedKek;
+  readonly current: boolean;
+  /** Distinguishes key material for the duplicate check. */
+  readonly material: Buffer;
+}
+
+function resolveKek(input: unknown): Resolved {
+  if (typeof input !== 'object' || input === null) return fail();
+  const o = input as Record<string, unknown>;
+  const { id, mode, current } = o;
+  if (typeof id !== 'string' || !ID_RE.test(id)) return fail();
+  if (current !== undefined && current !== true) return fail();
+  const isCurrent = current === true;
+
+  if (mode === 'aes-kw') {
+    assertKnownKeys(input, AES_KEYS);
+    const key = keyBytes(o.key, AES_KEY_BYTES);
+    return { kek: Object.freeze({ id, mode, key }), current: isCurrent, material: key };
+  }
+  if (mode !== 'xwing') return fail();
+  assertAvailable();
+
+  if ('secretKey' in o) {
+    assertKnownKeys(input, XWING_SECRET_KEYS);
+    const seed = keyBytes(o.secretKey, SEED_BYTES);
+    try {
+      const { publicKey, decap } = xwingKeyPair(seed);
+      const encap = xwingPublicKey(publicKey);
+      return {
+        kek: Object.freeze({ id, mode, encap, decap }),
+        current: isCurrent,
+        material: publicKey,
+      };
+    } finally {
+      seed.fill(0);
+    }
+  }
+  assertKnownKeys(input, XWING_PUBLIC_KEYS);
+  const publicKey = keyBytes(o.publicKey, PUBLIC_KEY_BYTES);
+  let encap: XWingEncapKey;
+  try {
+    encap = xwingPublicKey(publicKey);
+  } catch {
+    return fail();
+  }
+  return { kek: Object.freeze({ id, mode, encap }), current: isCurrent, material: publicKey };
+}
+
+function sameMaterial(a: Resolved, b: Resolved): boolean {
+  if (a.kek.mode !== b.kek.mode || a.material.length !== b.material.length) return false;
+  // aes-kw material is secret; xwing material is public, but one compare is simpler.
+  return crypto.timingSafeEqual(a.material, b.material);
+}
+
+/**
+ * Validates `keks` and builds the keyring. Fails closed with one constant message
+ * (never key material, ids or values); unknown own string/symbol keys are rejected.
+ */
+export function parseKeyring(keks: unknown): Keyring {
+  if (!Array.isArray(keks) || keks.length === 0) return fail();
+  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry.
+  const resolved = Array.from(keks as unknown[], resolveKek);
+  const byId = new Map<string, ParsedKek>();
+  for (const r of resolved) {
+    if (byId.has(r.kek.id)) return fail();
+    byId.set(r.kek.id, r.kek);
+  }
+  for (let i = 0; i < resolved.length; i++) {
+    for (let j = i + 1; j < resolved.length; j++) {
+      if (sameMaterial(resolved[i] as Resolved, resolved[j] as Resolved)) return fail();
+    }
+  }
+  const currents = resolved.filter((r) => r.current);
+  if (currents.length !== 1) return fail();
+  return Object.freeze({ current: (currents[0] as Resolved).kek, byId });
+}
+
+/** Fresh random KEK material as base64url strings, ready for `createEnvelope`. */
+export function generateKek(mode: 'aes-kw'): { key: string };
+export function generateKek(mode: 'xwing'): { secretKey: string; publicKey: string };
+export function generateKek(mode: 'aes-kw' | 'xwing'): unknown {
+  if (mode === 'aes-kw') {
+    const key = crypto.randomBytes(AES_KEY_BYTES);
+    try {
+      return { key: key.toString('base64url') };
+    } finally {
+      key.fill(0);
+    }
+  }
+  if (mode !== 'xwing') return fail();
+  assertAvailable();
+  const seed = crypto.randomBytes(SEED_BYTES);
+  try {
+    const { publicKey } = xwingKeyPair(seed);
+    return { secretKey: seed.toString('base64url'), publicKey: publicKey.toString('base64url') };
+  } finally {
+    seed.fill(0);
+  }
+}
