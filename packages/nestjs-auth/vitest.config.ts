@@ -1,13 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import swc from 'unplugin-swc';
 import { defineConfig } from 'vitest/config';
+import { argon2Supported } from './src/__fixtures__/argon2.ts';
 import { envelopeSupported } from './src/__fixtures__/envelope.ts';
 
 const source = (pkg: string) =>
   fileURLToPath(new URL(`../${pkg}/src/index.ts`, import.meta.url));
 
-// Below Node 24.7 / OpenSSL 3.5 the envelope specs skip, so their code must not count.
-const unsupported = envelopeSupported() ? [] : ['src/envelope/**'];
+// Below Node 24.7 (/ OpenSSL 3.5 for envelope) these specs skip, so their code must not count.
+const unsupported = [
+  ...(envelopeSupported() ? [] : ['src/envelope/**']),
+  ...(argon2Supported() ? [] : ['src/password/**']),
+];
 
 export default defineConfig({
   // SWC (unlike esbuild) emits decorator metadata, which Nest DI relies on.
@@ -17,6 +21,7 @@ export default defineConfig({
     alias: {
       '@mik3dev/auth-crypto': source('auth-crypto'),
       '@mik3dev/auth-envelope': source('auth-envelope'),
+      '@mik3dev/auth-password': source('auth-password'),
     },
   },
   test: {

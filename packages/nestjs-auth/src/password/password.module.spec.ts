@@ -1,0 +1,273 @@
+import { randomBytes } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { Test } from '@nestjs/testing';
+import { Injectable, Module, type DynamicModule, type INestApplication } from '@nestjs/common';
+import { ApplicationConfig, ModuleRef, ModulesContainer } from '@nestjs/core';
+import { createPasswordHasher } from '@mik3dev/auth-password';
+import { generateKek } from '@mik3dev/auth-envelope';
+import { argon2Supported } from '../__fixtures__/argon2';
+import { envelopeSupported } from '../__fixtures__/envelope';
+import { ENVELOPE, EnvelopeModule, type Envelope, type KekInput } from '../envelope';
+import { PasswordModule, PasswordService } from './index';
+
+const FAST = { memoryKiB: 19456, passes: 2 } as const;
+const PASSWORD = 'correct horse battery staple';
+
+const boot = async (...imports: DynamicModule[]) => {
+  const module = await Test.createTestingModule({ imports }).compile();
+  const app = module.createNestApplication();
+  await app.init();
+  return app;
+};
+
+/** Every provider instance of the PasswordModule's own Nest module, after boot. */
+const passwordProviders = (app: INestApplication) => {
+  const own = [...app.get(ModulesContainer).values()].find(m => m.metatype === PasswordModule);
+  expect(own).toBeDefined();
+  return [...own!.providers.entries()].map(([token, wrapper]) => ({
+    token,
+    instance: wrapper.instance as unknown,
+  }));
+};
+
+/** True when `value` is `target`, holds it, or holds a byte view equal to `bytes` (own props, depth-limited). */
+const holds = (value: unknown, target: object, bytes: Uint8Array, depth = 5): boolean => {
+  if (value === target) return true;
+  if (value instanceof Uint8Array) return Buffer.from(value).equals(Buffer.from(bytes));
+  if (depth === 0 || typeof value !== 'object' || value === null) return false;
+  return Reflect.ownKeys(value).some(k => {
+    const d = Object.getOwnPropertyDescriptor(value, k);
+    return d !== undefined && 'value' in d && holds(d.value, target, bytes, depth - 1);
+  });
+};
+
+describe.skipIf(!argon2Supported())('PasswordModule', () => {
+  it('register provides PasswordService by class token', async () => {
+    const app = await boot(PasswordModule.register({ hasher: FAST }));
+    const service = app.get(PasswordService);
+    expect(service).toBeInstanceOf(PasswordService);
+    const hash = await service.hash(PASSWORD);
+    expect(await service.verify(hash, PASSWORD)).toBe(true);
+    await app.close();
+  });
+
+  it('a feature module injects PasswordService without importing PasswordModule (global)', async () => {
+    @Injectable()
+    class Consumer {
+      constructor(readonly passwords: PasswordService) {}
+    }
+    @Module({ providers: [Consumer] })
+    class Feature {}
+    const module = await Test.createTestingModule({
+      imports: [PasswordModule.register({ hasher: FAST }), Feature],
+    }).compile();
+    expect(module.get(Consumer).passwords).toBe(module.get(PasswordService));
+    await module.close();
+  });
+
+  it('registerAsync injects a config provider and runs the factory once', async () => {
+    const CONFIG = Symbol('CONFIG');
+    @Module({ providers: [{ provide: CONFIG, useValue: 12 }], exports: [CONFIG] })
+    class ConfigModule {}
+    let calls = 0;
+    const app = await boot(
+      PasswordModule.registerAsync({
+        imports: [ConfigModule],
+        inject: [CONFIG],
+        useFactory: async (minLength: number) => {
+          calls += 1;
+          return { hasher: FAST, policy: { minLength } };
+        },
+      }),
+    );
+    expect((await app.get(PasswordService).check('elevenchars')).problems).toEqual(['too_short']);
+    expect(calls).toBe(1);
+    await app.close();
+  });
+
+  it.each([null, undefined, 'hasher', 42])(
+    'registerAsync rejects a non-object factory result (%s)',
+    async value => {
+      await expect(
+        boot(PasswordModule.registerAsync({ useFactory: () => value as never })),
+      ).rejects.toThrow(/^invalid password module options$/);
+    },
+  );
+
+  it('registerAsync propagates a throwing factory', async () => {
+    await expect(
+      boot(
+        PasswordModule.registerAsync({
+          useFactory: () => {
+            throw new Error('config unavailable');
+          },
+        }),
+      ),
+    ).rejects.toThrow('config unavailable');
+  });
+
+  it('unknown top-level keys fail boot (register and registerAsync)', async () => {
+    await expect(boot(PasswordModule.register({ hashr: FAST } as never))).rejects.toThrow(
+      /^invalid password module options$/,
+    );
+    await expect(
+      boot(PasswordModule.registerAsync({ useFactory: () => ({ extra: undefined }) as never })),
+    ).rejects.toThrow(/^invalid password module options$/);
+  });
+
+  it('a polluted Object.prototype key is ignored', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.policy = { minLength: 1000 };
+    try {
+      const app = await boot(PasswordModule.register({ hasher: FAST }));
+      expect((await app.get(PasswordService).check(PASSWORD)).ok).toBe(true);
+      await app.close();
+    } finally {
+      delete proto.policy;
+    }
+  });
+
+  it('fails boot when registered twice in one app', async () => {
+    @Module({ imports: [PasswordModule.register({ hasher: FAST })] })
+    class Feature {}
+    await expect(
+      Test.createTestingModule({ imports: [PasswordModule.register({ hasher: FAST }), Feature] })
+        .compile()
+        .then(m => m.createNestApplication().init()),
+    ).rejects.toThrow(
+      'PasswordModule is registered more than once in this application; register it once (it is global)',
+    );
+  });
+
+  it('two apps in one process keep their own services', async () => {
+    const pepper = (id: string) => ({ id, secret: randomBytes(32), current: true });
+    const a = await boot(PasswordModule.register({ hasher: { ...FAST, peppers: [pepper('a')] } }));
+    const b = await boot(PasswordModule.register({ hasher: { ...FAST, peppers: [pepper('a')] } }));
+    const sa = a.get(PasswordService);
+    const sb = b.get(PasswordService);
+    expect(sa).not.toBe(sb);
+    const hash = await sa.hash(PASSWORD);
+    expect(await sa.verify(hash, PASSWORD)).toBe(true);
+    expect(await sb.verify(hash, PASSWORD)).toBe(false);
+    await a.close();
+    await b.close();
+  });
+
+  it.each(['register', 'registerAsync'] as const)(
+    'keeps only PasswordService in DI, never the options or the pepper (%s)',
+    async mode => {
+      const secret = randomBytes(32);
+      const original = Buffer.from(secret);
+      const options = { hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] } };
+      const app = await boot(
+        mode === 'register'
+          ? PasswordModule.register(options)
+          : PasswordModule.registerAsync({ useFactory: () => options }),
+      );
+      const service = app.get(PasswordService);
+      const providers = passwordProviders(app);
+      const internals = new Set<unknown>([
+        ModuleRef,
+        ModulesContainer,
+        ApplicationConfig,
+        PasswordModule,
+      ]);
+      expect(providers.filter(p => !internals.has(p.token)).map(p => p.token)).toEqual([
+        PasswordService,
+      ]);
+      expect(app.get(PasswordService)).toBe(service);
+      for (const { token, instance } of providers) {
+        if (token === ModuleRef || token === ModulesContainer) continue; // Nest internals
+        expect(holds(instance, options, original)).toBe(false);
+      }
+      // registerAsync zeroes the factory result's pepper; register never mutates caller input.
+      expect(secret.equals(original)).toBe(mode === 'register');
+      expect(providers.some(p => p.instance === options)).toBe(false);
+      expect(
+        [...app.get(ModulesContainer).values()].find(m => m.metatype === PasswordModule)?.exports,
+      ).toEqual(new Set([PasswordService]));
+      await app.close();
+    },
+  );
+
+  describe.skipIf(!envelopeSupported())('pepper sealed with EnvelopeModule', () => {
+    it('registerAsync opens the pepper with ENVELOPE; the module zeroes the opened buffer after boot', async () => {
+      const CONTEXT = 'password-pepper:p1';
+      const kek: KekInput = {
+        id: 'k1',
+        mode: 'aes-kw',
+        key: generateKek('aes-kw').key,
+        current: true,
+      };
+      const plain = randomBytes(32);
+      // Seal with a standalone module instance; the app below opens it.
+      const sealer = await boot(EnvelopeModule.register({ keks: [kek] }));
+      const sealed = await sealer.get<Envelope>(ENVELOPE).seal(plain, CONTEXT);
+      await sealer.close();
+
+      let opened: Buffer | undefined;
+      const app = await boot(
+        EnvelopeModule.register({ keks: [kek] }),
+        PasswordModule.registerAsync({
+          inject: [ENVELOPE],
+          useFactory: async (envelope: Envelope) => {
+            // Documented pattern: return the opened pepper, do not zero it; the module does.
+            opened = await envelope.open(sealed, CONTEXT);
+            return {
+              hasher: { ...FAST, peppers: [{ id: 'p1', secret: opened, current: true }] },
+            };
+          },
+        }),
+      );
+      const service = app.get(PasswordService);
+      const hash = await service.hash(PASSWORD);
+      expect(hash).toContain(',pv=p1$');
+      expect(opened!.every(b => b === 0)).toBe(true);
+      expect(await service.verify(hash, PASSWORD)).toBe(true);
+      // The hash was made with the real pepper, not with the zeroed buffer.
+      const reference = createPasswordHasher({
+        ...FAST,
+        peppers: [{ id: 'p1', secret: plain, current: true }],
+      });
+      expect(await reference.verify(hash, PASSWORD)).toBe(true);
+      await app.close();
+    });
+  });
+
+  it('registerAsync zeroes the pepper even when boot fails', async () => {
+    const secret = randomBytes(32);
+    await expect(
+      boot(
+        PasswordModule.registerAsync({
+          useFactory: () => ({
+            hasher: { memoryKiB: 1, peppers: [{ id: 'p1', secret, current: true }] },
+          }),
+        }),
+      ),
+    ).rejects.toThrow(/^invalid password hasher options$/);
+    expect(secret.every(b => b === 0)).toBe(true);
+  });
+
+  it('a pepper zeroed before the hasher copies it fails boot', async () => {
+    await expect(
+      boot(
+        PasswordModule.registerAsync({
+          useFactory: () => {
+            const secret = randomBytes(32);
+            try {
+              return { hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] } };
+            } finally {
+              secret.fill(0);
+            }
+          },
+        }),
+      ),
+    ).rejects.toThrow(/^invalid password hasher options$/);
+  });
+
+  it("invalid policy options fail boot with auth-password's message", async () => {
+    await expect(boot(PasswordModule.register({ policy: { minLength: 0 } }))).rejects.toThrow(
+      /^invalid password policy options$/,
+    );
+  });
+});

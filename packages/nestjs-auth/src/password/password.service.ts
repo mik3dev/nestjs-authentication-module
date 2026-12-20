@@ -1,0 +1,67 @@
+import {
+  checkPassword,
+  generatePassphrase,
+  generatePassword,
+  type PassphraseGeneratorOptions,
+  type PasswordCheckResult,
+  type PasswordGeneratorOptions,
+  type PasswordHasher,
+  type PasswordPolicyOptions,
+} from '@mik3dev/auth-password';
+
+/** Result of `PasswordService.verifyAndRehash`: `newHash` only when the stored hash needs upgrading. */
+export type VerifyAndRehashResult = { ok: false } | { ok: true; newHash?: string };
+
+/**
+ * Password hashing, policy and generators, built once by `PasswordModule` (inject it by class).
+ * Holds the hasher (with its own pepper copy) and the resolved policy, never the module options.
+ */
+export class PasswordService {
+  readonly #hasher: PasswordHasher;
+  readonly #policy: PasswordPolicyOptions;
+
+  /** Built by `PasswordModule`; not meant to be constructed by apps. */
+  constructor(hasher: PasswordHasher, policy: PasswordPolicyOptions) {
+    this.#hasher = hasher;
+    this.#policy = policy;
+  }
+
+  hash(password: string): Promise<string> {
+    return this.#hasher.hash(password);
+  }
+
+  verify(hash: string, password: string): Promise<boolean> {
+    return this.#hasher.verify(hash, password);
+  }
+
+  needsRehash(hash: string): boolean {
+    return this.#hasher.needsRehash(hash);
+  }
+
+  verifyDummy(password: string): Promise<false> {
+    return this.#hasher.verifyDummy(password);
+  }
+
+  /** Policy check (and HIBP when `breachCheck` is set); the raw `PasswordCheckResult`. */
+  check(password: string): Promise<PasswordCheckResult> {
+    return checkPassword(password, this.#policy);
+  }
+
+  /**
+   * Login path: verify, and when ok and the hash needs rehashing, a fresh hash for the app to
+   * store. Never runs `verifyDummy` (the unknown-user timing path is the app's).
+   */
+  async verifyAndRehash(hash: string, password: string): Promise<VerifyAndRehashResult> {
+    if (!(await this.#hasher.verify(hash, password))) return { ok: false };
+    if (!this.#hasher.needsRehash(hash)) return { ok: true };
+    return { ok: true, newHash: await this.#hasher.hash(password) };
+  }
+
+  generatePassword(options?: PasswordGeneratorOptions): string {
+    return generatePassword(options);
+  }
+
+  generatePassphrase(options?: PassphraseGeneratorOptions): string {
+    return generatePassphrase(options);
+  }
+}

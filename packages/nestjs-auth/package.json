@@ -48,6 +48,16 @@
         "default": "./dist/envelope.cjs"
       }
     },
+    "./password": {
+      "import": {
+        "types": "./dist/password.d.mts",
+        "default": "./dist/password.mjs"
+      },
+      "require": {
+        "types": "./dist/password.d.cts",
+        "default": "./dist/password.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -73,12 +83,16 @@
   },
   "peerDependencies": {
     "@mik3dev/auth-envelope": "workspace:^",
+    "@mik3dev/auth-password": "workspace:^",
     "@nestjs/common": "^11.0.0 || ^12.0.0",
     "@nestjs/core": "^11.0.0 || ^12.0.0",
     "@nestjs/websockets": "^11.0.0 || ^12.0.0"
   },
   "peerDependenciesMeta": {
     "@mik3dev/auth-envelope": {
+      "optional": true
+    },
+    "@mik3dev/auth-password": {
       "optional": true
     },
     "@nestjs/websockets": {
@@ -88,6 +102,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@mik3dev/auth-envelope": "workspace:*",
+    "@mik3dev/auth-password": "workspace:*",
     "@nestjs/common": "^12.0.0",
     "@nestjs/core": "^12.0.0",
     "@nestjs/platform-express": "^12.6.3",

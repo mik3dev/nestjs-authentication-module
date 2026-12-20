@@ -289,6 +289,9 @@ importers:
       '@mik3dev/auth-envelope':
         specifier: workspace:*
         version: link:../auth-envelope
+      '@mik3dev/auth-password':
+        specifier: workspace:*
+        version: link:../auth-password
       '@nestjs/common':
         specifier: ^12.0.0
         version: 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
@@ -566,11 +569,14 @@ packages:
     engines: {node: '>=22.12.0'}
     peerDependencies:
       '@mik3dev/auth-envelope': workspace:^
+      '@mik3dev/auth-password': workspace:^
       '@nestjs/common': ^11.0.0 || ^12.0.0
       '@nestjs/core': ^11.0.0 || ^12.0.0
       '@nestjs/websockets': ^11.0.0 || ^12.0.0
     peerDependenciesMeta:
       '@mik3dev/auth-envelope':
+        optional: true
+      '@mik3dev/auth-password':
         optional: true
       '@nestjs/websockets':
         optional: true
