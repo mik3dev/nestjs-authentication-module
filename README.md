@@ -10,6 +10,8 @@ Security-first authentication toolkit for [NestJS](https://nestjs.com): token is
 
 Post-quantum: ML-DSA-65 access-token signing is opt-in (Node >= 24.7); see [`@mik3dev/nestjs-auth`](packages/nestjs-auth#post-quantum-signing-ml-dsa-65).
 
+Runnable example apps (issuer, resource server, end-to-end suite, optional Postgres): [`examples/`](examples).
+
 Status: **alpha** — see the [design spec](docs/specs/2026-12-13-revamp-design.md) for goals, phases and roadmap.
 
 ## Development

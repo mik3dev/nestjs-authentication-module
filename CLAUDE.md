@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5, 6a, 6b and 7a (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying; phase 6b: `@mik3dev/auth-envelope`, envelope encryption with AES-KW or X-Wing KEKs; phase 7a: `EnvelopeModule` / `PasswordModule` on the `/envelope` and `/password` subpaths, spec `docs/superpowers/specs/2026-12-20-phase7a-nest-modules-design.md`) are done.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5, 6a, 6b, 7a and 7b (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying; phase 6b: `@mik3dev/auth-envelope`, envelope encryption with AES-KW or X-Wing KEKs; phase 7a: `EnvelopeModule` / `PasswordModule` on the `/envelope` and `/password` subpaths, spec `docs/superpowers/specs/2026-12-20-phase7a-nest-modules-design.md`; phase 7b: runnable example apps + e2e under `examples/`, spec `docs/superpowers/specs/2026-12-20-phase7b-example-apps-design.md`) are done.
 
 ## Commands
 
@@ -77,6 +77,15 @@ Token rules (security-critical, keep consistent across files):
 - Both modules are `global: true` and must be registered once per application: a second registration of the same module class fails boot (`single-registration.ts`, via `ModulesContainer`, per app).
 - `jwks.controller.ts` publishes `next` + `active` + `retiring` public JWKs (not memoized, so a rotation shows at once) with `Cache-Control: public, max-age=300`.
 - Rotation runbook: the interval must exceed the client JWKS cache time (>= 15 min), or the `next` pre-publication is defeated.
+
+## Examples (phase 7b, `examples/`, guide in `examples/README.md`)
+
+- `auth-server` (issuer), `resource-api` (resource server, socket.io gateway) and `e2e` (both apps in-process, every flow). Nest 12, Node >= 24.7.0, private packages. They consume the libraries from built `dist` (no tsconfig `paths`), and depend on `@mik3dev/nestjs-auth` as pnpm `injected` (`dependenciesMeta`) so the app and the lib share one `@nestjs/core`: **`pnpm build` after any library change** before running or testing them.
+- Commands: `pnpm test:examples` (build, `check-types`, unit tests, e2e in memory; not part of `pnpm test` / the hook) and `pnpm test:examples:pg` (same; needs `DATABASE_URL`, see `examples/docker-compose.yml`, `POSTGRES_PASSWORD` from env, no default). Example packages have `lint` and `check-types` but no `typecheck` script. Run: `pnpm --filter auth-server dev:secrets` then `start`; resource-api reads shell env only.
+- `SealedKeyStore` (`auth-server/src/keys/`): the example's own `KeyStore` (neither `MemoryKeyStore` nor `StaticKeyStore` rotates): opens a sealed active + next Ed25519 pair at boot (context `boot:signing-key:<kid>`), `rotate()` is next -> active, active -> retiring (verify only), new next in memory. Rotated keys are not persisted (restart = sealed pair).
+- `.env.local` (git-ignored, `examples/**/.env.local`, mode 0600) is written once by `dev:secrets` and holds the KEK next to the values it seals: dev-only. `DEV_INSECURE_JWKS=1` (resource-api, http JWKS) is dev-only too.
+- Postgres (`auth-server/src/storage/pg/`, `pg` only, schema applied idempotently at boot, times are `double precision` ms, pruning statements in `schema.sql`): `PgRefreshTokenStore.consume` is one atomic statement; `PgTokenRevocationStore` is shared by resource-api (`auth-server/storage/pg-revocation` export). In memory each app has its own denylist.
+- socket.io on resource-api: a handshake without a token connects, guarded messages are refused (`Unauthorized`), `@Public` ones work; message payloads must be objects (per-message user).
 
 ## Testing conventions
 

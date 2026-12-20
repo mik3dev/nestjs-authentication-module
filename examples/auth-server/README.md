@@ -1,0 +1,106 @@
+# auth-server (issuer)
+
+Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets with `EnvelopeModule`, hashes passwords with `PasswordModule`, and serves the JWKS. Setup, Postgres and production notes: [../README.md](../README.md). Run `pnpm build` first.
+
+## What it shows
+
+| Feature | File |
+|---|---|
+| Module wiring (envelope → password → authentication, throttler, cookie extractor + CSRF, `validateUser`) | `src/app.module.ts` |
+| App bootstrap: `ValidationPipe` (whitelist, forbid unknown, constant errors), JSON-only 10 kb body cap | `src/create-app.ts`, `src/http-errors.ts` |
+| Env config, validated at boot (errors name the variable, never the value) | `src/config.ts` |
+| `SealedKeyStore`: custom `KeyStore`, sealed active + next Ed25519 keys, `rotate()` | `src/keys/sealed-key-store.ts` |
+| Dev secrets generator (KEK, sealed keys, sealed pepper) | `src/dev-secrets.ts`, `scripts/dev-secrets.ts` |
+| Signup (policy + hash), login (`verifyDummy` for unknown users, `verifyAndRehash`), `issueSession` | `src/auth/auth.service.ts` |
+| Routes: signup, login, refresh, logout, logout-all, throttled | `src/auth/auth.controller.ts` |
+| Cookie login / logout (HttpOnly access cookie, CSRF) | `src/auth/cookie.controller.ts` |
+| `@CurrentUser` | `src/auth/me.controller.ts` |
+| `@Roles`, `@Scopes`, `@RequireAmr`, `@Public` | `src/demo/demo.controller.ts` |
+| Admin: ban (+ revoke all sessions), key rotation | `src/admin/admin.controller.ts` |
+| Memory vs Postgres stores (users, refresh tokens, revocation) | `src/storage/`, `src/users/` |
+| Demo admin seed from env | `src/users/seed.ts` |
+
+## Configuration
+
+`dev:secrets` writes the secret ones. Others are optional.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `KEK`, `KEK_ID`, `SIGNING_KEY_*`, `PEPPER_*` | from `dev:secrets` | sealed values + their KEK (dev-only layout) |
+| `PORT` | `3000` | |
+| `ISSUER` | `http://localhost:3000` | canonical origin; resource-api must match |
+| `AUDIENCE` | `example-api` | resource-api must match |
+| `WEB_ORIGIN` | `http://localhost:5173` | the only allowed `Origin` for cookie-authenticated unsafe requests |
+| `ACCESS_TTL_SEC` / `REFRESH_TTL_SEC` | `300` / `86400` | keep the access TTL short (see ban below) |
+| `LOGIN_LIMIT` / `LOGIN_TTL_MS` | `5` / `60000` | per-IP throttle budget |
+| `HIBP` | off | `1` enables the Pwned Passwords check on signup (fail-open) |
+| `DATABASE_URL` | unset = memory | Postgres |
+| `ADMIN_EMAIL` + `ADMIN_PASSWORD` | unset | both or neither; creates an admin at boot if absent (the password must pass the policy) |
+
+## Walkthrough
+
+Auth-server on :3000, resource-api on :3001 (see the root README). Variables keep tokens out of the commands; `jq` is used to pick fields. Use a real password (the policy is length only, 8+ characters by default).
+
+```bash
+A=http://localhost:3000; R=http://localhost:3001; J='content-type: application/json'
+EMAIL=ada@example.com; PW=$(openssl rand -hex 12)-Demo     # keep PW for the rest of the shell
+
+# signup -> 201 {"id":"<uuid>"}.  A duplicate or a rejected password -> 400 {"message":"cannot sign up"} (same answer)
+curl -s -i -X POST $A/auth/signup -H "$J" -d "{\"email\":\"$EMAIL\",\"password\":\"$PW\"}"
+
+# login -> 200 {"accessToken","refreshToken","tokenType":"Bearer","expiresIn":300,"refreshExpiresIn":86400}
+SESS=$(curl -s -X POST $A/auth/login -H "$J" -d "{\"email\":\"$EMAIL\",\"password\":\"$PW\"}")
+AT=$(echo "$SESS" | jq -r .accessToken); RT=$(echo "$SESS" | jq -r .refreshToken)
+
+# me -> 200 {"id","email","roles":[]}.  Without a token -> 401
+curl -s $A/me -H "Authorization: Bearer $AT"
+
+# refresh -> 200, a new session; the old refresh token is now consumed
+NEW=$(curl -s -X POST $A/auth/refresh -H "$J" -d "{\"refreshToken\":\"$RT\"}")
+# replaying the OLD refresh token -> 401 and the whole family is revoked (the successor stops working too)
+curl -s -i -X POST $A/auth/refresh -H "$J" -d "{\"refreshToken\":\"$RT\"}"
+
+# logout (needs a live session) -> 204; revokes the refresh token and the presented access token
+SESS=$(curl -s -X POST $A/auth/login -H "$J" -d "{\"email\":\"$EMAIL\",\"password\":\"$PW\"}")
+AT=$(echo "$SESS" | jq -r .accessToken); RT=$(echo "$SESS" | jq -r .refreshToken)
+curl -s -i -X POST $A/auth/logout -H "Authorization: Bearer $AT" -H "$J" -d "{\"refreshToken\":\"$RT\"}"
+curl -s -o /dev/null -w '%{http_code}\n' $A/me -H "Authorization: Bearer $AT"     # 401
+```
+
+Authorization demo (a fresh user has no roles or scopes): `GET $A/demo/admin` (`@Roles('admin')`), `/demo/reports` (`@Scopes('reports:read')`) and `/demo/step-up` (`@RequireAmr('otp')`, which a password login never satisfies) answer **403** with a user token; `/demo/public` answers 200 with none. To see 200s, start the server with `ADMIN_EMAIL` / `ADMIN_PASSWORD` set (the admin has role `admin` and scope `reports:read`) and log in as it.
+
+JWKS: `curl -i $A/.well-known/jwks.json` → 200, `Cache-Control: public, max-age=300`, `{"keys":[...]}` with two public Ed25519 keys (active and the pre-published `next`).
+
+### Cookie login (browser flow)
+
+```bash
+W=http://localhost:5173        # WEB_ORIGIN
+# 204 + Set-Cookie: access_token=...; HttpOnly; Secure; SameSite=Strict (access only, see notes)
+curl -s -i -c jar -X POST $A/auth/login-cookie -H "$J" -d "{\"email\":\"$EMAIL\",\"password\":\"$PW\"}"
+curl -s -o /dev/null -w '%{http_code}\n' -b jar $A/me                                            # 200 (GET: no Origin needed)
+curl -s -o /dev/null -w '%{http_code}\n' -b jar -X POST $A/auth/logout-all                       # 403 no Origin
+curl -s -o /dev/null -w '%{http_code}\n' -b jar -X POST $A/auth/logout-all -H 'Origin: http://evil.example'   # 403
+curl -s -o /dev/null -w '%{http_code}\n' -b jar -c jar -X POST $A/auth/logout-cookie -H "Origin: $W"          # 204, cookie cleared
+rm jar
+```
+
+### Admin
+
+Log in as the seeded admin and use its `AAT`:
+
+```bash
+curl -s -X POST $A/admin/keys/rotate -H "Authorization: Bearer $AAT"        # 200 {"active":"<kid>","next":"<kid>"}
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $A/admin/users/<id>/ban -H "Authorization: Bearer $AAT"   # 204
+```
+
+## Security notes
+
+- **Throttling**: `login` and `login-cookie` share **one** per-IP budget (`LOGIN_LIMIT` per `LOGIN_TTL_MS`). `signup` and `refresh` each have their own per-route budget of the same size. Over budget: 429. Behind a reverse proxy set Express `trust proxy`, or all clients share one bucket.
+- **Validation and bodies**: JSON only, 10 kb cap (413), unknown fields rejected. Bad input gets a constant `{"message":"invalid request"}` (400 / 413); nothing says which constraint failed.
+- **Cookie flow is access-only**: the refresh token is never given to the browser (its unused session is revoked at once), so the cookie session ends when the access token expires. CSRF: an unsafe method (POST...) needs `Origin` equal to `WEB_ORIGIN` (or `Sec-Fetch-Site: same-origin`), else 403; GET / HEAD / OPTIONS are exempt. `/auth/logout-cookie` revokes the token and clears the cookie. The cookie is `Secure`; browsers (and curl) accept it on `localhost`.
+- **Ban**: `validateUser` rejects a banned user's access token at once on auth-server, and ban revokes every refresh family (no new tokens). `resource-api` has no users DB, so it accepts an already-issued access token until `exp`: keep the access TTL short.
+- **Revocation**: in memory this app has its own denylist, so a logged-out access token is rejected here only. With `DATABASE_URL` both apps share `PgTokenRevocationStore`.
+- **`/auth/logout`** revokes the presented refresh token without checking it belongs to the caller (holding it already grants its power).
+- **Rotation**: `POST /admin/keys/rotate` moves next → active, active → retiring (verify-only), and creates a new next **in memory**. A restart returns to the sealed pair; production persists rotated keys sealed. Interval >= 15 min (client JWKS cache).
+- **Email** is trimmed and lowercased, nothing more (no Unicode normalization).
+- **Postgres**: `POSTGRES_PASSWORD` comes from env (no default), `POSTGRES_PORT` is optional, the port is bound to 127.0.0.1.

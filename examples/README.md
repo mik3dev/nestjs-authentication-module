@@ -1,0 +1,77 @@
+# Examples
+
+Two runnable Nest 12 apps built on `@mik3dev/nestjs-auth`, plus an end-to-end suite that runs both together. They are demos of the library, not a product: read the code, run it, break it.
+
+| App | What it is | README |
+|---|---|---|
+| [`auth-server`](auth-server) | Issuer: signup / login / refresh / logout, cookie login, admin, key rotation, JWKS | [auth-server/README.md](auth-server/README.md) |
+| [`resource-api`](resource-api) | Resource server: validates the issuer's tokens through its JWKS; HTTP routes and a socket.io gateway | [resource-api/README.md](resource-api/README.md) |
+| [`e2e`](e2e) | Both apps booted in-process, every flow over HTTP / socket.io, in memory and against Postgres | (this file) |
+
+Needs Node >= 24.7.0 (`.nvmrc` is 24) and pnpm.
+
+## Setup (do this first)
+
+The apps consume the libraries from their **built `dist`**, and `auth-server` / `resource-api` take `@mik3dev/nestjs-auth` as a pnpm `injected` dependency (a copy, so the whole app shares one `@nestjs/core`). So, from the repo root:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build        # builds the libraries and the example apps
+```
+
+**Re-run `pnpm build` after changing any library** (or an example) before starting or testing; a stale `dist` is the usual cause of "my change does nothing".
+
+## Run it (in memory)
+
+```bash
+pnpm --filter auth-server dev:secrets   # once: writes examples/auth-server/.env.local (mode 0600), prints only the path
+pnpm --filter auth-server start         # http://localhost:3000
+```
+
+In a second shell:
+
+```bash
+ISSUER=http://localhost:3000 AUDIENCE=example-api \
+JWKS_URL=http://localhost:3000/.well-known/jwks.json DEV_INSECURE_JWKS=1 \
+  pnpm --filter resource-api start      # http://localhost:3001
+```
+
+`.env.local` is read by `auth-server` only (`resource-api` reads the shell env). Then follow the walkthrough in [auth-server/README.md](auth-server/README.md#walkthrough) and [resource-api/README.md](resource-api/README.md#walkthrough).
+
+> **`.env.local` is dev-only.** It holds the KEK **next to** the values it seals (signing keys, password pepper), so it protects nothing if the file leaks. It is git-ignored (`examples/**/.env.local`). In production the KEK comes from a secret manager / KMS and the sealed values from config.
+
+## Run it on Postgres
+
+Without `DATABASE_URL` everything (users, refresh tokens, revoked access tokens) lives in memory and is lost on restart. With it, both apps use Postgres:
+
+```bash
+export POSTGRES_PASSWORD=$(openssl rand -hex 16)   # required: the compose file has no default
+# export POSTGRES_PORT=55432                       # optional, default 5432 (host side; bound to 127.0.0.1)
+docker compose -f examples/docker-compose.yml up -d --wait
+export DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:${POSTGRES_PORT:-5432}/postgres
+```
+
+Start both apps in that same shell (so they inherit `DATABASE_URL`). The schema ([`auth-server/src/storage/pg/schema.sql`](auth-server/src/storage/pg/schema.sql)) is applied at boot and is idempotent (`CREATE TABLE IF NOT EXISTS`). Time columns are `double precision` epoch milliseconds. Nothing prunes old rows: the pruning statements are in `schema.sql` (run them from cron / `pg_cron`; read its caveat on revoked-family rows first). Stop with `docker compose -f examples/docker-compose.yml down -v`.
+
+## Tests
+
+```bash
+pnpm test:examples                                      # build, type-check, unit tests, e2e in memory
+DATABASE_URL=... pnpm test:examples:pg                  # the same against Postgres (fails without DATABASE_URL)
+```
+
+Not part of `pnpm test` / the pre-commit hook (needs a build, slow). CI runs both (Node 24.7.0 floor; the Postgres job uses a service container with a throwaway password).
+
+What the e2e covers (both apps real): sign → verify through the JWKS; one key rotation with old and new tokens accepted without a refetch; refresh rotation and reuse detection (family revoked); a refresh token used as an access token → 401; `alg: none` and HS256-with-the-public-key tokens → 401; signup policy; wrong password / unknown user (same 401); throttled login (429); rehash on login; `@Roles` / `@Scopes` / `@RequireAmr` 403; banned user 401; logout / logout-all revoke; cookie flow with CSRF accept / reject; socket.io (see below); expired access token → 401.
+
+socket.io, precisely: a handshake **without** a token still connects (the library's global guard covers message handlers, not `handleConnection`). Guarded messages (`whoami`) are then refused with `Unauthorized`; `@Public` ones (`ping`) work. A handshake with a token makes `whoami` return the per-message user.
+
+## Production notes
+
+- **KEK**: from a secret manager / KMS, never next to the sealed values. Sealed values from config.
+- **Rotated keys live in memory only** (`SealedKeyStore`): a restart returns to the sealed active / next pair. A real deployment persists rotated keys sealed (e.g. in Postgres). The example does not.
+- **Rotation interval >= 15 minutes**, longer than the client's JWKS cache, or the `next` pre-publication is defeated. The e2e does exactly one rotation.
+- **`DEV_INSECURE_JWKS=1` is dev-only** (allows an `http://` JWKS URL). Production serves the JWKS over https and leaves it unset.
+- **Revocation needs a shared store.** In memory each app has its own denylist. With `DATABASE_URL` both share `PgTokenRevocationStore`. A cluster or separate resource servers need a shared store too.
+- **Behind a reverse proxy** configure Express `trust proxy`, or every client shares the proxy's IP and one throttle bucket. The examples do not set it.
+- **Email normalization** is trim + lowercase only (no Unicode normalization).
