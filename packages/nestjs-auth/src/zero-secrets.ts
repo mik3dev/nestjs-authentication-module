@@ -10,6 +10,12 @@ const typedArrayName = Object.getOwnPropertyDescriptor(
   Symbol.toStringTag,
 )?.get as () => unknown;
 
+/** Captured at load: a later replacement of `Array.isArray` is never called. */
+const isArray = Array.isArray;
+
+/** Upper bound on entries walked: a Proxy reporting a huge `length` cannot stall boot. */
+const MAX_ENTRIES = 65536;
+
 /** Captured at load: a later replacement of `Uint8Array.prototype.fill` is never called. */
 const fill = Uint8Array.prototype.fill;
 
@@ -39,20 +45,29 @@ export function zeroSecretFields(
   path: readonly string[],
   fields: readonly string[],
 ): void {
-  let entries: unknown[];
+  let list: unknown = root;
+  let length: number;
   try {
-    let list: unknown = root;
     for (let i = 0; i < path.length; i++) list = ownValue(list, path[i] as string);
-    if (!Array.isArray(list)) return;
-    entries = Array.from(list as unknown[]);
+    // Internal-slot check (a Proxy over an array counts, its traps run under this try).
+    if (!isArray(list)) return;
+    const raw: unknown = ownValue(list, 'length');
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) return;
+    length = Math.min(raw, MAX_ENTRIES);
   } catch {
     return;
   }
-  // Index loops: no reliance on a (pollutable) array iterator.
-  for (let i = 0; i < entries.length; i++) {
+  // Index loops over own elements: never the (pollutable) array iterator.
+  for (let i = 0; i < length; i++) {
+    let entry: unknown;
+    try {
+      entry = ownValue(list, String(i));
+    } catch {
+      continue;
+    }
     for (let j = 0; j < fields.length; j++) {
       try {
-        zeroBytes(ownValue(entries[i], fields[j] as string));
+        zeroBytes(ownValue(entry, fields[j] as string));
       } catch {
         // A throwing getter on one field must not stop the others.
       }

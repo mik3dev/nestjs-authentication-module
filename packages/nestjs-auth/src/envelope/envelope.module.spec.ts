@@ -316,6 +316,20 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     },
   );
 
+  it('zeroing does not use the keks array iterator (own throwing Symbol.iterator)', async () => {
+    const key = new Uint8Array(bytesOf(generateKek('aes-kw').key));
+    const keks = [{ id: 'k1', mode: 'aes-kw', key, current: true }];
+    Object.defineProperty(keks, Symbol.iterator, {
+      value() {
+        throw new Error('iterator detail');
+      },
+    });
+    await boot(EnvelopeModule.registerAsync({ useFactory: () => ({ keks }) as never }))
+      .then(app => app.close())
+      .catch(() => undefined);
+    expect(key.every(b => b === 0)).toBe(true);
+  });
+
   it('register never mutates the KEK bytes', async () => {
     const key = bytesOf(generateKek('aes-kw').key);
     const copy = Buffer.from(key);
