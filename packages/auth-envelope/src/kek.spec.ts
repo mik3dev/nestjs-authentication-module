@@ -185,6 +185,38 @@ describe('parseKeyring', () => {
     }
   });
 
+  it('maps a Proxy keks array whose index getter throws to the constant message', () => {
+    const keks = new Proxy([aes('a', { current: true })], {
+      get(target, key, receiver) {
+        if (key === '0') throw new Error('index detail');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    rejects(keks);
+  });
+
+  it('keeps own entry values when Object.prototype has accessors or non-writable fields', () => {
+    const key = randomBytes(32);
+    Object.defineProperty(Object.prototype, 'key', {
+      get: () => Buffer.alloc(32, 7),
+      set: () => {},
+      configurable: true,
+    });
+    Object.defineProperty(Object.prototype, 'current', { value: true, writable: false, configurable: true });
+    try {
+      const ring = parseKeyring([
+        { id: 'a', mode: 'aes-kw', key, current: true },
+        { id: 'b', mode: 'aes-kw', key: randomBytes(32) },
+      ]);
+      expect(ring.current.id).toBe('a');
+      const a = ring.current;
+      expect(a.mode === 'aes-kw' && a.key.equals(key)).toBe(true);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).key;
+      delete (Object.prototype as Record<string, unknown>).current;
+    }
+  });
+
   it('maps a throwing Proxy trap or getter on a KEK entry to the constant message', () => {
     const trap = new Proxy(
       { id: 'a', mode: 'aes-kw', key: randomBytes(32), current: true },

@@ -172,8 +172,16 @@ function sameMaterial(a: Resolved, b: Resolved): boolean {
  */
 export function parseKeyring(keks: unknown): Keyring {
   if (!Array.isArray(keks) || keks.length === 0) return fail();
-  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry.
-  const resolved = Array.from(keks as unknown[], resolveKek);
+  // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
+  // is taken first (no mapper) so a throwing Proxy trap or index getter gives the constant
+  // message, while resolveKek's own errors (e.g. availability) still propagate.
+  let entries: unknown[];
+  try {
+    entries = Array.from(keks as unknown[]);
+  } catch {
+    return fail();
+  }
+  const resolved = entries.map(resolveKek);
   const byId = new Map<string, ParsedKek>();
   for (const r of resolved) {
     if (byId.has(r.kek.id)) return fail();
