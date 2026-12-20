@@ -16,16 +16,25 @@ const entryExports = name => ({
 });
 
 // files: { 'index.mjs': code, ... } relative to dist/. Entries index, envelope and password are declared.
-const run = (files, exportsOverride) => {
+const run = (files, exportsOverride, pkgOverride = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'dist-imports-'));
   dirs.push(dir);
   const pkg = {
     name: 'fake',
     dependencies: { dep: '1.0.0' },
-    peerDependencies: { '@mik3dev/auth-envelope': '*', '@mik3dev/auth-password': '*' },
+    peerDependencies: {
+      '@mik3dev/auth-envelope': '*',
+      '@mik3dev/auth-password': '*',
+      '@nestjs/websockets': '*',
+    },
     peerDependenciesMeta: {
       '@mik3dev/auth-envelope': { optional: true },
       '@mik3dev/auth-password': { optional: true },
+      '@nestjs/websockets': { optional: true },
+    },
+    'x-dist-import-owners': {
+      envelope: '@mik3dev/auth-envelope',
+      password: '@mik3dev/auth-password',
     },
     exports: exportsOverride ?? {
       '.': entryExports('index'),
@@ -33,6 +42,7 @@ const run = (files, exportsOverride) => {
       './password': entryExports('password'),
       './package.json': './package.json',
     },
+    ...pkgOverride,
   };
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
   const all = { 'index.mjs': '', 'index.cjs': '', 'envelope.mjs': '', 'envelope.cjs': '', 'password.mjs': '', 'password.cjs': '', ...files };
@@ -121,15 +131,86 @@ describe('check-dist-imports', () => {
     assert.match(r.out, /left-pad/);
   });
 
-  it('allows an optional peer through dynamic import() from index', () => {
-    const r = run({ 'index.mjs': 'const m = await import("@mik3dev/auth-envelope");' });
+  it('allows a non-owned optional peer through dynamic import() from index', () => {
+    const r = run({ 'index.mjs': 'const m = await import("@nestjs/websockets");' });
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('rejects a non-owned optional peer imported statically', () => {
+    const r = run({ 'index.cjs': 'const m = require("@nestjs/websockets");' });
+    assert.equal(r.status, 1);
+    assert.match(r.out, /dynamic import\(\) only/);
+  });
+
+  it('rejects an owned peer outside its entry even as a dynamic import()', () => {
+    for (const [file, code] of [
+      ['index.mjs', 'const m = await import("@mik3dev/auth-envelope");'],
+      ['password.cjs', 'const m = import("@mik3dev/auth-envelope");'],
+      ['envelope.mjs', 'const m = await import("@mik3dev/auth-password");'],
+    ]) {
+      const r = run({ [file]: code });
+      assert.equal(r.status, 1, `${file}: ${r.out}`);
+      assert.match(r.out, /owned by entry/);
+    }
+  });
+
+  it('allows the owning entry a dynamic import() of its peer', () => {
+    const r = run({ 'envelope.mjs': 'const m = await import("@mik3dev/auth-envelope");' });
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('reads the owner map from package.json (no map: every optional peer is dynamic-only)', () => {
+    const r = run(
+      { 'envelope.mjs': 'import { a } from "@mik3dev/auth-envelope";' },
+      undefined,
+      { 'x-dist-import-owners': undefined },
+    );
+    assert.equal(r.status, 1);
+    const ok = run(
+      { 'index.mjs': 'import { a } from "@mik3dev/auth-envelope";' },
+      undefined,
+      { 'x-dist-import-owners': { index: '@mik3dev/auth-envelope' } },
+    );
+    assert.equal(ok.status, 0, ok.out);
+  });
+
+  for (const owners of [[], 'envelope', { envelope: 'left-pad' }, { envelope: 'dep' }, { envelope: 1 }]) {
+    it(`rejects an invalid owner map ${JSON.stringify(owners)}`, () => {
+      const r = run({}, undefined, { 'x-dist-import-owners': owners });
+      assert.equal(r.status, 1);
+      assert.match(r.out, /x-dist-import-owners/);
+    });
+  }
+
+  for (const code of [
+    'const m = await import(name);',
+    'const m = await import (name);',
+    'const m = require(name);',
+    'const m = require(`x`);',
+    'const r = createRequire(import.meta.url); r("left-pad");',
+    'const r = require; r("left-pad");',
+    'call(require, "left-pad");',
+    'require.call(null, "left-pad");',
+  ]) {
+    it(`rejects a specifier it cannot check statically: ${code}`, () => {
+      const r = run({ 'index.cjs': code });
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /cannot be checked statically/);
+    });
+  }
+
+  it('does not flag member calls or words that only look like require/import', () => {
+    const r = run({
+      'index.cjs':
+        'x.require(a); obj.import(b); myrequire(c); const words = `require\nimport\n`; require("dep");',
+    });
     assert.equal(r.status, 0, r.out);
   });
 
   it('rejects a template-literal specifier', () => {
     const r = run({ 'index.mjs': 'await import(`${x}`);' });
     assert.equal(r.status, 1);
-    assert.match(r.out, /template-literal/);
+    assert.match(r.out, /cannot be checked statically/);
   });
 
   it('checks an exports target in a dist subdirectory', () => {

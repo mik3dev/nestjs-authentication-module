@@ -98,6 +98,10 @@
     "@nestjs/core": "^11.0.0 || ^12.0.0",
     "@nestjs/websockets": "^11.0.0 || ^12.0.0"
   },
+  "x-dist-import-owners": {
+    "envelope": "@mik3dev/auth-envelope",
+    "password": "@mik3dev/auth-password"
+  },
   "peerDependenciesMeta": {
     "@mik3dev/auth-envelope": {
       "optional": true

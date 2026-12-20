@@ -16,18 +16,32 @@ const allowed = new Set([
   ...Object.keys(pkg.dependencies ?? {}),
   ...peers.filter(name => !optionalPeers.has(name)),
 ]);
-// Optional peers an entry owns: only that entry (and chunks reached from it) may import
-// them statically; everywhere else they are allowed as dynamic import() only.
-const OWNERS = {
-  envelope: '@mik3dev/auth-envelope',
-  password: '@mik3dev/auth-password',
+// Optional peers an entry owns, from package.json "x-dist-import-owners" ({ entry: peer }):
+// only that entry (and chunks reached from it) may import its peer, statically or dynamically;
+// every other entry may not import it at all. Other optional peers stay dynamic-import()-only.
+const ownersField = pkg['x-dist-import-owners'];
+const invalidOwners = () => {
+  console.error('x-dist-import-owners must map entry names to optional peers');
+  process.exit(1);
 };
+if (ownersField !== undefined && (ownersField === null || typeof ownersField !== 'object' || Array.isArray(ownersField))) invalidOwners();
+const OWNERS = new Map(Object.entries(ownersField ?? {}));
+for (const peer of OWNERS.values()) if (typeof peer !== 'string' || !optionalPeers.has(peer)) invalidOwners();
+const ownerOf = new Map([...OWNERS].map(([entry, peer]) => [peer, entry]));
 const builtins = new Set(builtinModules);
 // `from "x"` / `from"x"` (minified), side-effect `import "x"` / `import"x"`, require() and
 // import() (also with a space before the parenthesis).
 const specifier = /(from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["']([^"'.][^"']*)["']/g;
-// A template-literal specifier cannot be checked statically: refuse it.
-const templateSpecifier = /(?:import|require)\s*\(\s*`/;
+// Specifiers that cannot be checked statically are refused: import() / require() whose argument
+// is not a quoted literal (template literal, variable, expression), createRequire, and require
+// used as a value (aliased, passed, .call / .apply / .bind). A member call (x.require()) or an
+// identifier merely ending in "require" is not the module function.
+const unchecked = [
+  /(?<![\w$.])(?:import|require)\s*\((?!\s*["'])/,
+  /(?<![\w$.])createRequire\b/,
+  /(?<![\w$.])require\s*\.\s*(?:call|apply|bind)\b/,
+  /[=,(:?]\s*require\s*[;,)}\]]/,
+];
 
 const packageName = id => (id.startsWith('@') ? id.split('/').slice(0, 2) : id.split('/').slice(0, 1)).join('/');
 
@@ -50,7 +64,7 @@ const relativeSpecifier = /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)[
 const offenders = [];
 for (const entryFile of entryFiles) {
   const entry = basename(entryFile, extname(entryFile));
-  const owned = OWNERS[entry];
+  const owned = OWNERS.get(entry);
   const seen = new Set();
   const queue = [resolve(pkgDir, entryFile)];
   while (queue.length > 0) {
@@ -59,12 +73,16 @@ for (const entryFile of entryFiles) {
     seen.add(abs);
     const file = normalize(relative(pkgDir, abs));
     const code = readFileSync(abs, 'utf8');
-    if (templateSpecifier.test(code)) offenders.push(`${file} (entry ${entry}): template-literal import/require specifier`);
+    if (unchecked.some(re => re.test(code))) offenders.push(`${file} (entry ${entry}): import/require specifier that cannot be checked statically`);
     for (const [, how, id] of code.matchAll(specifier)) {
       if (id.startsWith('node:') || builtins.has(id)) continue;
       const name = packageName(id);
-      if (allowed.has(name)) continue;
-      if (optionalPeers.has(name) && (/^import\s*\(/.test(how) || name === owned)) continue;
+      if (allowed.has(name) || name === owned) continue;
+      if (ownerOf.has(name)) {
+        offenders.push(`${file} (entry ${entry}): ${id} (owned by entry ${ownerOf.get(name)})`);
+        continue;
+      }
+      if (optionalPeers.has(name) && /^import\s*\(/.test(how)) continue;
       offenders.push(`${file} (entry ${entry}): ${id}${optionalPeers.has(name) ? ' (optional peer: dynamic import() only)' : ''}`);
     }
     for (const [, id] of code.matchAll(relativeSpecifier)) {
