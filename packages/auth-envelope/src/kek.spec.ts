@@ -13,6 +13,50 @@ const aes = (id: string, extra: object = {}): Record<string, unknown> => ({
 });
 const OPTIONS_MESSAGE = 'invalid envelope options';
 
+/** A species result whose length is always 1: it would satisfy a `.length !== 1` check. */
+class FakeSpecies {
+  get length(): number {
+    return 1;
+  }
+}
+
+/**
+ * Runs `fn` once with `Array.prototype.constructor` and once with `Array[Symbol.species]`
+ * redirected to FakeSpecies, restoring both in `finally`. Returns each run's outcome so the
+ * assertions run on clean intrinsics.
+ */
+function underSpeciesPollution<T>(fn: () => T): ({ value: T } | { error: unknown })[] {
+  const ctor = Object.getOwnPropertyDescriptor(Array.prototype, 'constructor') as PropertyDescriptor;
+  const species = Object.getOwnPropertyDescriptor(Array, Symbol.species) as PropertyDescriptor;
+  const pollute = [
+    (): void => {
+      Object.defineProperty(Array.prototype, 'constructor', {
+        value: { [Symbol.species]: FakeSpecies },
+        configurable: true,
+        writable: true,
+      });
+    },
+    (): void => {
+      Object.defineProperty(Array, Symbol.species, { get: () => FakeSpecies, configurable: true });
+    },
+  ];
+  const out: ({ value: T } | { error: unknown })[] = [];
+  for (const p of pollute) {
+    let outcome: { value: T } | { error: unknown };
+    try {
+      p();
+      outcome = { value: fn() };
+    } catch (error) {
+      outcome = { error };
+    } finally {
+      Object.defineProperty(Array.prototype, 'constructor', ctor);
+      Object.defineProperty(Array, Symbol.species, species);
+    }
+    out.push(outcome);
+  }
+  return out;
+}
+
 /** The error `fn` throws; fails the test when it does not throw. */
 function thrown(fn: () => unknown): Error {
   try {
@@ -349,6 +393,22 @@ describe('parseKeyring', () => {
     const e = thrown(() => parseKeyring([]));
     expect(e).toBeInstanceOf(Error);
     expect(e).not.toBeInstanceOf(EnvelopeError);
+  });
+});
+
+describe('parseKeyring under Array species pollution', () => {
+  it('still enforces exactly one current KEK', () => {
+    const one = [aes('a'), aes('b', { current: true })];
+    const two = [aes('a', { current: true }), aes('b', { current: true })];
+    const none = [aes('a'), aes('b')];
+    for (const r of underSpeciesPollution(() => parseKeyring(one).current.id)) {
+      expect(r).toEqual({ value: 'b' });
+    }
+    for (const keks of [two, none]) {
+      for (const r of underSpeciesPollution(() => parseKeyring(keks))) {
+        expect('error' in r && (r.error as Error).message).toBe(OPTIONS_MESSAGE);
+      }
+    }
   });
 });
 

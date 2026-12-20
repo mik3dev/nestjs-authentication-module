@@ -194,9 +194,16 @@ export function parseKeyring(keks: unknown): Keyring {
       if (sameMaterial(resolved[i] as Resolved, resolved[j] as Resolved)) return fail();
     }
   }
-  const currents = resolved.filter((r) => r.current);
-  if (currents.length !== 1) return fail();
-  return Object.freeze({ current: (currents[0] as Resolved).kek, byId });
+  // A plain loop, not .filter: species / Array.prototype.constructor pollution cannot fake the count.
+  let current: ParsedKek | undefined;
+  let count = 0;
+  for (const r of resolved) {
+    if (!r.current) continue;
+    count++;
+    current = r.kek;
+  }
+  if (count !== 1) return fail();
+  return Object.freeze({ current: current as ParsedKek, byId });
 }
 
 /** Fresh random KEK material as base64url strings, ready for `createEnvelope`. */
