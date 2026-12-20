@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { Inject, Injectable, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { MemoryRefreshTokenStore, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
 import { describe, expect, it } from 'vitest';
@@ -83,5 +84,25 @@ describe('StorageModule.forRoot', () => {
     expect(moduleRef.get(UsersRepository)).toBeInstanceOf(MemoryUsersRepository);
     expect(moduleRef.get(REFRESH_TOKEN_STORE)).toBeInstanceOf(MemoryRefreshTokenStore);
     expect(moduleRef.get(REVOCATION_STORE)).toBeInstanceOf(MemoryTokenRevocationStore);
+  });
+
+  it('is global: a consumer module that does not import it can inject the providers', async () => {
+    @Injectable()
+    class Consumer {
+      constructor(
+        readonly users: UsersRepository,
+        @Inject(REFRESH_TOKEN_STORE) readonly refresh: unknown,
+      ) {}
+    }
+    @Module({ providers: [Consumer] })
+    class FeatureModule {}
+
+    const config = { loginLimit: { limit: 5, ttlMs: 60000 } } as AuthServerConfig;
+    const moduleRef = await Test.createTestingModule({
+      imports: [StorageModule.forRoot(config), FeatureModule],
+    }).compile();
+    const consumer = moduleRef.select(FeatureModule).get(Consumer);
+    expect(consumer.users).toBeInstanceOf(MemoryUsersRepository);
+    expect(consumer.refresh).toBeInstanceOf(MemoryRefreshTokenStore);
   });
 });
