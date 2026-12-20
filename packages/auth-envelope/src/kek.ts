@@ -14,10 +14,32 @@ const AES_KEY_BYTES = 32;
 const SEED_BYTES = 32;
 const PUBLIC_KEY_BYTES = 1216;
 
+/** One KEK entry. The variants are mutually exclusive: an xwing entry takes secretKey or publicKey. */
 export type KekInput =
-  | { id: string; mode: 'aes-kw'; key: Uint8Array | string; current?: true }
-  | { id: string; mode: 'xwing'; secretKey: Uint8Array | string; current?: true }
-  | { id: string; mode: 'xwing'; publicKey: Uint8Array | string; current?: true };
+  | {
+      id: string;
+      mode: 'aes-kw';
+      key: Uint8Array | string;
+      secretKey?: never;
+      publicKey?: never;
+      current?: true;
+    }
+  | {
+      id: string;
+      mode: 'xwing';
+      secretKey: Uint8Array | string;
+      publicKey?: never;
+      key?: never;
+      current?: true;
+    }
+  | {
+      id: string;
+      mode: 'xwing';
+      publicKey: Uint8Array | string;
+      secretKey?: never;
+      key?: never;
+      current?: true;
+    };
 
 export type ParsedKek =
   | { readonly id: string; readonly mode: 'aes-kw'; readonly key: Buffer }
@@ -144,6 +166,9 @@ export function parseKeyring(keks: unknown): Keyring {
 /** Fresh random KEK material as base64url strings, ready for `createEnvelope`. */
 export function generateKek(mode: 'aes-kw'): { key: string };
 export function generateKek(mode: 'xwing'): { secretKey: string; publicKey: string };
+export function generateKek(
+  mode: 'aes-kw' | 'xwing',
+): { key: string } | { secretKey: string; publicKey: string };
 export function generateKek(mode: 'aes-kw' | 'xwing'): unknown {
   if (mode === 'aes-kw') {
     const key = crypto.randomBytes(AES_KEY_BYTES);

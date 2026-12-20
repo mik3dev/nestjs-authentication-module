@@ -278,4 +278,33 @@ describe('generateKek', () => {
     ];
     expect(inputs).toHaveLength(3);
   });
+
+  it('KekInput type rejects mixed shapes (checked by tsc)', () => {
+    const pair = generateKek('xwing');
+    const aesKey = generateKek('aes-kw').key;
+    const bad: unknown[] = [
+      // @ts-expect-error -- spreading generateKek('xwing') carries both secretKey and publicKey
+      { id: 'x', mode: 'xwing', ...pair, current: true } satisfies KekInput,
+      // @ts-expect-error -- xwing takes secretKey or publicKey, never both
+      { id: 'x', mode: 'xwing', secretKey: pair.secretKey, publicKey: pair.publicKey } satisfies KekInput,
+      // @ts-expect-error -- aes-kw takes no secretKey
+      { id: 'a', mode: 'aes-kw', key: aesKey, secretKey: pair.secretKey } satisfies KekInput,
+      // @ts-expect-error -- aes-kw takes no publicKey
+      { id: 'a', mode: 'aes-kw', key: aesKey, publicKey: pair.publicKey } satisfies KekInput,
+      // @ts-expect-error -- xwing takes no key
+      { id: 'x', mode: 'xwing', secretKey: pair.secretKey, key: aesKey } satisfies KekInput,
+      // @ts-expect-error -- xwing takes no key
+      { id: 'x', mode: 'xwing', publicKey: pair.publicKey, key: aesKey } satisfies KekInput,
+    ];
+    // and the runtime agrees
+    for (const entry of bad) rejects([entry]);
+  });
+
+  it('generateKek accepts a union mode (checked by tsc)', () => {
+    const modes: ('aes-kw' | 'xwing')[] = ['aes-kw', 'xwing'];
+    for (const mode of modes) {
+      const k: { key: string } | { secretKey: string; publicKey: string } = generateKek(mode);
+      expect('key' in k ? k.key : k.secretKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    }
+  });
 });
