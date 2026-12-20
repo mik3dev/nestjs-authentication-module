@@ -1,7 +1,14 @@
 import crypto, { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { XWING_VECTORS } from './__fixtures__/xwing-vectors';
-import { xwingDecaps, xwingEncaps, xwingKeyPair, xwingPublicKey } from './xwing';
+import {
+  xwingDecaps,
+  xwingEncaps,
+  xwingKeyPair,
+  xwingPublicKey,
+  type XWingDecapKey,
+  type XWingEncapKey,
+} from './xwing';
 
 const hex = (s: string): Buffer => Buffer.from(s, 'hex');
 
@@ -154,5 +161,26 @@ describe('xwingEncaps zeroes secrets on failure', () => {
     expect(() => xwingEncaps(pk)).toThrow('boom');
     expect(seen).toHaveLength(1);
     expect((seen[0] as Buffer).every((b) => b === 0)).toBe(true);
+  });
+});
+
+describe('X-Wing key types', () => {
+  it('encap and decap keys are not interchangeable (checked by tsc)', () => {
+    const { publicKey, decap } = xwingKeyPair(randomBytes(32));
+    const encap = xwingPublicKey(publicKey);
+    // @ts-expect-error -- a decapsulation key is not an encapsulation key
+    const asEncap: XWingEncapKey = decap;
+    // @ts-expect-error -- an encapsulation key is not a decapsulation key
+    const asDecap: XWingDecapKey = encap;
+    // Never called: only the argument types are checked.
+    const misuse = (): unknown[] => [
+      // @ts-expect-error -- xwingEncaps takes an encapsulation key
+      xwingEncaps(decap),
+      // @ts-expect-error -- xwingDecaps takes a decapsulation key
+      xwingDecaps(encap, new Uint8Array(1120)),
+      // @ts-expect-error -- a plain structural look-alike is not a key
+      xwingEncaps({ mlkem: encap.mlkem, x25519: encap.x25519, pkX: encap.pkX }),
+    ];
+    expect([asEncap, asDecap, typeof misuse]).toEqual([decap, encap, 'function']);
   });
 });

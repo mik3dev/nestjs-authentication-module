@@ -23,15 +23,21 @@ const CIPHERTEXT_ERROR = 'X-Wing ciphertext must be 1120 bytes';
 const INVALID_PUBLIC_KEY = 'invalid X-Wing public key';
 const INVALID_CIPHERTEXT = 'invalid X-Wing ciphertext';
 
-/** Opaque X-Wing encapsulation (public) key. */
+// Type-only brands (never emitted): the two key types are structurally identical otherwise.
+declare const ENCAP_BRAND: unique symbol;
+declare const DECAP_BRAND: unique symbol;
+
+/** Opaque X-Wing encapsulation (public) key; only `xwingPublicKey` makes one. */
 export interface XWingEncapKey {
+  readonly [ENCAP_BRAND]: true;
   readonly mlkem: KeyObject;
   readonly x25519: KeyObject;
   readonly pkX: Buffer;
 }
 
-/** Opaque X-Wing decapsulation (private) key, expanded from the seed. */
+/** Opaque X-Wing decapsulation (private) key, expanded from the seed by `xwingKeyPair`. */
 export interface XWingDecapKey {
+  readonly [DECAP_BRAND]: true;
   readonly mlkem: KeyObject;
   readonly x25519: KeyObject;
   readonly pkX: Buffer;
@@ -93,7 +99,7 @@ export function xwingKeyPair(seed: Uint8Array): XWingKeyPair {
     const pkX = rawFromSpki(crypto.createPublicKey(x25519), X25519_SPKI_PREFIX, X25519_LENGTH);
     return Object.freeze({
       publicKey: Buffer.concat([pkM, pkX]),
-      decap: Object.freeze({ mlkem, x25519, pkX }),
+      decap: Object.freeze({ mlkem, x25519, pkX }) as XWingDecapKey,
     });
   } finally {
     expanded.fill(0);
@@ -132,7 +138,7 @@ export function xwingPublicKey(publicKey: Uint8Array): XWingEncapKey {
       privateKey: crypto.generateKeyPairSync('x25519').privateKey,
       publicKey: x25519,
     });
-    return Object.freeze({ mlkem, x25519, pkX });
+    return Object.freeze({ mlkem, x25519, pkX }) as XWingEncapKey;
   } catch {
     throw new RangeError(INVALID_PUBLIC_KEY);
   }
