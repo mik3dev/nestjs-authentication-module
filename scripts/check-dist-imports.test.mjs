@@ -191,6 +191,13 @@ describe('check-dist-imports', () => {
     'const r = require; r("left-pad");',
     'call(require, "left-pad");',
     'require.call(null, "left-pad");',
+    'module.require(name);',
+    'process.mainModule.require(name);',
+    'x.require (`left-pad`);',
+    'eval("require")("left-pad");',
+    'const m = eval ("import(\'left-pad\')");',
+    'new Function("return require")()("left-pad");',
+    'Function("return import(\'left-pad\')")();',
   ]) {
     it(`rejects a specifier it cannot check statically: ${code}`, () => {
       const r = run({ 'index.cjs': code });
@@ -199,10 +206,11 @@ describe('check-dist-imports', () => {
     });
   }
 
-  it('does not flag member calls or words that only look like require/import', () => {
+  it('does not flag literal member requires or words that only look like require/import/eval', () => {
     const r = run({
       'index.cjs':
-        'x.require(a); obj.import(b); myrequire(c); const words = `require\nimport\n`; require("dep");',
+        'x.require("dep"); obj.import(b); myrequire(c); isFunction(d); medieval(e); $eval(f); ' +
+        'const words = `require\nimport\neval\nFunction\n`; require("dep");',
     });
     assert.equal(r.status, 0, r.out);
   });

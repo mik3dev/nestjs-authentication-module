@@ -33,11 +33,16 @@ const builtins = new Set(builtinModules);
 // import() (also with a space before the parenthesis).
 const specifier = /(from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["']([^"'.][^"']*)["']/g;
 // Specifiers that cannot be checked statically are refused: import() / require() whose argument
-// is not a quoted literal (template literal, variable, expression), createRequire, and require
-// used as a value (aliased, passed, .call / .apply / .bind). A member call (x.require()) or an
-// identifier merely ending in "require" is not the module function.
+// is not a quoted literal (template literal, variable, expression), also a member require
+// (module.require(x), process.mainModule.require(x)), createRequire, require used as a value
+// (aliased, passed, .call / .apply / .bind), and eval() / Function() / new Function(), which can
+// build any of those from a string. A member import (obj.import()) or an identifier merely ending
+// in "require" / "eval" / "Function" (myrequire, medieval, isFunction) is not flagged.
 const unchecked = [
-  /(?<![\w$.])(?:import|require)\s*\((?!\s*["'])/,
+  /(?<![\w$.])import\s*\((?!\s*["'])/,
+  /(?<![\w$])require\s*\((?!\s*["'])/,
+  /(?<![\w$])eval\s*\(/,
+  /(?<![\w$])Function\s*\(/,
   /(?<![\w$.])createRequire\b/,
   /(?<![\w$.])require\s*\.\s*(?:call|apply|bind)\b/,
   /[=,(:?]\s*require\s*[;,)}\]]/,
