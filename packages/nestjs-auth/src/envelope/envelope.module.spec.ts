@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { Injectable, Module, type DynamicModule } from '@nestjs/common';
-import { ModulesContainer } from '@nestjs/core';
+import { Injectable, Module, type DynamicModule, type INestApplication } from '@nestjs/common';
+import { ModuleRef, ModulesContainer } from '@nestjs/core';
 import { generateKek, type Envelope, type KekInput } from '@mik3dev/auth-envelope';
 import { envelopeSupported } from '../__fixtures__/envelope';
 import { ENVELOPE, EnvelopeModule, InjectEnvelope } from './index';
@@ -128,14 +128,53 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     await module.close();
   });
 
-  it('does not expose the options through the container', async () => {
-    const module = await Test.createTestingModule({
-      imports: [EnvelopeModule.register({ keks: [aesKek()] })],
-    }).compile();
-    const envelopeModule = [...module.get(ModulesContainer).values()].find(
+  /** Every provider instance of the EnvelopeModule's own Nest module, after boot. */
+  const envelopeProviders = (app: INestApplication) => {
+    const envelopeModule = [...app.get(ModulesContainer).values()].find(
       m => m.metatype === EnvelopeModule,
     );
-    expect([...(envelopeModule?.exports ?? [])]).toEqual([ENVELOPE]);
-    await module.close();
-  });
+    expect(envelopeModule).toBeDefined();
+    return [...envelopeModule!.providers.entries()].map(([token, wrapper]) => ({
+      token,
+      instance: wrapper.instance as unknown,
+    }));
+  };
+
+  /** True when `value` is `target` or holds it (or the key string) in own properties, depth-limited. */
+  const holds = (value: unknown, target: object, key: string, depth = 4): boolean => {
+    if (value === target) return true;
+    if (typeof value === 'string') return value.includes(key);
+    if (depth === 0 || typeof value !== 'object' || value === null) return false;
+    return Reflect.ownKeys(value).some(k => {
+      const d = Object.getOwnPropertyDescriptor(value, k);
+      return d !== undefined && 'value' in d && holds(d.value, target, key, depth - 1);
+    });
+  };
+
+  it.each(['register', 'registerAsync'] as const)(
+    'keeps only the Envelope in DI, never the options (%s)',
+    async mode => {
+      const kek = aesKek();
+      const options = { keks: [kek] };
+      const app = await boot(
+        mode === 'register'
+          ? EnvelopeModule.register(options)
+          : EnvelopeModule.registerAsync({ useFactory: () => options }),
+      );
+      const envelope = app.get(ENVELOPE);
+      const providers = envelopeProviders(app);
+      const own = providers.filter(p => typeof p.token === 'symbol');
+      expect(own.map(p => p.token)).toEqual([ENVELOPE]);
+      const key = (kek as { key: string }).key;
+      for (const { token, instance } of providers) {
+        if (token === ModuleRef || token === ModulesContainer) continue; // Nest internals
+        expect(instance === envelope || !holds(instance, options, key)).toBe(true);
+      }
+      expect(providers.some(p => p.instance === options)).toBe(false);
+      expect(
+        [...app.get(ModulesContainer).values()].find(m => m.metatype === EnvelopeModule)?.exports,
+      ).toEqual(new Set([ENVELOPE]));
+      await app.close();
+    },
+  );
 });

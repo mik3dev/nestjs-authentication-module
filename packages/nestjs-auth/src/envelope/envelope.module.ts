@@ -10,7 +10,7 @@ import {
 import { ModulesContainer } from '@nestjs/core';
 import { createEnvelope, type Envelope, type EnvelopeOptions } from '@mik3dev/auth-envelope';
 import { assertSingleRegistration } from '../single-registration';
-import { ENVELOPE, ENVELOPE_MODULE_OPTIONS } from './tokens';
+import { ENVELOPE } from './tokens';
 
 /** Same constant message auth-envelope uses for every option error. */
 const OPTIONS_ERROR = 'invalid envelope options';
@@ -35,18 +35,22 @@ export class EnvelopeModule {
 
   /** Registers the module with static options (validated when the `Envelope` is built at boot). */
   static register(options: EnvelopeOptions): DynamicModule {
-    return EnvelopeModule.build({ provide: ENVELOPE_MODULE_OPTIONS, useValue: options }, []);
+    // Closure, not a container value: only the Envelope is ever a provider.
+    return EnvelopeModule.build(
+      { provide: ENVELOPE, useFactory: () => createEnvelope(options) },
+      [],
+    );
   }
 
-  /** Registers the module with options from a factory, resolved once at boot. */
+  /** Registers the module with options from a factory, resolved once at boot and not kept in DI. */
   static registerAsync(opts: EnvelopeModuleAsyncOptions): DynamicModule {
     return EnvelopeModule.build(
       {
-        provide: ENVELOPE_MODULE_OPTIONS,
-        useFactory: async (...args: unknown[]) => {
+        provide: ENVELOPE,
+        useFactory: async (...args: unknown[]): Promise<Envelope> => {
           const options: unknown = await opts.useFactory(...args);
           if (typeof options !== 'object' || options === null) throw new Error(OPTIONS_ERROR);
-          return options;
+          return createEnvelope(options as EnvelopeOptions);
         },
         inject: opts.inject ?? [],
       },
@@ -55,22 +59,15 @@ export class EnvelopeModule {
   }
 
   private static build(
-    optionsProvider: Provider,
+    envelopeProvider: Provider,
     imports: NonNullable<EnvelopeModuleAsyncOptions['imports']>,
   ): DynamicModule {
     return {
       module: EnvelopeModule,
       global: true,
       imports,
-      providers: [
-        optionsProvider,
-        {
-          provide: ENVELOPE,
-          useFactory: (options: EnvelopeOptions): Envelope => createEnvelope(options),
-          inject: [ENVELOPE_MODULE_OPTIONS],
-        },
-      ],
-      // Only the Envelope: the options (KEK material) stay private to this module.
+      // One provider: the options (KEK material) never become a container value.
+      providers: [envelopeProvider],
       exports: [ENVELOPE],
     };
   }
