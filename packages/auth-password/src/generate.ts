@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { EFF_LARGE_WORDLIST } from './eff-wordlist';
 import { nfkc } from './normalize';
-import { readOwnOptions } from './own-options';
+import { isArray, readOwnOptions } from './own-options';
 
 const OPTIONS_ERROR = 'invalid password generator options';
 
@@ -36,18 +36,9 @@ const fail = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
 
-/** Array.isArray that fails with the constant message (it throws on a revoked Proxy). */
-function isArray(value: unknown): boolean {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return fail();
-  }
-}
-
 function readOptions(options: unknown, allowed: ReadonlySet<PropertyKey>): Record<string, unknown> {
   if (options === undefined) return {};
-  if (typeof options !== 'object' || options === null || isArray(options)) return fail();
+  if (typeof options !== 'object' || options === null || isArray(options, fail)) return fail();
   return readOwnOptions(options, allowed, fail);
 }
 

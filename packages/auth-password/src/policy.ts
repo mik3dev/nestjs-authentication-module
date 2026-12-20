@@ -1,6 +1,6 @@
 import type { BreachChecker } from './hibp';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
-import { readOwnOptions } from './own-options';
+import { isArray, readOwnOptions } from './own-options';
 
 export type PasswordProblem = 'too_short' | 'too_long' | 'contains_forbidden_word' | 'breached';
 
@@ -46,20 +46,11 @@ function intOption(value: unknown, fallback: number, min: number): number {
   return value;
 }
 
-/** Array.isArray that fails with the constant message (it throws on a revoked Proxy). */
-function isArray(value: unknown): boolean {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return fail();
-  }
-}
-
 const codePoints = (s: string): number => Array.from(s).length;
 
 function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
-  if (typeof input !== 'object' || input === null || isArray(input)) return fail();
+  if (typeof input !== 'object' || input === null || isArray(input, fail)) return fail();
   const o = readOwnOptions(input, OPTION_KEYS, fail);
   const minLength = intOption(o.minLength, 8, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
@@ -68,7 +59,7 @@ function resolve(options: unknown): ResolvedPolicy {
 
   const words: string[] = [];
   if (o.forbiddenWords !== undefined) {
-    if (!isArray(o.forbiddenWords)) return fail();
+    if (!isArray(o.forbiddenWords, fail)) return fail();
     // Array.from visits holes as undefined, so a sparse array fails the type check. A throwing
     // Proxy trap, index or length getter fails with the constant message too.
     let list: string[];
