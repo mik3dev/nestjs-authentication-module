@@ -106,15 +106,31 @@ function resolvePepper(input: unknown): Pepper & { current: boolean | undefined 
 }
 
 /**
- * Private, unpooled copy of a pepper secret (the caller's array is never retained). The length is
- * checked on a `new Uint8Array(secret)` copy (internal length slot, never an overridable
- * `byteLength` / `length`); the intermediate copy is zeroed.
+ * %TypedArray%.prototype[Symbol.toStringTag] getter, captured at load. It reads the internal
+ * [[TypedArrayName]] slot: undefined for any non-typed-array (a spoofed prototype, an own
+ * toStringTag, a Proxy, a DataView), and it never runs user code.
+ */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get as () => unknown;
+
+/** True only for a real Uint8Array (Buffer included), checked by internal slot. */
+function isRealUint8Array(value: unknown): value is Uint8Array {
+  return Reflect.apply(typedArrayName, value, []) === 'Uint8Array';
+}
+
+/**
+ * Private, unpooled copy of a pepper secret (the caller's array is never retained). Only a real
+ * Uint8Array is accepted (internal slot, not instanceof: a spoofed array-like would be copied
+ * element by element). The length is checked on a `new Uint8Array(secret)` copy (internal length
+ * slot, never an overridable `byteLength` / `length`); the intermediate copy is zeroed.
  */
 function pepperCopy(secret: unknown): Buffer {
   let tmp: Uint8Array;
   try {
-    // Inside the try: instanceof runs a getPrototypeOf trap, and a revoked Proxy throws.
-    if (!(secret instanceof Uint8Array)) return fail();
+    if (!isRealUint8Array(secret)) return fail();
+    // Inside the try: copying a detached buffer throws.
     tmp = new Uint8Array(secret);
   } catch {
     return fail();

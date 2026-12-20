@@ -355,6 +355,41 @@ describe('options', () => {
     expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: lying }] })).not.toThrow();
   });
 
+  it('requires a real Uint8Array pepper (internal slot): spoofed array-likes and Proxies fail', () => {
+    const spoof = (extra: PropertyDescriptorMap = {}): unknown =>
+      Object.create(Uint8Array.prototype, {
+        [Symbol.iterator]: { value: undefined },
+        length: { value: 64 },
+        0: { value: 1 },
+        ...extra,
+      });
+    const tagged = spoof({ [Symbol.toStringTag]: { value: 'Uint8Array' } });
+    expect(spoof() instanceof Uint8Array).toBe(true);
+    expect(Object.prototype.toString.call(tagged)).toBe('[object Uint8Array]');
+    const detached = new Uint8Array(32).fill(1);
+    structuredClone(detached.buffer, { transfer: [detached.buffer] });
+    for (const s of [
+      spoof(),
+      tagged,
+      new Proxy(secret(1), {}),
+      new Uint8ClampedArray(32).fill(1),
+      new DataView(secret(1).buffer),
+      detached,
+    ]) {
+      expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: s as never }] })).toThrow(
+        new Error('invalid password hasher options'),
+      );
+    }
+  });
+
+  it('accepts a real Buffer, Uint8Array and a Uint8Array subarray view as pepper', async () => {
+    const backing = Buffer.alloc(48, 3);
+    for (const s of [Buffer.alloc(32, 1), new Uint8Array(32).fill(2), backing.subarray(8, 40)]) {
+      const hasher = createPasswordHasher({ peppers: [{ id: 'p1', secret: s }] });
+      expect(await hasher.verify(await hasher.hash('correct horse'), 'correct horse')).toBe(true);
+    }
+  });
+
   it('maps a revoked Proxy or a throwing getPrototypeOf trap to the constant message', () => {
     const revoked = (): object => {
       const { proxy, revoke } = Proxy.revocable({}, {});
