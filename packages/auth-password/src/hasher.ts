@@ -93,6 +93,22 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
   if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) fail();
 }
 
+/**
+ * Snapshot of the allowed (string) fields, read as own properties only: inherited values read
+ * as absent. A throwing getter fails with the constant message.
+ */
+function ownFields(o: object, keys: ReadonlySet<PropertyKey>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    for (const k of keys as ReadonlySet<string>) {
+      out[k] = Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+    }
+  } catch {
+    return fail();
+  }
+  return out;
+}
+
 function intOption(value: unknown, fallback: number, min: number, max: number): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
@@ -104,7 +120,7 @@ function intOption(value: unknown, fallback: number, min: number, max: number): 
 function resolvePepper(input: unknown): Pepper & { current: boolean | undefined } {
   if (typeof input !== 'object' || input === null) return fail();
   assertKnownKeys(input, PEPPER_KEYS);
-  const { id, secret, current } = input as Record<string, unknown>;
+  const { id, secret, current } = ownFields(input, PEPPER_KEYS);
   if (typeof id !== 'string' || !PEPPER_ID_RE.test(id)) return fail();
   if (!(secret instanceof Uint8Array) || secret.byteLength < MIN_PEPPER_BYTES) return fail();
   if (current !== undefined && typeof current !== 'boolean') return fail();
@@ -145,7 +161,7 @@ function resolveOptions(options: unknown): ResolvedOptions {
   if (options === undefined) options = {};
   if (typeof options !== 'object' || options === null || Array.isArray(options)) return fail();
   assertKnownKeys(options, OPTION_KEYS);
-  const o = options as Record<string, unknown>;
+  const o = ownFields(options, OPTION_KEYS);
   const memoryKiB = intOption(o.memoryKiB, 19456, 19456, 1048576);
   const passes = intOption(o.passes, 2, 2, 64);
   const parallelism = intOption(o.parallelism, 1, 1, 16);

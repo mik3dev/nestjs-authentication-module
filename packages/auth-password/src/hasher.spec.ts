@@ -204,6 +204,47 @@ describe('options', () => {
     expect(() => createPasswordHasher({ peppers: undefined })).not.toThrow();
   });
 
+  it('reads options as own properties only (Object.prototype pollution is ignored)', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.peppers = [{ id: 'evil', secret: secret(3), current: true }];
+    proto.memoryKiB = 1; // invalid if it were read
+    proto.allowUnpepperedHashes = 'yes';
+    try {
+      const h = await createPasswordHasher({}).hash(PW);
+      expect(h).not.toContain('pv=');
+      expect(h).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+    } finally {
+      delete proto.peppers;
+      delete proto.memoryKiB;
+      delete proto.allowUnpepperedHashes;
+    }
+  });
+
+  it('reads pepper fields as own properties only', () => {
+    const inherited = Object.assign(Object.create({ secret: secret(4) }), { id: 'p1' });
+    expect(() => createPasswordHasher({ peppers: [inherited] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+  });
+
+  it('maps a throwing option getter to the constant message', () => {
+    const options = {
+      get passes(): number {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => createPasswordHasher(options)).toThrow(new Error('invalid password hasher options'));
+    const pepperEntry = {
+      id: 'p1',
+      get secret(): Uint8Array {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => createPasswordHasher({ peppers: [pepperEntry] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+  });
+
   it('throws the Node error when crypto.argon2 is unavailable', () => {
     state.nodeMissing = true;
     expect(() => createPasswordHasher()).toThrow(
