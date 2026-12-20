@@ -21,7 +21,7 @@ node -e "console.log(require('@mik3dev/auth-envelope').generateKek('aes-kw'))"  
 node -e "console.log(require('@mik3dev/auth-envelope').generateKek('xwing'))"    # { secretKey, publicKey }
 ```
 
-Values are base64url strings. Store the KEK (`key` or `secretKey`) in a secret manager or an environment variable, **never next to the sealed values**. An X-Wing `publicKey` is not secret.
+Values are base64url strings. Store the KEK (`key` or `secretKey`) in a secret manager or an environment variable, **never next to the sealed values**. Treat an X-Wing `publicKey` as restricted too: it cannot open values, but anyone holding it can seal values the secret key opens as genuine (see [Security model](#security-model)).
 
 ## Usage
 
@@ -70,7 +70,7 @@ pepper.fill(0);
 | X-Wing, can open and seal | `{ id, mode: 'xwing', secretKey }`: 32-byte seed |
 | X-Wing, seal only | `{ id, mode: 'xwing', publicKey }`: 1216 bytes |
 
-`id` matches `[A-Za-z0-9_-]{1,32}`. Keys are `Uint8Array` or canonical unpadded base64url. Exactly one entry has `current: true` and the current one is used by `seal`. Ids are unique, no two entries share key material, and unknown option keys are rejected (even set to `undefined`). Each `xwing` entry takes **either** `secretKey` (seal and open) **or** `publicKey` (seal only), never both: passing both throws `invalid envelope options`. `generateKek('xwing')` returns both so you can store them separately: the secret for the opener, the public key for seal-only services.
+`id` matches `[A-Za-z0-9_-]{1,32}`. Keys are `Uint8Array` or canonical unpadded base64url. Exactly one entry has `current: true` and the current one is used by `seal`. Ids are unique, no two entries share key material, and unknown option keys are rejected (even set to `undefined`); only own properties are read. A `publicKey` must have a valid ML-KEM-768 part and a canonical, not low-order X25519 part. Each `xwing` entry takes **either** `secretKey` (seal and open) **or** `publicKey` (seal only), never both: passing both throws `invalid envelope options`. `generateKek('xwing')` returns both so you can store them separately: the secret for the opener, the public key for seal-only services (give it only to services you trust to write values).
 
 ```ts
 // service that only writes secrets
@@ -84,6 +84,11 @@ A seal-only (public) KEK can seal but never open: a value whose kid names it fai
 ### Context
 
 `context` (1-256 printable ASCII characters, `0x20`-`0x7e`) is bound into the AAD but **not stored**. You must pass the same context to `open`. Use one per field and row, e.g. `"pepper:p1"` or `"user:42:totp"`, so a sealed value copied to another row does not open.
+
+## Security model
+
+- **X-Wing gives confidentiality, not sender authentication.** Anyone holding the `publicKey` can create a value that the secret key opens as genuine, so a party with the public key and write access to your database can substitute a stored secret (a TOTP secret, a pepper, a signing key) with one they chose. Do not publish the public key; keep it restricted to the services meant to write. Where substitution matters, use `aes-kw` (only holders of the secret KEK can seal) or integrity-protected storage.
+- **No version binding, in both modes.** An older sealed value for the same row and context still opens, so someone with write access can roll a value back to an earlier one. If that matters, bind a version into the context (e.g. `"user:42:totp:v7"`) and keep the version where an attacker cannot change it.
 
 ## Format
 
