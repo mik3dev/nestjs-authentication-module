@@ -81,7 +81,7 @@ jobs:
         working-directory: tests/compat-nest11
       - run: node --test test.mjs
         working-directory: tests/compat-nest12
-      # auth-password needs crypto.argon2 and ML-DSA-65 needs Node >= 24.7.0: their floor smokes run on 24.7.0
+      # auth-password needs crypto.argon2, ML-DSA-65 and auth-envelope (ML-KEM) need Node >= 24.7.0: their floor smokes run on 24.7.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.7.0

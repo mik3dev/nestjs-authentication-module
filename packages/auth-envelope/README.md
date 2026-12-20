@@ -41,10 +41,13 @@ Boot example: open a sealed signing key and a sealed pepper, then hand the plain
 
 ```ts
 const signingKey = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'signing-key:main');
-const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'pepper:p1');
+const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'pepper:p1'); // 32+ random bytes
 
 AuthenticationModule.register({ keys: [{ privateKey: signingKey.toString('utf8') }] /* ... */ });
 createPasswordHasher({ peppers: [{ id: 'p1', secret: pepper, current: true }] });
+
+signingKey.fill(0);
+pepper.fill(0);
 ```
 
 (`Buffer` is a `Uint8Array`; zero the buffers once the consumers have copied what they need.)
@@ -67,7 +70,16 @@ createPasswordHasher({ peppers: [{ id: 'p1', secret: pepper, current: true }] })
 | X-Wing, can open and seal | `{ id, mode: 'xwing', secretKey }`: 32-byte seed |
 | X-Wing, seal only | `{ id, mode: 'xwing', publicKey }`: 1216 bytes |
 
-`id` matches `[A-Za-z0-9_-]{1,32}`. Keys are `Uint8Array` or canonical unpadded base64url. Exactly one entry has `current: true` and the current one is used by `seal`. Ids are unique, no two entries share key material, and unknown option keys are rejected (even set to `undefined`). A seal-only (public) KEK can seal but never open: a value whose kid names it fails to open. Option errors are the constant message `invalid envelope options`; no message ever contains a key, plaintext, context or sealed value.
+`id` matches `[A-Za-z0-9_-]{1,32}`. Keys are `Uint8Array` or canonical unpadded base64url. Exactly one entry has `current: true` and the current one is used by `seal`. Ids are unique, no two entries share key material, and unknown option keys are rejected (even set to `undefined`). Each `xwing` entry takes **either** `secretKey` (seal and open) **or** `publicKey` (seal only), never both: passing both throws `invalid envelope options`. `generateKek('xwing')` returns both so you can store them separately: the secret for the opener, the public key for seal-only services.
+
+```ts
+// service that only writes secrets
+createEnvelope({ keks: [{ id: 'x1', mode: 'xwing', publicKey: PUBLIC_KEY, current: true }] });
+// service that reads them
+createEnvelope({ keks: [{ id: 'x1', mode: 'xwing', secretKey: SECRET_KEY, current: true }] });
+```
+
+A seal-only (public) KEK can seal but never open: a value whose kid names it fails to open. Option errors are the constant message `invalid envelope options`; no message ever contains a key, plaintext, context or sealed value.
 
 ### Context
 
@@ -95,7 +107,7 @@ A compromised KEK needs the values rewrapped **and** the underlying secrets rota
 
 X-Wing here follows `draft-connolly-cfrg-xwing-kem-11`, an **individual** Internet-Draft (not adopted by any working group; KAT vectors from its appendix pin key generation and decapsulation). Node's encapsulate is not derandomizable, so encapsulation is covered by round trips only.
 
-The CFRG document `draft-irtf-cfrg-hybrid-kems` (version 12 when this was written) defines generic hybrid-KEM frameworks and does **not** specify X-Wing or an ML-KEM-768 + X25519 instantiation, so there is no final standard to track yet. If X-Wing or a CFRG MLKEM768-X25519 combiner is later standardized with a different construction, this package's `xwing` mode will not interoperate with it. Sealed values are in any case a library-specific format (HKDF + AES-KW on top of the KEM), readable only by this package. `v1` values stay readable; a changed construction would ship as a new format version.
+There is no final X-Wing standard yet. The sealed format (HKDF + AES-KW over the KEM) is specific to this library and readable only by this package; no interoperability with any future standard is promised. `v1` values stay readable; a changed construction would ship as a new format version.
 
 ## Limits
 
