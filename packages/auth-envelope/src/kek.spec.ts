@@ -169,10 +169,41 @@ describe('parseKeyring', () => {
         return 32;
       }
     }
-    const short = new Lying(16);
-    expect(short.byteLength).toBe(32);
-    rejects([{ id: 'a', mode: 'aes-kw', key: short, current: true }]);
-    rejects([{ id: 'x', mode: 'xwing', secretKey: new Lying(16), current: true }]);
+    class LyingLength extends Uint8Array {
+      override get length(): number {
+        return 32;
+      }
+      override get byteLength(): number {
+        return 32;
+      }
+    }
+    for (const Ctor of [Lying, LyingLength]) {
+      const short = new Ctor(16);
+      expect(short.byteLength).toBe(32);
+      rejects([{ id: 'a', mode: 'aes-kw', key: short, current: true }]);
+      rejects([{ id: 'x', mode: 'xwing', secretKey: new Ctor(16), current: true }]);
+    }
+  });
+
+  it('maps a throwing Proxy trap or getter on a KEK entry to the constant message', () => {
+    const trap = new Proxy(
+      { id: 'a', mode: 'aes-kw', key: randomBytes(32), current: true },
+      {
+        ownKeys: () => {
+          throw new Error('trap detail');
+        },
+      },
+    );
+    rejects([trap]);
+    const getter = {
+      id: 'a',
+      mode: 'aes-kw',
+      current: true,
+      get key(): never {
+        throw new Error('getter detail');
+      },
+    };
+    rejects([getter]);
   });
 
   it('maps an X-Wing key generation failure to the constant message', () => {

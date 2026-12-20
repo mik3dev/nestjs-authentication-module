@@ -63,9 +63,18 @@ const fail = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
 
-/** Fails on any own key (string or symbol) outside `allowed`; a key set to undefined is still known. */
+/**
+ * Fails on any own key (string or symbol) outside `allowed`; a key set to undefined is still
+ * known. A throwing Proxy `ownKeys` trap fails the same way.
+ */
 function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
-  if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) fail();
+  let known: boolean;
+  try {
+    known = Reflect.ownKeys(o).every((k) => allowed.has(k));
+  } catch {
+    return fail();
+  }
+  if (!known) fail();
 }
 
 /**
@@ -74,14 +83,15 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
  * caller's object. The intermediate (possibly pooled) decode or copy is zeroed.
  */
 function keyBytes(value: unknown, length: number): Buffer {
-  let temp: Buffer | undefined;
+  let temp: Uint8Array | undefined;
   if (typeof value === 'string') temp = decodeCanonical(value, length);
-  else if (value instanceof Uint8Array) temp = Buffer.from(value);
+  // new Uint8Array(typedArray) copies by the internal length slot, not an overridable getter.
+  else if (value instanceof Uint8Array) temp = new Uint8Array(value);
   if (!temp) return fail();
   try {
     if (temp.length !== length) return fail();
     const out = Buffer.alloc(length);
-    temp.copy(out);
+    out.set(temp);
     return out;
   } finally {
     temp.fill(0);
@@ -95,9 +105,14 @@ interface Resolved {
   readonly material: Buffer;
 }
 
-/** An own property's value; inherited values read as absent. */
-const own = (o: object, k: string): unknown =>
-  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+/** An own property's value; inherited values read as absent. A throwing getter or trap fails. */
+function own(o: object, k: string): unknown {
+  try {
+    return Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+  } catch {
+    return fail();
+  }
+}
 
 function resolveKek(input: unknown): Resolved {
   if (typeof input !== 'object' || input === null) return fail();
