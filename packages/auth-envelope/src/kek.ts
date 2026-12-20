@@ -91,7 +91,8 @@ function isRealUint8Array(value: unknown): value is Uint8Array {
 /** True when every byte is 0 (OR-accumulated: no early exit on the first non-zero byte). */
 function isAllZero(bytes: Uint8Array): boolean {
   let acc = 0;
-  for (const b of bytes) acc |= b;
+  // Index loop: never the (pollutable) Uint8Array.prototype[Symbol.iterator].
+  for (let i = 0; i < bytes.length; i++) acc |= bytes[i] as number;
   return acc === 0;
 }
 

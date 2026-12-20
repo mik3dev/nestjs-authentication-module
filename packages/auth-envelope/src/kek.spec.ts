@@ -381,6 +381,18 @@ describe('parseKeyring', () => {
     expect(() => parseKeyring([{ id: 'a', mode: 'aes-kw', key: one, current: true }])).not.toThrow();
   });
 
+  it('the all-zero check does not use the (pollutable) Uint8Array iterator', () => {
+    const iterator = Uint8Array.prototype[Symbol.iterator];
+    Uint8Array.prototype[Symbol.iterator] = function* () {
+      yield 1;
+    } as unknown as typeof iterator;
+    try {
+      rejects([{ id: 'a', mode: 'aes-kw', key: Buffer.alloc(32), current: true }]);
+    } finally {
+      Uint8Array.prototype[Symbol.iterator] = iterator;
+    }
+  });
+
   it('rejects an invalid X-Wing public key (right length, bad content)', () => {
     rejects([{ id: 'x', mode: 'xwing', publicKey: Buffer.alloc(1216, 0xff), current: true }]);
   });
