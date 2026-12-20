@@ -60,10 +60,16 @@ function resolve(options: unknown): ResolvedPolicy {
   let words: string[] = [];
   if (o.forbiddenWords !== undefined) {
     if (!Array.isArray(o.forbiddenWords)) return fail();
-    // Array.from visits holes as undefined, so a sparse array fails the type check.
-    const list = Array.from(o.forbiddenWords as unknown[], (w) =>
-      typeof w === 'string' ? nfkc(w).toLowerCase() : fail(),
-    );
+    // Array.from visits holes as undefined, so a sparse array fails the type check. A throwing
+    // Proxy trap, index or length getter fails with the constant message too.
+    let list: string[];
+    try {
+      list = Array.from(o.forbiddenWords as unknown[], (w) =>
+        typeof w === 'string' ? nfkc(w).toLowerCase() : fail(),
+      );
+    } catch {
+      return fail();
+    }
     words = list.filter((w) => codePoints(w) >= MIN_FORBIDDEN_WORD);
   }
 

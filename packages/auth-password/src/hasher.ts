@@ -119,7 +119,8 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
   } catch {
     return fail();
   }
-  const resolved = entries.map(resolvePepper);
+  // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
+  const resolved = Array.from(entries, resolvePepper);
   for (const p of resolved) {
     if (map.has(p.id)) fail();
     map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));

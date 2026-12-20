@@ -175,3 +175,19 @@ describe('checkPassword options are own properties only', () => {
     await expect(checkPassword('abcdefghij', trap)).rejects.toThrow(new Error(OPTIONS_ERROR));
   });
 });
+
+describe('checkPassword forbiddenWords hardening', () => {
+  it('maps a Proxy forbiddenWords whose index or length getter throws to the constant message', async () => {
+    for (const bad of ['0', 'length']) {
+      const forbiddenWords = new Proxy(['acme'], {
+        get(target, key, receiver) {
+          if (key === bad) throw new Error('trap detail');
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      await expect(checkPassword('abcdefghij', { forbiddenWords })).rejects.toThrow(
+        new Error(OPTIONS_ERROR),
+      );
+    }
+  });
+});

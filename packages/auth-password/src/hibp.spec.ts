@@ -277,3 +277,23 @@ describe('hibpBreachChecker options are own properties only', () => {
     expect(() => hibpBreachChecker(trap)).toThrow(new Error(OPTIONS_ERROR));
   });
 });
+
+describe('hibpBreachChecker request init', () => {
+  it('sends a GET with no inherited body, method or credentials (Object.prototype pollution)', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    const polluted = { method: 'POST', body: 'x', credentials: 'include', dispatcher: {} };
+    Object.assign(proto, polluted);
+    try {
+      const f = fakeFetch(`${SUFFIX}:3\r\n`);
+      await hibpBreachChecker({ fetch: f as never }).isBreached(PASSWORD);
+      const [, init] = f.mock.calls[0] as [string, RequestInit];
+      expect(init.method).toBe('GET');
+      expect(init.body).toBeUndefined();
+      expect(init.credentials).toBeUndefined();
+      expect((init as Record<string, unknown>).dispatcher).toBeUndefined();
+      expect(init.redirect).toBe('error');
+    } finally {
+      for (const k of Object.keys(polluted)) delete proto[k];
+    }
+  });
+});
