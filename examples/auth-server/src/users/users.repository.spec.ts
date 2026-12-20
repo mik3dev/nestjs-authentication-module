@@ -3,11 +3,11 @@ import { Inject, Injectable, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { MemoryRefreshTokenStore, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
 import { describe, expect, it } from 'vitest';
-import type { AuthServerConfig } from '../config.ts';
-import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from '../storage/tokens.ts';
-import { StorageModule } from '../storage/storage.module.ts';
-import { MemoryUsersRepository } from './memory-users.repository.ts';
-import { normalizeEmail, UsersRepository } from './users.repository.ts';
+import type { AuthServerConfig } from '../config.js';
+import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from '../storage/tokens.js';
+import { StorageModule } from '../storage/storage.module.js';
+import { MemoryUsersRepository } from './memory-users.repository.js';
+import { normalizeEmail, UsersRepository } from './users.repository.js';
 
 const input = (email: string) => ({ email, passwordHash: 'hash-1' });
 

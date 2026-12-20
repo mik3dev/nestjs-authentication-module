@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import type { NewUser, User } from './user.ts';
-import { normalizeEmail, UsersRepository } from './users.repository.ts';
+import type { NewUser, User } from './user.js';
+import { normalizeEmail, UsersRepository } from './users.repository.js';
 
 const copy = (user: User): User => ({ ...user, roles: [...user.roles], scopes: [...user.scopes] });
 

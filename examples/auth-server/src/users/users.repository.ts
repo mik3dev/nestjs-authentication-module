@@ -1,4 +1,4 @@
-import type { NewUser, User } from './user.ts';
+import type { NewUser, User } from './user.js';
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();

@@ -1,0 +1,226 @@
+import type { INestApplication } from '@nestjs/common';
+import { createEnvelope } from '@mik3dev/auth-envelope';
+import { createPasswordHasher } from '@mik3dev/auth-password';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { type AuthServerConfig, loadAuthServerConfig } from '../config.js';
+import { createApp } from '../create-app.js';
+import { generateDevSecrets } from '../dev-secrets.js';
+import { UsersRepository } from '../users/users.repository.js';
+
+const PASSWORD = 'correct horse battery staple';
+let counter = 0;
+const newEmail = (): string => `user${++counter}@example.com`;
+
+async function testConfig(env: Record<string, string> = {}): Promise<AuthServerConfig> {
+  return loadAuthServerConfig({ ...(await generateDevSecrets()), LOGIN_LIMIT: '1000', ...env });
+}
+
+const noStack = (res: request.Response): void => {
+  expect(res.status).toBeLessThan(500);
+  expect(res.text).not.toMatch(/stack|\.(?:ts|js):\d+/i);
+};
+
+describe('auth-server sessions', () => {
+  let app: INestApplication;
+  let config: AuthServerConfig;
+  let http: ReturnType<typeof request>;
+  let users: UsersRepository;
+
+  beforeAll(async () => {
+    config = await testConfig();
+    app = await createApp(config);
+    http = request(app.getHttpServer());
+    users = app.get(UsersRepository);
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  const signup = (email: string, password = PASSWORD) =>
+    http.post('/auth/signup').send({ email, password });
+  const login = (email: string, password = PASSWORD) =>
+    http.post('/auth/login').send({ email, password });
+  const newSession = async (): Promise<{ email: string; accessToken: string; refreshToken: string }> => {
+    const email = newEmail();
+    expect((await signup(email)).status).toBe(201);
+    const res = await login(email);
+    expect(res.status).toBe(200);
+    return { email, ...res.body };
+  };
+  const bearer = (token: string): [string, string] => ['Authorization', `Bearer ${token}`];
+
+  describe('signup', () => {
+    it('creates a user (201 { id }) and rejects a duplicate with the same body as a policy failure', async () => {
+      const email = newEmail();
+      const created = await signup(email);
+      expect(created.status).toBe(201);
+      expect(created.body).toEqual({ id: expect.any(String) });
+
+      const duplicate = await signup(email.toUpperCase());
+      const short = await signup(newEmail(), 'short');
+      expect(duplicate.status).toBe(400);
+      expect(duplicate.body).toEqual({ message: 'cannot sign up' });
+      expect(short.status).toBe(400);
+      expect(short.body).toEqual(duplicate.body);
+    });
+  });
+
+  describe('login and /me', () => {
+    it('issues a session whose access token works on /me, without the password hash', async () => {
+      const { email, accessToken, refreshToken } = await newSession();
+      expect(refreshToken).toHaveLength(43);
+      const me = await http.get('/me').set(...bearer(accessToken));
+      expect(me.status).toBe(200);
+      expect(me.body).toEqual({ id: expect.any(String), email, roles: [] });
+      expect(me.text).not.toMatch(/passwordHash|argon2/);
+    });
+
+    it('answers a wrong password and an unknown email with the same 401 body (and runs verifyDummy)', async () => {
+      const { email } = await newSession();
+      const dummy = vi.spyOn(app.get(PasswordService), 'verifyDummy');
+      const wrong = await login(email, 'not the password');
+      const unknown = await login(newEmail());
+      expect(wrong.status).toBe(401);
+      expect(unknown.status).toBe(401);
+      expect(unknown.body).toEqual(wrong.body);
+      expect(dummy).toHaveBeenCalledTimes(1);
+      dummy.mockRestore();
+    });
+
+    it('rehashes a hash made with weaker parameters and stores the new one', async () => {
+      const envelope = createEnvelope({
+        keks: [{ id: config.kekId, mode: 'aes-kw', key: Buffer.from(config.kek), current: true }],
+      });
+      const pepper = await envelope.open(config.sealedPepper.sealed, `boot:password-pepper:${config.sealedPepper.id}`);
+      // Default hasher: passes 2, while the app's hasher uses 3.
+      const weak = createPasswordHasher({ peppers: [{ id: config.sealedPepper.id, secret: pepper, current: true }] });
+      pepper.fill(0);
+      const email = newEmail();
+      const oldHash = await weak.hash(PASSWORD);
+      const created = await users.create({ email, passwordHash: oldHash });
+      if (created === 'duplicate') throw new Error('unexpected duplicate');
+
+      const update = vi.spyOn(users, 'updatePasswordHash');
+      const res = await login(email);
+      expect(res.status).toBe(200);
+      expect(update).toHaveBeenCalledTimes(1);
+      const [id, newHash] = update.mock.calls[0]!;
+      expect(id).toBe(created.id);
+      expect(newHash).toMatch(/^\$argon2id\$.*t=3,/);
+      expect((await users.findById(created.id))?.passwordHash).toBe(newHash);
+      update.mockRestore();
+    });
+
+    it('rejects a refresh token used as a bearer token', async () => {
+      const { refreshToken } = await newSession();
+      expect((await http.get('/me').set(...bearer(refreshToken))).status).toBe(401);
+    });
+
+    it('stops honouring a still-valid token once the user is banned, and refuses their login', async () => {
+      const { email, accessToken } = await newSession();
+      const user = await users.findByEmail(email);
+      await users.setBanned(user!.id, true);
+      expect((await http.get('/me').set(...bearer(accessToken))).status).toBe(401);
+      expect((await login(email)).status).toBe(401);
+    });
+
+    it('serves the JWKS', async () => {
+      const res = await http.get('/.well-known/jwks.json');
+      expect(res.status).toBe(200);
+      expect(res.body.keys.length).toBeGreaterThanOrEqual(2);
+      expect(JSON.stringify(res.body)).not.toMatch(/"d"/);
+    });
+  });
+
+  describe('refresh', () => {
+    it('rotates the token: the successor works and the old one is 401', async () => {
+      const { refreshToken } = await newSession();
+      const next = await http.post('/auth/refresh').send({ refreshToken });
+      expect(next.status).toBe(200);
+      expect(next.body.refreshToken).not.toBe(refreshToken);
+      expect((await http.post('/auth/refresh').send({ refreshToken })).status).toBe(401);
+    });
+
+    it('lets one of two parallel refreshes win and revokes the family (successor 401)', async () => {
+      const { refreshToken } = await newSession();
+      const results = await Promise.all([
+        http.post('/auth/refresh').send({ refreshToken }),
+        http.post('/auth/refresh').send({ refreshToken }),
+      ]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
+      const winner = results.find((r) => r.status === 200)!;
+      expect((await http.post('/auth/refresh').send({ refreshToken: winner.body.refreshToken })).status).toBe(401);
+    });
+
+    it('answers garbage and unknown tokens with 401', async () => {
+      expect((await http.post('/auth/refresh').send({ refreshToken: 'x'.repeat(43) })).status).toBe(401);
+      expect((await http.post('/auth/refresh').send({ refreshToken: 'nope' })).status).toBe(401);
+    });
+  });
+
+  describe('logout', () => {
+    it('revokes the refresh token and the current access token before exp', async () => {
+      const { accessToken, refreshToken } = await newSession();
+      expect((await http.get('/me').set(...bearer(accessToken))).status).toBe(200);
+      const out = await http.post('/auth/logout').set(...bearer(accessToken)).send({ refreshToken });
+      expect(out.status).toBe(204);
+      expect((await http.get('/me').set(...bearer(accessToken))).status).toBe(401);
+      expect((await http.post('/auth/refresh').send({ refreshToken })).status).toBe(401);
+    });
+
+    it('needs a bearer token', async () => {
+      const { refreshToken } = await newSession();
+      expect((await http.post('/auth/logout').send({ refreshToken })).status).toBe(401);
+    });
+
+    it('logout-all revokes every session of the user', async () => {
+      const first = await newSession();
+      const second = await login(first.email);
+      expect(second.status).toBe(200);
+      const out = await http.post('/auth/logout-all').set(...bearer(first.accessToken));
+      expect(out.status).toBe(204);
+      for (const refreshToken of [first.refreshToken, second.body.refreshToken]) {
+        expect((await http.post('/auth/refresh').send({ refreshToken })).status).toBe(401);
+      }
+      expect((await http.get('/me').set(...bearer(first.accessToken))).status).toBe(401);
+    });
+  });
+
+  describe('malformed bodies', () => {
+    const email = 'body@example.com';
+    const cases: Array<[string, number, () => request.Test]> = [
+      ['invalid JSON', 400, () => http.post('/auth/login').set('Content-Type', 'application/json').send('{not json')],
+      ['11 kB body', 413, () => http.post('/auth/login').send({ email, password: 'a'.repeat(11 * 1024) })],
+      ['extra field', 400, () => http.post('/auth/login').send({ email, password: PASSWORD, admin: true })],
+      ['number password', 400, () => http.post('/auth/login').send({ email, password: 12345678 })],
+      ['2000-char password', 400, () => http.post('/auth/login').send({ email, password: 'a'.repeat(2000) })],
+      ['2000-char signup password', 400, () => http.post('/auth/signup').send({ email, password: 'a'.repeat(2000) })],
+      ['missing body', 400, () => http.post('/auth/login')],
+      ['array body', 400, () => http.post('/auth/refresh').send([1, 2])],
+      ['non-string refresh token', 400, () => http.post('/auth/refresh').send({ refreshToken: { a: 1 } })],
+      ['129-char refresh token', 400, () => http.post('/auth/refresh').send({ refreshToken: 'a'.repeat(129) })],
+    ];
+    it.each(cases)('%s -> %i, no stack', async (_name, status, send) => {
+      const res = await send();
+      expect(res.status).toBe(status);
+      noStack(res);
+    });
+  });
+});
+
+describe('auth-server throttling', () => {
+  it('answers 429 after the login limit', async () => {
+    const app = await createApp(await testConfig({ LOGIN_LIMIT: '2', LOGIN_TTL_MS: '60000' }));
+    try {
+      const http = request(app.getHttpServer());
+      const attempt = () => http.post('/auth/login').send({ email: 'a@example.com', password: PASSWORD });
+      expect((await attempt()).status).toBe(401);
+      expect((await attempt()).status).toBe(401);
+      expect((await attempt()).status).toBe(429);
+    } finally {
+      await app.close();
+    }
+  });
+});

@@ -1,9 +1,9 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { MemoryRefreshTokenStore, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
-import type { AuthServerConfig } from '../config.ts';
-import { MemoryUsersRepository } from '../users/memory-users.repository.ts';
-import { UsersRepository } from '../users/users.repository.ts';
-import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from './tokens.ts';
+import type { AuthServerConfig } from '../config.js';
+import { MemoryUsersRepository } from '../users/memory-users.repository.js';
+import { UsersRepository } from '../users/users.repository.js';
+import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from './tokens.js';
 
 @Module({})
 export class StorageModule {
