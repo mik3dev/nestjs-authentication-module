@@ -7,6 +7,7 @@ import {
   Module,
   Post,
   Body,
+  type LoggerService,
   type INestApplication,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -111,9 +112,11 @@ function appModule(k: KekInput, sealedPem: string, sealedPepper: string, w: Wiri
   return App;
 }
 
-async function boot(module: object): Promise<INestApplication> {
-  const ref = await Test.createTestingModule({ imports: [module as never] }).compile();
-  const app = ref.createNestApplication({ logger: false });
+async function boot(module: object, logger?: LoggerService): Promise<INestApplication> {
+  const builder = Test.createTestingModule({ imports: [module as never] });
+  if (logger) builder.setLogger(logger);
+  const ref = await builder.compile();
+  const app = ref.createNestApplication({ logger: logger ?? false });
   await app.init();
   return app;
 }
@@ -198,7 +201,14 @@ describe.skipIf(!envelopeSupported() || !argon2Supported())(
       }) as never);
 
       const module = appModule(k, sealedPem, sealedPepper, { signingContext: 'signing-key:other' });
-      const failure = await boot(module).then(
+      const logger: LoggerService = Object.fromEntries(
+        ['log', 'error', 'warn', 'debug', 'verbose', 'fatal'].map(m => [
+          m,
+          (...args: unknown[]) =>
+            record(...args.map(a => (a instanceof Error ? `${a.message}\n${a.stack}` : a))),
+        ]),
+      ) as unknown as LoggerService;
+      const failure = await boot(module, logger).then(
         a => {
           apps.push(a);
           return undefined;
