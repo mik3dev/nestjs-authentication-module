@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import crypto, { randomBytes } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import { EnvelopeError } from './errors';
 import { generateKek, parseKeyring, type KekInput } from './kek';
 import { xwingKeyPair } from './xwing';
@@ -142,6 +142,38 @@ describe('parseKeyring', () => {
     rejects([inherit({ id: 'a' }, { mode: 'aes-kw', key: randomBytes(32), current: true })]);
     rejects([inherit({ mode: 'aes-kw' }, { id: 'a', key: randomBytes(32), current: true })]);
     rejects([inherit({ current: true }, { id: 'a', mode: 'aes-kw', key: randomBytes(32) })]);
+  });
+
+  it('stores an aes-kw key in its own 32-byte allocation (not the shared pool)', () => {
+    for (const key of [randomBytes(32), b64u(randomBytes(32))]) {
+      const ring = parseKeyring([{ id: 'a', mode: 'aes-kw', key, current: true }]);
+      const a = ring.current;
+      expect(a.mode).toBe('aes-kw');
+      if (a.mode === 'aes-kw') expect(a.key.buffer.byteLength).toBe(32);
+    }
+  });
+
+  it('checks key lengths on its own copy (a Uint8Array subclass lying about byteLength fails)', () => {
+    class Lying extends Uint8Array {
+      override get byteLength(): number {
+        return 32;
+      }
+    }
+    const short = new Lying(16);
+    expect(short.byteLength).toBe(32);
+    rejects([{ id: 'a', mode: 'aes-kw', key: short, current: true }]);
+    rejects([{ id: 'x', mode: 'xwing', secretKey: new Lying(16), current: true }]);
+  });
+
+  it('maps an X-Wing key generation failure to the constant message', () => {
+    const spy = vi.spyOn(crypto, 'createPrivateKey').mockImplementation(() => {
+      throw new Error('OpenSSL internal detail');
+    });
+    try {
+      rejects([{ id: 'x', mode: 'xwing', secretKey: randomBytes(32), current: true }]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects an X-Wing public key with a non-canonical X25519 part', () => {

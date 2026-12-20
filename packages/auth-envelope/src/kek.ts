@@ -68,15 +68,24 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
   if (!Reflect.ownKeys(o).every((k) => allowed.has(k))) fail();
 }
 
-/** Private copy of exactly `length` bytes; a string must be canonical unpadded base64url. */
+/**
+ * Private copy of exactly `length` bytes in its own (unpooled) allocation; a string must be
+ * canonical unpadded base64url. The length is checked on the copy, never trusted from the
+ * caller's object. The intermediate (possibly pooled) decode or copy is zeroed.
+ */
 function keyBytes(value: unknown, length: number): Buffer {
-  if (typeof value === 'string') {
-    return decodeCanonical(value, length) ?? fail();
+  let temp: Buffer | undefined;
+  if (typeof value === 'string') temp = decodeCanonical(value, length);
+  else if (value instanceof Uint8Array) temp = Buffer.from(value);
+  if (!temp) return fail();
+  try {
+    if (temp.length !== length) return fail();
+    const out = Buffer.alloc(length);
+    temp.copy(out);
+    return out;
+  } finally {
+    temp.fill(0);
   }
-  if (value instanceof Uint8Array && value.byteLength === length) {
-    return Buffer.from(value);
-  }
-  return fail();
 }
 
 interface Resolved {
@@ -119,6 +128,8 @@ function resolveKek(input: unknown): Resolved {
         current: isCurrent,
         material: publicKey,
       };
+    } catch {
+      return fail(); // never let a raw OpenSSL error escape
     } finally {
       seed.fill(0);
     }

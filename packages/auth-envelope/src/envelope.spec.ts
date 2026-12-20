@@ -79,6 +79,27 @@ describe('createEnvelope options', () => {
     expect(String(e.stack)).not.toContain(key);
   });
 
+  it('reads keks as an own property only (Object.prototype pollution is ignored)', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.keks = [kek('aes-kw', 'a', true)];
+    try {
+      const e = await caught(() => createEnvelope({} as never));
+      expect(e.message).toBe(OPTIONS_MESSAGE);
+    } finally {
+      delete proto.keks;
+    }
+  });
+
+  it('maps a throwing keks getter to the constant message', async () => {
+    const options = {
+      get keks(): never {
+        throw new Error('getter detail');
+      },
+    };
+    const e = await caught(() => createEnvelope(options));
+    expect(e.message).toBe(OPTIONS_MESSAGE);
+  });
+
   it('returns a frozen envelope', () => {
     const env = createEnvelope({ keks: [kek('aes-kw', 'a', true)] });
     expect(Object.isFrozen(env)).toBe(true);

@@ -44,7 +44,14 @@ function resolveOptions(options: unknown): Keyring {
     throw new Error(OPTIONS_ERROR);
   }
   if (!Reflect.ownKeys(options).every((k) => OPTION_KEYS.has(k))) throw new Error(OPTIONS_ERROR);
-  return parseKeyring((options as { keks?: unknown }).keks);
+  let keks: unknown;
+  try {
+    // Own property only: a polluted Object.prototype.keks is never read.
+    keks = Object.hasOwn(options, 'keks') ? (options as { keks?: unknown }).keks : undefined;
+  } catch {
+    throw new Error(OPTIONS_ERROR); // a throwing getter
+  }
+  return parseKeyring(keks);
 }
 
 /** Plaintext bytes; `owned` when this module allocated them (and may zero them). */
