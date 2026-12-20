@@ -4,7 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { AppModule } from './app.module.js';
 import type { AuthServerConfig } from './config.js';
-import { BodyParserErrorFilter, invalidRequest } from './http-errors.js';
+import { BodyParserErrorFilter, JSON_BODY_OPTIONS, invalidRequest } from './http-errors.js';
 import { createPool } from './storage/pg/pool.js';
 import { seedAdmin } from './users/seed.js';
 import { UsersRepository } from './users/users.repository.js';
@@ -42,7 +42,8 @@ export async function createApp(
     }),
   );
   // Before init: the only body parser (the API speaks JSON only).
-  app.useBodyParser('json', { limit: '10kb' });
+  app.useBodyParser('json', JSON_BODY_OPTIONS);
+  app.disable('x-powered-by');
   app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
   try {
     await app.init();

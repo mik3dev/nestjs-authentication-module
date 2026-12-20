@@ -5,7 +5,7 @@ import { IoAdapter } from '@nestjs/platform-socket.io';
 import type { TokenRevocationStore } from '@mik3dev/nestjs-auth';
 import { AppModule } from './app.module.js';
 import type { ResourceApiConfig } from './config.js';
-import { BodyParserErrorFilter } from './http-errors.js';
+import { BodyParserErrorFilter, JSON_BODY_OPTIONS } from './http-errors.js';
 import { openRevocationPool } from './revocation.js';
 
 /**
@@ -39,7 +39,8 @@ export async function createApp(
     throw error;
   }
   app.useWebSocketAdapter(new IoAdapter(app));
-  app.useBodyParser('json', { limit: '10kb' });
+  app.useBodyParser('json', JSON_BODY_OPTIONS);
+  app.disable('x-powered-by');
   app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
   try {
     await app.init();
