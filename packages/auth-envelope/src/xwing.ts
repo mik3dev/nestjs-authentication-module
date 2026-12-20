@@ -141,17 +141,19 @@ export function xwingPublicKey(publicKey: Uint8Array): XWingEncapKey {
 /** Randomized encapsulation: a fresh 32-byte shared secret and its 1120-byte ciphertext. */
 export function xwingEncaps(pk: XWingEncapKey): XWingEncapsulation {
   const { sharedKey: ssM, ciphertext: ctM } = crypto.encapsulate(pk.mlkem);
-  const ephemeral = crypto.generateKeyPairSync('x25519');
-  const ctX = rawFromSpki(ephemeral.publicKey, X25519_SPKI_PREFIX, X25519_LENGTH);
-  const ssX = crypto.diffieHellman({ privateKey: ephemeral.privateKey, publicKey: pk.x25519 });
+  let ssX: Buffer | undefined;
+  // Everything after encapsulate is inside the try: ssM is zeroed even if keygen / ECDH throws.
   try {
+    const ephemeral = crypto.generateKeyPairSync('x25519');
+    const ctX = rawFromSpki(ephemeral.publicKey, X25519_SPKI_PREFIX, X25519_LENGTH);
+    ssX = crypto.diffieHellman({ privateKey: ephemeral.privateKey, publicKey: pk.x25519 });
     return Object.freeze({
       sharedSecret: combiner(ssM, ssX, ctX, pk.pkX),
       ciphertext: Buffer.concat([ctM, ctX]),
     });
   } finally {
     ssM.fill(0);
-    ssX.fill(0);
+    ssX?.fill(0);
   }
 }
 

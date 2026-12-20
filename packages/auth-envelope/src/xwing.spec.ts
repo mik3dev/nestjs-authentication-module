@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import crypto, { randomBytes } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { XWING_VECTORS } from './__fixtures__/xwing-vectors';
 import { xwingDecaps, xwingEncaps, xwingKeyPair, xwingPublicKey } from './xwing';
 
@@ -112,5 +112,47 @@ describe('X-Wing (draft-connolly-cfrg-xwing-kem-11)', () => {
     const { publicKey, decap } = xwingKeyPair(randomBytes(32));
     const { sharedSecret, ciphertext } = xwingEncaps(xwingPublicKey(Uint8Array.from(publicKey)));
     expect(xwingDecaps(decap, ciphertext).equals(sharedSecret)).toBe(true);
+  });
+});
+
+describe('xwingEncaps zeroes secrets on failure', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Spies crypto.encapsulate and returns the ML-KEM shared secrets it handed out. */
+  function captureSsM(): Buffer[] {
+    const real = crypto.encapsulate.bind(crypto);
+    const seen: Buffer[] = [];
+    vi.spyOn(crypto, 'encapsulate').mockImplementation(((key: crypto.KeyObject) => {
+      const out = real(key) as { sharedKey: Buffer; ciphertext: Buffer };
+      seen.push(out.sharedKey);
+      return out;
+    }) as typeof crypto.encapsulate);
+    return seen;
+  }
+
+  const encapKey = () => xwingPublicKey(xwingKeyPair(randomBytes(32)).publicKey);
+
+  it('zeroes ssM when the ephemeral X25519 keygen throws', () => {
+    const pk = encapKey();
+    const seen = captureSsM();
+    vi.spyOn(crypto, 'generateKeyPairSync').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    expect(() => xwingEncaps(pk)).toThrow('boom');
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as Buffer).every((b) => b === 0)).toBe(true);
+  });
+
+  it('zeroes ssM when the X25519 diffieHellman throws', () => {
+    const pk = encapKey();
+    const seen = captureSsM();
+    vi.spyOn(crypto, 'diffieHellman').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    expect(() => xwingEncaps(pk)).toThrow('boom');
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as Buffer).every((b) => b === 0)).toBe(true);
   });
 });
