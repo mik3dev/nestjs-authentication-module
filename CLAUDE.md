@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5 and 6a (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying) are done.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5, 6a and 6b (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying; phase 6b: `@mik3dev/auth-envelope`, envelope encryption with AES-KW or X-Wing KEKs) are done.
 
 ## Commands
 
@@ -17,6 +17,7 @@ pnpm build                                  # tsdown dual ESM/CJS build of both 
 pnpm --filter @mik3dev/auth-crypto check:package   # publint + attw + every dist import is a declared dep
 pnpm --filter @mik3dev/nestjs-auth check:package   # same, for the Nest package
 pnpm --filter @mik3dev/auth-password check:package  # same, for the password package
+pnpm --filter @mik3dev/auth-envelope check:package  # same, for the envelope package
 pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps against the built dist; build first
 pnpm audit --prod --audit-level high        # blocking in CI
 
@@ -25,13 +26,14 @@ npx vitest run remote-jwks                    # in packages/auth-crypto
 npx vitest run guards.spec -t "rejects a token without exp"
 ```
 
-Coverage thresholds are 80% on every metric (`vitest.config.ts` in each package). Run `check:package` for all three packages (`@mik3dev/auth-crypto`, `@mik3dev/nestjs-auth`, `@mik3dev/auth-password`).
+Coverage thresholds are 80% on every metric (`vitest.config.ts` in each package). Run `check:package` for all four packages (`@mik3dev/auth-crypto`, `@mik3dev/nestjs-auth`, `@mik3dev/auth-password`, `@mik3dev/auth-envelope`).
 
 ## Architecture (packages/)
 
-Three packages:
+Four packages:
 - `auth-crypto` is framework-agnostic and the only place that touches `jose` (its only runtime dependency). It has `importKey`, `StaticKeyStore` / `MemoryKeyStore`, `signJwt` / `verifyJwt`, the key resolvers, `toPublicJwks` and `RemoteJwks`.
 - `auth-password` is framework-agnostic, has **no runtime dependencies** and needs Node >= 24.7.0 (`engines`; `crypto.argon2`, stability 1). It does not depend on the other packages. See "Password package" below.
+- `auth-envelope` is framework-agnostic, has **no runtime dependencies**, needs Node >= 24.7.0 (ML-KEM) and does not depend on the other packages. See "Envelope package" below.
 - `nestjs-auth/src` has two dynamic modules, both built the same way:
   - `AuthenticationModule` is the **issuer**. It issues sessions (`AuthenticationService.issueSession` / `refreshSession` / `revokeSession` / `revokeAllSessions` / `revokeAccessToken`) and serves `GET /.well-known/jwks.json`.
   - `AuthenticationClientModule` is the **resource server**. It only validates tokens, using local `keys` or a remote `jwksUrl`.
@@ -50,6 +52,11 @@ Password package (`packages/auth-password/src`, security-critical):
 - Passwords: NFKC, non-empty, well-formed (lone surrogates rejected: they would encode as U+FFFD and collide; `checkPassword` treats them like non-string input), <= 1024 UTF-8 bytes after NFKC. Defaults m 19456 / t 2 / p 1; bounds m 19456-1048576, t 2-64, p 1-16. Every factory rejects unknown option keys (own string and symbol keys, even set to `undefined`) with a constant message; errors never contain the password, pepper, hash or option values.
 - HIBP (`hibp.ts`) is k-anonymity (5-char SHA-1 prefix, `Add-Padding`, no redirects, 1 MiB cap, strict line parse) and **fail-open** by default (`failClosed` opt-in); `onError` gets a generic error, never the password, hash or prefix. A lone-surrogate input is invalid (no request; fail-open false + `onError`, fail-closed throws). Policy is length only (no composition rules), `maxLength` 64-1024. Generator alphabets must be well-formed, NFKC-stable per symbol, >= 2 unique.
 - `eff-wordlist.ts` is a newline-separated **template literal** split at load, not a string array: `scripts/check-dist-imports.mjs` regex-scans dist for quoted `from` / `import` specifiers and false-positives on quoted words like "from" and "import" in an array. EFF large wordlist is CC BY 3.0 US (`NOTICE`).
+
+Envelope package (`packages/auth-envelope/src`, security-critical):
+- `createEnvelope({ keks })` -> frozen `{ seal, open, needsRewrap, rewrap }`. Format `v1.<mode>.<kid>.<wrapped>.<iv>.<ct>` (canonical unpadded base64url, `mode` `aes-kw` | `xwing`); a fresh 32-byte DEK and 12-byte iv per seal, AES-256-GCM, AAD = header `||` 0x00 `||` context (1-256 printable ASCII, not stored). Plaintext 1-65536 B (strings well-formed UTF-8). The input length is checked before any base64url decode.
+- `open` has one failure: `EnvelopeError('envelope open failed')`, no `cause` (malformed, wrong context, tamper, unknown or seal-only kid, mode mismatch). Option errors are the constant `invalid envelope options`; messages never carry keys, plaintext, context or sealed values. `needsRewrap` is pure and never throws.
+- KEKs: `aes-kw` (32 B, RFC 3394, `aes-kw.ts`) or `xwing` (`secretKey` 32-byte seed, or `publicKey` 1216 B = seal-only). Exactly one `current`, unique ids, no shared key material, unknown own string/symbol keys rejected. X-Wing (`xwing.ts`) follows `draft-connolly-cfrg-xwing-kem-11` (individual draft; `draft-irtf-cfrg-hybrid-kems` does not define X-Wing): ML-KEM-768 via seed-only PKCS#8 + X25519 + SHAKE256, KAT-pinned keygen / decaps; the shared secret goes through HKDF-SHA-256 (empty salt, info `mik3dev/auth-envelope v1 xwing`) to AES-KW the DEK (wrapped 1160 B). Secret buffers are zeroed best effort.
 
 Token rules (security-critical, keep consistent across files):
 - `verification/claims.ts` + the `typ` rule (`TypRule` in auth-crypto): strict (default) requires header `typ: at+jwt` and `sub` (non-empty), `exp`, `iat` and `jti`. `allowGenericTyp` (client only) accepts `typ` `at+jwt`, `JWT` or missing (a present non-string `typ` is a mismatch) with `iat` / `jti` optional (type-checked if present). Any other `typ` is always rejected, and generic mode requires a present `token_use` to be `'access'` (`'id'`, `'refresh'`, anything else is rejected; absent passes, so configure `audience`). Removed options fail boot: client `allowMissingTokenUse` (use `allowGenericTyp`), issuer `allowGenericTyp` (client-only), even when set to `undefined`. Access tokens use RFC 9068 `typ`/`jti` but no `client_id`. There is no refresh guard and no refresh JWT.
@@ -85,7 +92,7 @@ Token rules (security-critical, keep consistent across files):
   - `blockExoticSubdeps`
   - `strictDepBuilds` (`@swc/core` build denied)
   - `autoInstallPeers: false`: peers are installed only where declared, so `vite` (vitest's peer) is a devDependency of both packages and the optional peer `@nestjs/websockets` is a devDependency of nestjs-auth only. `check-dist-imports.mjs` accepts an optional peer only as a dynamic `import()`. The compat apps also depend on `@nestjs/websockets` of their major.
-- Node floors differ: the repo floor is `>=22.12.0`, but `auth-password` needs `>=24.7.0`. In CI the Node 22 matrix job skips its tests (`--filter "!@mik3dev/auth-password"`); the `runtime-floor` job runs the Nest compat floor on 22.12.0, then `tests/auth-password-floor` (ESM + CJS smoke) and `tests/auth-crypto-ml-dsa-floor` (ESM ML-DSA-65 importKey / signJwt / verifyJwt over the built dist), both also run by `pnpm test:compat` and excluded from the Node 22 compat run, on 24.7.0.
+- Node floors differ: the repo floor is `>=22.12.0`, but `auth-password` and `auth-envelope` need `>=24.7.0`. In CI the Node 22 matrix job skips their tests (`--filter "!@mik3dev/auth-password" --filter "!@mik3dev/auth-envelope"`); the `runtime-floor` job runs the Nest compat floor on 22.12.0, then `tests/auth-password-floor` (ESM + CJS smoke) and `tests/auth-crypto-ml-dsa-floor` (ESM ML-DSA-65 importKey / signJwt / verifyJwt over the built dist) and `tests/auth-envelope-floor` (ESM + CJS aes-kw / xwing seal, open, tamper over the built dist), all also run by `pnpm test:compat` and excluded from the Node 22 compat run, on 24.7.0.
 - Peer ranges are `^11.0.0 || ^12.0.0`. Keep anything Nest-specific compatible with both.
 
 ## Repo rules

@@ -6,6 +6,7 @@ Security-first authentication toolkit for [NestJS](https://nestjs.com): token is
 |---|---|
 | [`@mik3dev/nestjs-auth`](packages/nestjs-auth) | NestJS module: JWT issuer/client, guards, decorators, JWKS |
 | [`@mik3dev/auth-password`](packages/auth-password) | Framework-agnostic password hashing (native argon2id), policy, HIBP, generators |
+| [`@mik3dev/auth-envelope`](packages/auth-envelope) | Framework-agnostic envelope encryption (AES-256-GCM, AES-KW or post-quantum X-Wing KEK) for secrets at rest |
 
 Post-quantum: ML-DSA-65 access-token signing is opt-in (Node >= 24.7); see [`@mik3dev/nestjs-auth`](packages/nestjs-auth#post-quantum-signing-ml-dsa-65).
 
