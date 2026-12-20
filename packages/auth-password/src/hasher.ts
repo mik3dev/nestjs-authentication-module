@@ -61,6 +61,8 @@ interface ResolvedOptions {
 }
 
 const OPTIONS_ERROR = 'invalid password hasher options';
+/** Most peppers in one hasher: far above any real rotation, and a bound on boot work. */
+const MAX_PEPPERS = 64;
 const PASSWORD_ERROR = 'invalid password';
 const SALT_BYTES = 16;
 const TAG_BYTES = 32;
@@ -158,10 +160,14 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
   try {
     // Inside the try: Array.isArray throws on a revoked Proxy.
     if (!Array.isArray(input)) return fail();
+    // Checked before the copy, so a huge (sparse) length is never walked; a Proxy that lies
+    // about it is caught by the check on the copy below.
+    if ((input as unknown[]).length > MAX_PEPPERS) return fail();
     entries = Array.from(input as unknown[]);
   } catch {
     return fail();
   }
+  if (entries.length > MAX_PEPPERS) return fail();
   // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
   const resolved = Array.from(entries, resolvePepper);
   for (const p of resolved) {

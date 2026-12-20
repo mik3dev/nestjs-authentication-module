@@ -143,6 +143,23 @@ describe('createPasswordHasher basics', () => {
 });
 
 describe('options', () => {
+  function manyPeppers(n: number): { id: string; secret: Uint8Array; current?: boolean }[] {
+    return Array.from({ length: n }, (_, i) => ({ id: `p${i}`, secret: secret(i + 1), current: i === 0 }));
+  }
+
+  it('accepts up to 64 peppers', () => {
+    expect(() => createPasswordHasher({ peppers: manyPeppers(64) })).not.toThrow();
+  });
+
+  it('rejects a peppers Proxy that reports a short length, then a long one', () => {
+    let reads = 0;
+    const peppers = new Proxy(manyPeppers(65), {
+      get: (t, k, r) => (k === 'length' && reads++ === 0 ? 1 : Reflect.get(t, k, r)),
+    });
+    expect(() => createPasswordHasher({ peppers })).toThrow('invalid password hasher options');
+    expect(reads).toBeGreaterThan(1);
+  });
+
   const pepper = (id: string, fill = 1, current?: boolean): PasswordHasherOptions['peppers'] =>
     [current === undefined ? { id, secret: secret(fill) } : { id, secret: secret(fill), current }];
 
@@ -209,6 +226,8 @@ describe('options', () => {
     ['unknown pepper key', { peppers: [{ id: 'p1', secret: secret(1), extra: 1 }] }],
     // eslint-disable-next-line no-sparse-arrays
     ['sparse peppers', { peppers: [, { id: 'p1', secret: secret(1) }] }],
+    ['65 peppers', { peppers: manyPeppers(65) }],
+    ['huge peppers length', { peppers: new Array(2 ** 32 - 1) }],
     ['null options', null],
     ['string options', 'x'],
   ])('rejects %s without echoing values', (_name, options) => {
