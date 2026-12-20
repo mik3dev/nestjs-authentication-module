@@ -14,6 +14,11 @@ export type AuthServerConfig = {
   refreshTtlSec: number;
   hibp: boolean;
   databaseUrl?: string;
+  /**
+   * The least-privilege Postgres role resource-api connects as (`SELECT` on `revoked_jtis` only),
+   * set up by the issuer's migration. Without `password` the role must already exist.
+   */
+  resourceApiDbRole?: { name: string; password?: string };
   loginLimit: { limit: number; ttlMs: number };
   /** Minimum time between two key rotations (the client JWKS cache must outlive the `next` pre-publication). */
   rotateMinIntervalSec: number;
@@ -59,6 +64,20 @@ const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const KID = /^[A-Za-z0-9_.-]{1,128}$/;
 const SEALED = /^v1\.[A-Za-z0-9_.-]{1,16384}$/;
 const BASE64URL_32 = /^[A-Za-z0-9_-]{43}$/;
+// Lowercase identifier (no quoting surprises); never a built-in role or the default superuser.
+const ROLE = /^(?!pg_)(?!postgres$)[a-z_][a-z0-9_]{0,62}$/;
+const ROLE_PASSWORD = /^[\x21-\x7e]{16,128}$/;
+
+function resourceApiDbRole(env: Env): { resourceApiDbRole?: { name: string; password?: string } } {
+  if (env.RESOURCE_API_DB_ROLE === undefined) {
+    return env.RESOURCE_API_DB_PASSWORD === undefined ? {} : invalid('RESOURCE_API_DB_PASSWORD');
+  }
+  if (env.DATABASE_URL === undefined) invalid('RESOURCE_API_DB_ROLE');
+  const name = text(env, 'RESOURCE_API_DB_ROLE', ROLE);
+  return env.RESOURCE_API_DB_PASSWORD === undefined
+    ? { resourceApiDbRole: { name } }
+    : { resourceApiDbRole: { name, password: text(env, 'RESOURCE_API_DB_PASSWORD', ROLE_PASSWORD) } };
+}
 
 export function loadAuthServerConfig(env: Env): AuthServerConfig {
   const kek = Buffer.from(text(env, 'KEK', BASE64URL_32), 'base64url');
@@ -87,6 +106,7 @@ export function loadAuthServerConfig(env: Env): AuthServerConfig {
     ...(env.DATABASE_URL === undefined
       ? {}
       : { databaseUrl: text(env, 'DATABASE_URL', /^postgres(ql)?:\/\/\S+$/) }),
+    ...resourceApiDbRole(env),
     loginLimit: { limit: int(env, 'LOGIN_LIMIT', 5), ttlMs: int(env, 'LOGIN_TTL_MS', 60000) },
     rotateMinIntervalSec: int(env, 'ROTATE_MIN_INTERVAL_SEC', 900),
   };

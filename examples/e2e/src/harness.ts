@@ -6,7 +6,6 @@ import { createPasswordHasher } from '@mik3dev/auth-password';
 import { type AuthServerConfig, loadAuthServerConfig } from 'auth-server/config';
 import { createApp as createIssuer } from 'auth-server/create-app';
 import { generateDevSecrets } from 'auth-server/dev-secrets';
-import { migrate, PgTokenRevocationStore } from 'auth-server/storage/pg-revocation';
 import { UsersRepository } from 'auth-server/users';
 import { Pool } from 'pg';
 import { createApp as createApi } from 'resource-api/create-app';
@@ -18,6 +17,11 @@ export const PASSWORD = 'correct horse battery staple';
 export type StackOptions = {
   /** Postgres for the issuer (users, refresh tokens, revocation) and a shared denylist for the api. */
   databaseUrl?: string;
+  /**
+   * With `databaseUrl`: the issuer's migration creates / grants this role, and resource-api reads
+   * the denylist as it (`REVOCATION_DATABASE_URL`), never as the issuer's owner role.
+   */
+  readerRole?: { name: string; password: string };
   accessTtlSec?: number;
   loginLimit?: { limit: number; ttlMs: number };
 };
@@ -30,6 +34,8 @@ export type Stack = {
   config: AuthServerConfig;
   issuerApp: IssuerApp;
   admin: { email: string; password: string };
+  /** resource-api's reader-role URL (Postgres stacks only). */
+  revocationUrl?: string;
   /** Requests the issuer has served for `/.well-known/jwks.json` since boot. */
   jwksHits: () => number;
   stop: () => Promise<void>;
@@ -78,6 +84,9 @@ async function startStackOn(port: number, options: StackOptions): Promise<Stack>
     ISSUER: issuerUrl,
     ROTATE_MIN_INTERVAL_SEC: '1', // rotation specs run back to back; the default is 900
     ...(options.databaseUrl === undefined ? {} : { DATABASE_URL: options.databaseUrl }),
+    ...(options.databaseUrl === undefined || options.readerRole === undefined
+      ? {}
+      : { RESOURCE_API_DB_ROLE: options.readerRole.name, RESOURCE_API_DB_PASSWORD: options.readerRole.password }),
     ...(options.accessTtlSec === undefined ? {} : { ACCESS_TTL_SEC: String(options.accessTtlSec) }),
   });
   // Flows run far past the production default of 5 logins/min; the throttle test sets its own.
@@ -91,12 +100,11 @@ async function startStackOn(port: number, options: StackOptions): Promise<Stack>
   issuerApp.getHttpServer().on('request', (req: { url?: string }) => {
     if (req.url?.startsWith('/.well-known/jwks.json')) hits += 1;
   });
-  let pool: Pool | undefined;
   let apiApp: Awaited<ReturnType<typeof createApi>> | undefined;
   const stop = async (): Promise<void> => {
-    // Close in order (api before its pool, issuer last), keep going past a failure, rethrow the first.
+    // Close in order (api, which ends its own pool, then the issuer), keep going past a failure, rethrow the first.
     const errors: unknown[] = [];
-    for (const close of [() => apiApp?.close(), () => pool?.end(), () => issuerApp.close()]) {
+    for (const close of [() => apiApp?.close(), () => issuerApp.close()]) {
       try {
         await close();
       } catch (error) {
@@ -107,24 +115,31 @@ async function startStackOn(port: number, options: StackOptions): Promise<Stack>
   };
   try {
     await issuerApp.listen(port, '127.0.0.1');
+    const revocationUrl =
+      options.databaseUrl !== undefined && options.readerRole !== undefined
+        ? withCredentials(options.databaseUrl, options.readerRole)
+        : undefined;
     const apiConfig = loadResourceApiConfig({
       PORT: '3001', // unused: the app listens on port 0 below
       ISSUER: issuerUrl,
       AUDIENCE: config.audience,
       JWKS_URL: `${issuerUrl}/.well-known/jwks.json`,
       DEV_INSECURE_JWKS: '1',
+      ...(revocationUrl === undefined ? {} : { REVOCATION_DATABASE_URL: revocationUrl }),
     });
-    if (options.databaseUrl !== undefined) {
-      pool = new Pool({ connectionString: options.databaseUrl });
-      await migrate(pool);
-    }
-    apiApp = await createApi(apiConfig, {
-      logger: false,
-      ...(pool && { revocationStore: new PgTokenRevocationStore(pool) }),
-    });
+    apiApp = await createApi(apiConfig, { logger: false });
     await apiApp.listen(0, '127.0.0.1');
     const apiUrl = (await apiApp.getUrl()).replace('[::1]', '127.0.0.1');
-    return { issuerUrl, apiUrl, config, issuerApp, admin, jwksHits: () => hits, stop };
+    return {
+      issuerUrl,
+      apiUrl,
+      config,
+      issuerApp,
+      admin,
+      ...(revocationUrl === undefined ? {} : { revocationUrl }),
+      jwksHits: () => hits,
+      stop,
+    };
   } catch (error) {
     await stop();
     throw error;
@@ -168,6 +183,25 @@ export async function seedWeakUser(stack: Stack): Promise<{ id: string; email: s
   const created = await stack.issuerApp.get(UsersRepository).create({ email, passwordHash: hash });
   if (created === 'duplicate') throw new Error('unexpected duplicate');
   return { id: created.id, email, hash };
+}
+
+/** `url` with another role's credentials (same host, database and options). */
+function withCredentials(url: string, role: { name: string; password: string }): string {
+  const copy = new URL(url);
+  copy.username = role.name;
+  copy.password = role.password;
+  return copy.toString();
+}
+
+/** Drops a role created by a test run (its grants went with the dropped schema). */
+export async function dropRole(baseUrl: string, name: string): Promise<void> {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) throw new Error('invalid role name');
+  const admin = new Pool({ connectionString: baseUrl });
+  try {
+    await admin.query(`DROP ROLE IF EXISTS "${name}"`);
+  } finally {
+    await admin.end();
+  }
 }
 
 /** A URL whose connections use a fresh schema; the apps migrate it. `drop` removes the schema. */

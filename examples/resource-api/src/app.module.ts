@@ -1,12 +1,24 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { AuthenticationClientModule, type TokenRevocationStore } from '@mik3dev/nestjs-auth';
+import { PgTokenRevocationStore } from 'auth-server/storage/pg-revocation';
+import type { Pool } from 'pg';
 import type { ResourceApiConfig } from './config.js';
 import { EventsGateway } from './events/events.gateway.js';
 import { NotesController } from './notes/notes.controller.js';
+import { REVOCATION_POOL, RevocationPoolCloser } from './revocation.js';
+
+export type AppModuleOptions = {
+  /** A denylist store (tests); wins over `pool`. */
+  revocationStore?: TokenRevocationStore;
+  /** The reader pool from `openRevocationPool`: the app reads the issuer's denylist and ends the pool on close. */
+  pool?: Pool;
+};
 
 @Module({})
 export class AppModule {
-  static forRoot(config: ResourceApiConfig, revocationStore?: TokenRevocationStore): DynamicModule {
+  static forRoot(config: ResourceApiConfig, options: AppModuleOptions = {}): DynamicModule {
+    const { pool } = options;
+    const revocationStore = options.revocationStore ?? (pool && new PgTokenRevocationStore(pool));
     return {
       module: AppModule,
       imports: [
@@ -22,7 +34,10 @@ export class AppModule {
         }),
       ],
       controllers: [NotesController],
-      providers: [EventsGateway],
+      providers: [
+        EventsGateway,
+        ...(pool === undefined ? [] : [{ provide: REVOCATION_POOL, useValue: pool }, RevocationPoolCloser]),
+      ],
     };
   }
 }

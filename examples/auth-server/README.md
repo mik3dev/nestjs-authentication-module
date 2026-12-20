@@ -35,7 +35,8 @@ Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets 
 | `LOGIN_LIMIT` / `LOGIN_TTL_MS` | `5` / `60000` | per-IP throttle budget |
 | `ROTATE_MIN_INTERVAL_SEC` | `900` | minimum time between two `POST /admin/keys/rotate` (429 inside it) |
 | `HIBP` | off | `1` enables the Pwned Passwords check on signup (fail-open) |
-| `DATABASE_URL` | unset = memory | Postgres |
+| `DATABASE_URL` | unset = memory | Postgres (owner of the schema; migrated at boot) |
+| `RESOURCE_API_DB_ROLE` / `RESOURCE_API_DB_PASSWORD` | unset | with `DATABASE_URL`: the migration grants this role `SELECT` on `revoked_jtis` only (creates it with the password when missing; never a superuser). resource-api connects as it |
 | `ADMIN_EMAIL` + `ADMIN_PASSWORD` | unset | both or neither; creates an admin at boot if absent (the password must pass the policy) |
 
 ## Walkthrough
@@ -100,7 +101,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $A/admin/users/<id>/ban -H "Aut
 - **Validation and bodies**: JSON only, 10 kb cap (413), unknown fields rejected. Bad input gets a constant `{"message":"invalid request"}` (400 / 413); nothing says which constraint failed.
 - **Cookie flow is access-only**: the refresh token is never given to the browser (its unused session is revoked at once), so the cookie session ends when the access token expires. CSRF: an unsafe method (POST...) needs `Origin` equal to `WEB_ORIGIN` (or `Sec-Fetch-Site: same-origin`), else 403; GET / HEAD / OPTIONS are exempt. `/auth/logout-cookie` revokes the token and clears the cookie. The cookie is named `__Host-access_token` (browsers accept that prefix only with `Secure`, `Path=/` and no `Domain`, so a sibling subdomain cannot plant it) and is `Secure`; browsers (and curl) accept it on `localhost`.
 - **Ban**: `validateUser` rejects a banned user's access token at once on auth-server, and ban revokes every refresh family (no new tokens). `resource-api` has no users DB, so it accepts an already-issued access token until `exp`: keep the access TTL short.
-- **Revocation**: in memory this app has its own denylist, so a logged-out access token is rejected here only. With `DATABASE_URL` both apps share `PgTokenRevocationStore`.
+- **Revocation**: in memory this app has its own denylist, so a logged-out access token is rejected here only. With `DATABASE_URL` resource-api reads the same `revoked_jtis` table as its reader role (`RESOURCE_API_DB_ROLE`).
 - **`/auth/logout`** revokes the presented refresh token without checking it belongs to the caller (holding it already grants its power).
 - **Rotation**: `POST /admin/keys/rotate` moves next → active, active → retiring (verify-only), and creates a new next **in memory**. A restart returns to the sealed pair; production persists rotated keys sealed. The server enforces a minimum interval between rotations (`ROTATE_MIN_INTERVAL_SEC`, default 900 s = 15 min, the client JWKS cache time): a rotation inside it answers 429 `{"message":"rotation too soon"}` and changes nothing. The first rotation after boot is always allowed.
 - **Email** is trimmed and lowercased, nothing more (no Unicode normalization): `" A@X.com "` signs up and logs in as `a@x.com`.

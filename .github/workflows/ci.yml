@@ -137,6 +137,8 @@ jobs:
           --health-timeout 3s
           --health-retries 15
     env:
+      # The issuer's (owner) URL. The pg specs create a random least-privilege reader role per run for
+      # resource-api (SELECT on revoked_jtis only) and assert it cannot write; nothing else to set up.
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -19,7 +19,10 @@ export async function createApp(
   config: AuthServerConfig,
   options: { logger?: false | LogLevel[]; env?: Readonly<Record<string, string | undefined>> } = {},
 ): Promise<NestExpressApplication> {
-  const pool = config.databaseUrl === undefined ? undefined : await createPool(config.databaseUrl);
+  const pool =
+    config.databaseUrl === undefined
+      ? undefined
+      : await createPool(config.databaseUrl, config.resourceApiDbRole && { readerRole: config.resourceApiDbRole });
   let app: NestExpressApplication;
   try {
     app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config, pool), {

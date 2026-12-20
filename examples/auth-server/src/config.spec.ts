@@ -58,6 +58,37 @@ describe('loadAuthServerConfig', () => {
     expect(() => loadAuthServerConfig(patched)).toThrow(`invalid config: ${name}`);
   });
 
+  it('reads the resource-api reader role (name, optional password) only with DATABASE_URL', async () => {
+    const env = { ...(await generateDevSecrets()), DATABASE_URL: 'postgres://x/y' };
+    expect(loadAuthServerConfig(env).resourceApiDbRole).toBeUndefined();
+    const password = 'p'.repeat(24);
+    expect(
+      loadAuthServerConfig({ ...env, RESOURCE_API_DB_ROLE: 'resource_api', RESOURCE_API_DB_PASSWORD: password }).resourceApiDbRole,
+    ).toEqual({ name: 'resource_api', password });
+    expect(loadAuthServerConfig({ ...env, RESOURCE_API_DB_ROLE: 'resource_api' }).resourceApiDbRole).toEqual({
+      name: 'resource_api',
+    });
+  });
+
+  it.each([
+    ['RESOURCE_API_DB_ROLE', { RESOURCE_API_DB_ROLE: 'Resource-API' }],
+    ['RESOURCE_API_DB_ROLE', { RESOURCE_API_DB_ROLE: 'postgres' }],
+    ['RESOURCE_API_DB_ROLE', { RESOURCE_API_DB_ROLE: 'pg_monitor' }],
+    ['RESOURCE_API_DB_ROLE', { RESOURCE_API_DB_ROLE: 'resource_api', DATABASE_URL: undefined }],
+    ['RESOURCE_API_DB_PASSWORD', { RESOURCE_API_DB_PASSWORD: 'p'.repeat(24) }],
+    ['RESOURCE_API_DB_PASSWORD', { RESOURCE_API_DB_ROLE: 'resource_api', RESOURCE_API_DB_PASSWORD: 'short' }],
+    ['RESOURCE_API_DB_PASSWORD', { RESOURCE_API_DB_ROLE: 'resource_api', RESOURCE_API_DB_PASSWORD: `${'p'.repeat(20)} x` }],
+  ])('rejects invalid %s without echoing it', async (name, patch) => {
+    const env = { ...(await generateDevSecrets()), DATABASE_URL: 'postgres://x/y', ...patch };
+    let message = '';
+    try {
+      loadAuthServerConfig(env);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe(`invalid config: ${name}`);
+  });
+
   it('accepts optional values', async () => {
     const env = { ...(await generateDevSecrets()), HIBP: '1', DATABASE_URL: 'postgres://x/y', PORT: '4000' };
     const config = loadAuthServerConfig(env);

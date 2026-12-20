@@ -4,7 +4,8 @@ export type ResourceApiConfig = {
   audience: string;
   jwksUrl: string;
   devInsecureJwks: boolean;
-  databaseUrl?: string;
+  /** Postgres URL of the least-privilege reader role (`SELECT` on the issuer's `revoked_jtis`). */
+  revocationDatabaseUrl?: string;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -44,8 +45,13 @@ export function loadResourceApiConfig(env: Env): ResourceApiConfig {
   if (!Number.isSafeInteger(port) || port > 65535) invalid('PORT');
   const audience = env.AUDIENCE;
   if (typeof audience !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(audience)) invalid('AUDIENCE');
-  const databaseUrl = env.DATABASE_URL;
-  if (databaseUrl !== undefined && !/^postgres(ql)?:\/\/\S+$/.test(databaseUrl)) invalid('DATABASE_URL');
+  // DATABASE_URL is the issuer's (owner) URL: refusing it keeps a shared shell from handing this
+  // app issuer-equivalent database power. The reader role's URL has its own name.
+  if (env.DATABASE_URL !== undefined) invalid('DATABASE_URL');
+  const revocationDatabaseUrl = env.REVOCATION_DATABASE_URL;
+  if (revocationDatabaseUrl !== undefined && !/^postgres(ql)?:\/\/\S+$/.test(revocationDatabaseUrl)) {
+    invalid('REVOCATION_DATABASE_URL');
+  }
 
   return {
     port,
@@ -53,6 +59,6 @@ export function loadResourceApiConfig(env: Env): ResourceApiConfig {
     audience: audience as string,
     jwksUrl: (jwks as URL).href,
     devInsecureJwks,
-    ...(databaseUrl === undefined ? {} : { databaseUrl }),
+    ...(revocationDatabaseUrl === undefined ? {} : { revocationDatabaseUrl }),
   };
 }

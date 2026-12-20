@@ -1,7 +1,23 @@
+import { randomBytes } from 'node:crypto';
 import { UsersRepository } from 'auth-server/users';
+import { Pool } from 'pg';
+import { createApp as createApi } from 'resource-api/create-app';
+import { loadResourceApiConfig } from 'resource-api/config';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PASSWORD, type Stack, bearer, login, newUser, seedWeakUser, startStack, freshSchema } from './harness.js';
+import {
+  PASSWORD,
+  type Stack,
+  bearer,
+  dropRole,
+  freshSchema,
+  login,
+  newUser,
+  seedWeakUser,
+  startStack,
+} from './harness.js';
+
+const PERMISSION_DENIED = '42501';
 
 // Storage-sensitive flows against Postgres (users, refresh tokens, revocation shared with resource-api).
 describe.skipIf(!process.env.DATABASE_URL)('flows (Postgres)', () => {
@@ -9,11 +25,16 @@ describe.skipIf(!process.env.DATABASE_URL)('flows (Postgres)', () => {
   let drop: () => Promise<void>;
   let issuer: ReturnType<typeof request>;
   let api: ReturnType<typeof request>;
+  // resource-api's least-privilege role (cluster-wide, so a random name per run, dropped after).
+  const readerRole = { name: `e2e_reader_${randomBytes(4).toString('hex')}`, password: randomBytes(18).toString('base64url') };
   beforeAll(async () => {
     const schema = await freshSchema(process.env.DATABASE_URL as string);
-    drop = schema.drop;
+    drop = async () => {
+      await schema.drop();
+      await dropRole(process.env.DATABASE_URL as string, readerRole.name);
+    };
     try {
-      stack = await startStack({ databaseUrl: schema.url });
+      stack = await startStack({ databaseUrl: schema.url, readerRole });
     } catch (error) {
       await drop();
       throw error;
@@ -77,5 +98,45 @@ describe.skipIf(!process.env.DATABASE_URL)('flows (Postgres)', () => {
     expect(stored?.passwordHash).toMatch(/^\$argon2id\$.*t=3,/);
     expect(stored?.passwordHash).not.toBe(weak.hash);
     expect((await issuer.post('/auth/login').send({ email: weak.email, password: PASSWORD })).status).toBe(200);
+  });
+
+  it('resource-api reads the denylist as the reader role: it cannot write any issuer table', async () => {
+    const reader = new Pool({ connectionString: stack.revocationUrl });
+    try {
+      expect((await reader.query('SELECT current_user AS u')).rows[0].u).toBe(readerRole.name);
+      for (const sql of [
+        "INSERT INTO revoked_jtis (jti, expires_at) VALUES ('x', 1)",
+        "INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at) VALUES ('h', 'f', 's', 1)",
+        "UPDATE users SET roles = '{admin}'",
+        'SELECT 1 FROM refresh_tokens',
+      ]) {
+        await expect(reader.query(sql), sql).rejects.toMatchObject({ code: PERMISSION_DENIED });
+      }
+    } finally {
+      await reader.end();
+    }
+  });
+
+  it('resource-api refuses to boot (constant error) when the issuer schema is missing: it never migrates', async () => {
+    const empty = await freshSchema(process.env.DATABASE_URL as string);
+    try {
+      const config = loadResourceApiConfig({
+        ISSUER: stack.issuerUrl,
+        AUDIENCE: stack.config.audience,
+        JWKS_URL: `${stack.issuerUrl}/.well-known/jwks.json`,
+        DEV_INSECURE_JWKS: '1',
+        REVOCATION_DATABASE_URL: empty.url,
+      });
+      await expect(createApi(config, { logger: false })).rejects.toThrow(/^revocation store unavailable$/);
+      const probe = new Pool({ connectionString: empty.url });
+      try {
+        const { rows } = await probe.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = current_schema()");
+        expect(rows[0].n).toBe(0);
+      } finally {
+        await probe.end();
+      }
+    } finally {
+      await empty.drop();
+    }
   });
 });

@@ -18,13 +18,21 @@ describe('loadResourceApiConfig', () => {
     expect(loadResourceApiConfig({ ...env, DEV_INSECURE_JWKS: '1' }).devInsecureJwks).toBe(true);
   });
 
+  it('reads the revocation reader URL from REVOCATION_DATABASE_URL', () => {
+    const url = 'postgres://resource_api:x@127.0.0.1:5432/postgres';
+    expect(loadResourceApiConfig({ ...base, REVOCATION_DATABASE_URL: url }).revocationDatabaseUrl).toBe(url);
+    expect(loadResourceApiConfig(base).revocationDatabaseUrl).toBeUndefined();
+  });
+
   it.each([
     ['ISSUER', 'http://localhost:3000/'],
     ['AUDIENCE', ''],
     ['PORT', '0'],
     ['PORT', '65536'],
     ['DEV_INSECURE_JWKS', 'true'],
-    ['DATABASE_URL', 'mysql://x'],
+    ['REVOCATION_DATABASE_URL', 'mysql://x'],
+    // The issuer's variable: resource-api has its own least-privilege URL and refuses this one.
+    ['DATABASE_URL', 'postgres://postgres:x@127.0.0.1/postgres'],
   ])('rejects invalid %s without echoing it', (name, value) => {
     expect(() => loadResourceApiConfig({ ...base, [name]: value })).toThrow(`invalid config: ${name}`);
   });

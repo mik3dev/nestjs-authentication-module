@@ -1,6 +1,6 @@
 # resource-api (resource server)
 
-Nest 12 app that **only validates** tokens (`AuthenticationClientModule`), using the issuer's JWKS. It has no users database and never sees a key. Setup and Postgres: [../README.md](../README.md). Run `pnpm build` first.
+Nest 12 app that **only validates** tokens (`AuthenticationClientModule`), using the issuer's JWKS. It has no users database, never sees a key, and on Postgres reads only the issuer's `revoked_jtis` through a least-privilege role. Setup and Postgres: [../README.md](../README.md). Run `pnpm build` first.
 
 ## What it shows
 
@@ -22,7 +22,8 @@ Nest 12 app that **only validates** tokens (`AuthenticationClientModule`), using
 | `JWKS_URL` | required | `https` only, unless `DEV_INSECURE_JWKS=1` |
 | `DEV_INSECURE_JWKS` | `0` | **dev-only**: allows an `http://` JWKS URL. Production uses https and leaves it unset |
 | `PORT` | `3001` | |
-| `DATABASE_URL` | unset = memory | with it, the denylist is the issuer's `PgTokenRevocationStore` (the schema is applied at boot, idempotent) |
+| `REVOCATION_DATABASE_URL` | unset = memory | the reader role's URL (`SELECT` on `revoked_jtis` only, set up by auth-server's migration, see [../README.md](../README.md#run-it-on-postgres)); the denylist is then the issuer's. No migration here: boot fails with `revocation store unavailable` if the table cannot be read |
+| `DATABASE_URL` | must be unset | the issuer's owner URL: refused (`invalid config: DATABASE_URL`) so a shared shell cannot hand this app issuer-equivalent DB power |
 
 This app does not read `.env.local`; pass the variables in the shell.
 
@@ -57,7 +58,7 @@ A handshake **without** a token still connects (guards do not run on `handleConn
 
 ## Security notes
 
-- **Revocation**: in memory this app has its own denylist, so an access token logged out on auth-server is still accepted here until `exp`. With `DATABASE_URL` both apps share `PgTokenRevocationStore` and it is rejected here too. Separate resource servers or a cluster need a shared store.
+- **Revocation**: in memory this app has its own denylist, so an access token logged out on auth-server is still accepted here until `exp`. With `REVOCATION_DATABASE_URL` this app reads the issuer's denylist (read-only role) and it is rejected here too. Separate resource servers or a cluster need a shared store.
 - **Ban** is not seen here (no users DB): a banned user's already-issued access token works until `exp`. Keep the access TTL short.
 - **JWKS cache vs rotation**: the client caches the JWKS (stale-while-revalidate after 10 min, fails closed after 1 h without a refresh). Rotate no faster than every 15 minutes.
 - **`DEV_INSECURE_JWKS=1`** is for local http only.
