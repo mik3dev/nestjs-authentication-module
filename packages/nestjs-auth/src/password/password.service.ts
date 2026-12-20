@@ -9,6 +9,26 @@ import {
   type PasswordPolicyOptions,
 } from '@mik3dev/auth-password';
 
+const SERVICE_ERROR = 'invalid password service';
+const HASHER_METHODS = ['hash', 'verify', 'needsRehash', 'verifyDummy'] as const;
+
+/**
+ * True for a hasher with the four functions and an object policy. A revoked Proxy or a throwing
+ * getter reads as invalid. Catches `providers: [PasswordService]` in a feature module, which Nest
+ * would construct with no arguments.
+ */
+function isValidInput(hasher: unknown, policy: unknown): boolean {
+  try {
+    if (typeof hasher !== 'object' || hasher === null) return false;
+    if (typeof policy !== 'object' || policy === null) return false;
+    return HASHER_METHODS.every(
+      m => typeof (hasher as Record<string, unknown>)[m] === 'function',
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Result of `PasswordService.verifyAndRehash`: `newHash` only when the stored hash needs upgrading. */
 export type VerifyAndRehashResult = { ok: false } | { ok: true; newHash?: string };
 
@@ -20,8 +40,9 @@ export class PasswordService {
   readonly #hasher: PasswordHasher;
   readonly #policy: PasswordPolicyOptions;
 
-  /** Built by `PasswordModule`; not meant to be constructed by apps. */
+  /** Built by `PasswordModule`; not meant to be constructed by apps (bad input throws). */
   constructor(hasher: PasswordHasher, policy: PasswordPolicyOptions) {
+    if (!isValidInput(hasher, policy)) throw new Error(SERVICE_ERROR);
     this.#hasher = hasher;
     this.#policy = policy;
   }

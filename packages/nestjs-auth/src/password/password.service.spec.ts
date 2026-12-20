@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Module } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
 import { createPasswordHasher } from '@mik3dev/auth-password';
 import { argon2Supported } from '../__fixtures__/argon2';
 import { buildPasswordService } from './options';
+import { PasswordService } from './password.service';
 
 const FAST = { memoryKiB: 19456, passes: 2 } as const;
 const PASSWORD = 'correct horse battery staple';
@@ -268,5 +271,42 @@ describe.skipIf(!argon2Supported())('PasswordService', () => {
         /^invalid password policy options$/,
       );
     });
+  });
+});
+
+describe('PasswordService construction', () => {
+  const hasher = {
+    hash: async () => '',
+    verify: async () => false,
+    needsRehash: () => false,
+    verifyDummy: async () => false as const,
+  };
+  const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+  revoke();
+
+  it.each([
+    ['no arguments', []],
+    ['no policy', [hasher]],
+    ['a non-object policy', [hasher, 'policy']],
+    ['a hasher missing verifyDummy', [{ ...hasher, verifyDummy: undefined }, {}]],
+    ['a non-function hash', [{ ...hasher, hash: 'x' }, {}]],
+    ['a revoked Proxy hasher', [revoked, {}]],
+  ])('throws the constant error for %s', (_, args) => {
+    const Ctor = PasswordService as unknown as new (...a: unknown[]) => PasswordService;
+    expect(() => new Ctor(...(args as unknown[]))).toThrow(/^invalid password service$/);
+  });
+
+  it('accepts a hasher with the four functions and an object policy', () => {
+    expect(new PasswordService(hasher as never, {})).toBeInstanceOf(PasswordService);
+  });
+
+  it('a feature module providing PasswordService itself fails boot', async () => {
+    @Module({ providers: [PasswordService] })
+    class Feature {}
+    await expect(
+      Test.createTestingModule({ imports: [Feature] })
+        .compile()
+        .then(m => m.createNestApplication().init()),
+    ).rejects.toThrow(/^invalid password service$/);
   });
 });
