@@ -192,6 +192,42 @@ describe.skipIf(!argon2Supported())('PasswordService', () => {
       );
     });
 
+    it('snapshots policy arrays: later changes to the caller array do not change the policy', async () => {
+      const forbiddenWords: unknown[] = ['alice'];
+      const service = await buildPasswordService({ policy: { forbiddenWords } });
+      forbiddenWords.push(42);
+      forbiddenWords[0] = 'horse';
+      expect(await service.check(PASSWORD)).toEqual({ ok: true, problems: [] });
+      expect((await service.check('alice-is-my-password')).problems).toEqual([
+        'contains_forbidden_word',
+      ]);
+    });
+
+    it('a throwing trap on a policy array gives the constant error', async () => {
+      const forbiddenWords = new Proxy(['alice'], {
+        get(target, key, receiver) {
+          if (key === 'length') throw new Error('secret detail');
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      });
+      await expect(buildPasswordService({ policy: { forbiddenWords } })).rejects.toThrow(
+        /^invalid password module options$/,
+      );
+    });
+
+    it('validates policy and breachCheck before building the hasher', async () => {
+      const hasher = { memoryKiB: 1 }; // invalid too: must not be reached first
+      await expect(buildPasswordService({ hasher, policy: { minLength: 0 } })).rejects.toThrow(
+        /^invalid password policy options$/,
+      );
+      await expect(
+        buildPasswordService({ hasher, breachCheck: { timeoutMs: -1 } }),
+      ).rejects.toThrow(/^invalid breach checker options$/);
+      await expect(buildPasswordService({ hasher, breachCheck: true })).rejects.toThrow(
+        /^invalid password module options$/,
+      );
+    });
+
     it('accepts a null-prototype breachCheck object', async () => {
       const f = cleanFetch();
       const breachCheck = Object.assign(Object.create(null) as object, { fetch: f });

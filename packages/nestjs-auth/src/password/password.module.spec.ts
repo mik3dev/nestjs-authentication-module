@@ -154,7 +154,7 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
   });
 
   it.each(['register', 'registerAsync'] as const)(
-    'keeps only PasswordService in DI, never the options or the pepper (%s)',
+    'DI holds only PasswordService (own token); no provider is or holds the options or pepper bytes (%s)',
     async mode => {
       const secret = randomBytes(32);
       const original = Buffer.from(secret);
@@ -176,6 +176,8 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
         PasswordService,
       ]);
       expect(app.get(PasswordService)).toBe(service);
+      // The walk reads own properties only: the service's #private hasher (which keeps its own
+      // pepper copy, spec 7.2) is out of its reach by design; it proves no *other* provider leaks.
       for (const { token, instance } of providers) {
         if (token === ModuleRef || token === ModulesContainer) continue; // Nest internals
         expect(holds(instance, options, original)).toBe(false);
@@ -232,6 +234,26 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
       expect(await reference.verify(hash, PASSWORD)).toBe(true);
       await app.close();
     });
+  });
+
+  it.each([
+    ['an unknown string key', { extra: 1 }],
+    ['a symbol key', { [Symbol('x')]: 1 }],
+    ['invalid policy options', { policy: { minLength: 0 } }],
+  ])('registerAsync zeroes the pepper when the options have %s', async (_, extra) => {
+    const secret = randomBytes(32);
+    await expect(
+      boot(
+        PasswordModule.registerAsync({
+          useFactory: () =>
+            ({
+              hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] },
+              ...extra,
+            }) as never,
+        }),
+      ),
+    ).rejects.toThrow(/^invalid password (module|policy) options$/);
+    expect(secret.every(b => b === 0)).toBe(true);
   });
 
   it('registerAsync zeroes the pepper even when boot fails', async () => {

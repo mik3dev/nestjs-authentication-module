@@ -3,7 +3,6 @@ import {
   createPasswordHasher,
   hibpBreachChecker,
   type HibpOptions,
-  type PasswordHasher,
   type PasswordHasherOptions,
   type PasswordPolicyOptions,
 } from '@mik3dev/auth-password';
@@ -58,7 +57,9 @@ function snapshotPolicy(policy: unknown): Record<PropertyKey, unknown> {
   try {
     for (const k of Reflect.ownKeys(policy)) {
       if (k === 'breachChecker') return fail();
-      out[k] = (policy as Record<PropertyKey, unknown>)[k];
+      const value: unknown = (policy as Record<PropertyKey, unknown>)[k];
+      // Arrays (forbiddenWords) are copied: a later change to the caller's array cannot alter it.
+      out[k] = Array.isArray(value) ? Object.freeze(Array.from(value as unknown[])) : value;
     }
   } catch {
     return fail();
@@ -66,9 +67,15 @@ function snapshotPolicy(policy: unknown): Record<PropertyKey, unknown> {
   return out;
 }
 
-/** Best effort: zero every byte-array pepper secret of a factory result the module was handed. */
-function zeroPeppers(hasher: unknown): void {
+/**
+ * Best effort: zero every byte-array pepper secret of a factory result the module was handed.
+ * It re-reads `hasher` / `peppers` / `secret` (own properties): a getter or Proxy may return
+ * other objects than the hasher saw, and those cannot be reached.
+ */
+function zeroPeppers(options: unknown): void {
   try {
+    if (!isObject(options) || !Object.hasOwn(options, 'hasher')) return;
+    const hasher: unknown = (options as { hasher?: unknown }).hasher;
     if (!isObject(hasher) || !Object.hasOwn(hasher, 'peppers')) return;
     const peppers: unknown = (hasher as { peppers?: unknown }).peppers;
     if (!Array.isArray(peppers)) return;
@@ -93,20 +100,26 @@ export async function buildPasswordService(
   options: unknown,
   build: BuildOptions = {},
 ): Promise<PasswordService> {
-  const o = readOwn(options);
-  let hasher: PasswordHasher;
   try {
-    hasher = createPasswordHasher(o.hasher as PasswordHasherOptions | undefined);
+    return await buildService(options);
   } finally {
-    if (build.zeroPeppers === true) zeroPeppers(o.hasher);
+    // On success and on every failure (even before the hasher copied the pepper).
+    if (build.zeroPeppers === true) zeroPeppers(options);
   }
+}
+
+async function buildService(options: unknown): Promise<PasswordService> {
+  const o = readOwn(options);
   const { breachCheck } = o;
   if (breachCheck !== undefined && breachCheck !== false && !isPlainObject(breachCheck)) fail();
+  // Policy and HIBP are validated before the hasher, so a bad option never leaves a pepper copy.
   const policy = snapshotPolicy(o.policy);
   // Boot validation through auth-password itself (its constant message); no breach checker, so
   // no network. Problems for the probe are fine: only a throw means invalid options.
   await checkPassword('boot-probe', policy as PasswordPolicyOptions);
-  if (isPlainObject(breachCheck))
+  if (isPlainObject(breachCheck)) {
     policy.breachChecker = hibpBreachChecker(breachCheck as HibpOptions);
+  }
+  const hasher = createPasswordHasher(o.hasher as PasswordHasherOptions | undefined);
   return new PasswordService(hasher, Object.freeze(policy) as PasswordPolicyOptions);
 }
