@@ -2,17 +2,13 @@ import crypto from 'node:crypto';
 import { assertAvailable } from './availability';
 import { decodeCanonical } from './base64url';
 import {
-  xwingKeyPair,
-  xwingPublicKey,
-  type XWingDecapKey,
-  type XWingEncapKey,
-} from './xwing';
-
-const OPTIONS_ERROR = 'invalid envelope options';
-export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const AES_KEY_BYTES = 32;
-const SEED_BYTES = 32;
-const PUBLIC_KEY_BYTES = 1216;
+  AES_KEY_BYTES,
+  ID_RE,
+  OPTIONS_ERROR,
+  XWING_PUBLIC_KEY_BYTES,
+  XWING_SEED_BYTES,
+} from './constants';
+import { xwingKeyPair, xwingPublicKey, type XWingDecapKey, type XWingEncapKey } from './xwing';
 
 /** One KEK entry. The variants are mutually exclusive: an xwing entry takes secretKey or publicKey. */
 export type KekInput =
@@ -134,7 +130,7 @@ function resolveKek(input: unknown): Resolved {
 
   if (Object.hasOwn(o, 'secretKey')) {
     assertKnownKeys(input, XWING_SECRET_KEYS);
-    const seed = keyBytes(own(o, 'secretKey'), SEED_BYTES);
+    const seed = keyBytes(own(o, 'secretKey'), XWING_SEED_BYTES);
     try {
       const { publicKey, decap } = xwingKeyPair(seed);
       const encap = xwingPublicKey(publicKey);
@@ -150,7 +146,7 @@ function resolveKek(input: unknown): Resolved {
     }
   }
   assertKnownKeys(input, XWING_PUBLIC_KEYS);
-  const publicKey = keyBytes(own(o, 'publicKey'), PUBLIC_KEY_BYTES);
+  const publicKey = keyBytes(own(o, 'publicKey'), XWING_PUBLIC_KEY_BYTES);
   let encap: XWingEncapKey;
   try {
     encap = xwingPublicKey(publicKey);
@@ -223,7 +219,7 @@ export function generateKek(mode: 'aes-kw' | 'xwing'): unknown {
   }
   if (mode !== 'xwing') return fail();
   assertAvailable();
-  const seed = crypto.randomBytes(SEED_BYTES);
+  const seed = crypto.randomBytes(XWING_SEED_BYTES);
   try {
     const { publicKey } = xwingKeyPair(seed);
     return { secretKey: seed.toString('base64url'), publicKey: publicKey.toString('base64url') };

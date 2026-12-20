@@ -1,5 +1,13 @@
 import { decodeCanonical, encodedLength } from './base64url';
-import { ID_RE } from './kek';
+import {
+  AES_KW_WRAPPED_BYTES,
+  ID_RE,
+  IV_BYTES,
+  MAX_ID_LENGTH,
+  MAX_PLAINTEXT_BYTES,
+  TAG_BYTES,
+  XWING_CIPHERTEXT_BYTES,
+} from './constants';
 
 export type SealedMode = 'aes-kw' | 'xwing';
 
@@ -13,18 +21,17 @@ export interface SealedParts {
 
 const VERSION = 'v1';
 const FIELD_COUNT = 6;
-const WRAPPED_BYTES: Readonly<Record<SealedMode, number>> = { 'aes-kw': 40, xwing: 1160 };
-const IV_BYTES = 12;
-const TAG_BYTES = 16;
-const MAX_PLAINTEXT_BYTES = 65536;
+const WRAPPED_BYTES: Readonly<Record<SealedMode, number>> = {
+  'aes-kw': AES_KW_WRAPPED_BYTES,
+  xwing: XWING_CIPHERTEXT_BYTES + AES_KW_WRAPPED_BYTES,
+};
 const MIN_CT_BYTES = 1 + TAG_BYTES;
 const MAX_CT_BYTES = MAX_PLAINTEXT_BYTES + TAG_BYTES;
-const MAX_KID_LENGTH = 32;
 
 /** Exact length of an xwing value with a 65536 B plaintext and a 32-char kid. */
 export const MAX_SEALED_LENGTH: number =
   `${VERSION}.xwing.`.length +
-  MAX_KID_LENGTH +
+  MAX_ID_LENGTH +
   1 +
   encodedLength(WRAPPED_BYTES.xwing) +
   1 +

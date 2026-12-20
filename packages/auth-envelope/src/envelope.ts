@@ -1,6 +1,14 @@
 import crypto from 'node:crypto';
 import { aesKwUnwrap, aesKwWrap } from './aes-kw';
 import { assertAvailable } from './availability';
+import {
+  AES_KEY_BYTES,
+  IV_BYTES,
+  MAX_PLAINTEXT_BYTES,
+  OPTIONS_ERROR,
+  TAG_BYTES,
+  XWING_CIPHERTEXT_BYTES,
+} from './constants';
 import { EnvelopeError } from './errors';
 import { aadFor, parse, serialize, type SealedParts } from './format';
 import { parseKeyring, type KekInput, type Keyring, type ParsedKek } from './kek';
@@ -25,18 +33,13 @@ export interface Envelope {
   rewrap(sealed: string, context: string): Promise<string>;
 }
 
-const OPTIONS_ERROR = 'invalid envelope options';
 const CONTEXT_ERROR = 'envelope context must be 1-256 printable ASCII characters';
 const PLAINTEXT_TYPE_ERROR = 'envelope plaintext must be a well-formed string or a Uint8Array';
 const PLAINTEXT_SIZE_ERROR = 'envelope plaintext must be 1-65536 bytes';
 
 const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set(['keks']);
 const CONTEXT_RE = /^[\x20-\x7e]{1,256}$/;
-const MAX_PLAINTEXT_BYTES = 65536;
-const DEK_BYTES = 32;
-const IV_BYTES = 12;
-const TAG_BYTES = 16;
-const KEM_CT_BYTES = 1120;
+const DEK_BYTES = AES_KEY_BYTES;
 const HKDF_INFO = Buffer.from('mik3dev/auth-envelope v1 xwing', 'utf8');
 const HKDF_SALT = Buffer.alloc(0);
 
@@ -108,10 +111,10 @@ function unwrapDek(kek: ParsedKek | undefined, parts: SealedParts): Buffer | und
   if (!kek || kek.mode !== parts.mode) return undefined;
   if (kek.mode === 'aes-kw') return aesKwUnwrap(kek.key, parts.wrapped);
   if (!kek.decap) return undefined;
-  const ss = xwingDecaps(kek.decap, parts.wrapped.subarray(0, KEM_CT_BYTES));
+  const ss = xwingDecaps(kek.decap, parts.wrapped.subarray(0, XWING_CIPHERTEXT_BYTES));
   const wk = wrappingKey(ss);
   try {
-    return aesKwUnwrap(wk, parts.wrapped.subarray(KEM_CT_BYTES));
+    return aesKwUnwrap(wk, parts.wrapped.subarray(XWING_CIPHERTEXT_BYTES));
   } finally {
     wk.fill(0);
   }

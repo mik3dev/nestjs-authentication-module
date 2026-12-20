@@ -1,13 +1,14 @@
 import crypto, { type KeyObject } from 'node:crypto';
+import {
+  MLKEM_CIPHERTEXT_BYTES,
+  MLKEM_PUBLIC_KEY_BYTES,
+  X25519_BYTES,
+  XWING_CIPHERTEXT_BYTES,
+  XWING_PUBLIC_KEY_BYTES,
+  XWING_SEED_BYTES,
+} from './constants';
 
 // X-Wing hybrid KEM (ML-KEM-768 + X25519), draft-connolly-cfrg-xwing-kem-11.
-
-const SEED_LENGTH = 32;
-const PUBLIC_KEY_LENGTH = 1216;
-const CIPHERTEXT_LENGTH = 1120;
-const MLKEM_PUBLIC_LENGTH = 1184;
-const MLKEM_CIPHERTEXT_LENGTH = 1088;
-const X25519_LENGTH = 32;
 
 // PKCS#8 seed-only ML-KEM-768 private key: SEQUENCE { 0, AlgId(2.16.840.1.101.3.4.4.2), OCTET STRING { [0] d||z } }.
 const MLKEM_PKCS8_PREFIX = Buffer.from('3054020100300b060960864801650304040204428040', 'hex');
@@ -88,15 +89,19 @@ function combiner(ssM: Buffer, ssX: Buffer, ctX: Buffer, pkX: Buffer): Buffer {
 
 /** Deterministic X-Wing key generation from a 32-byte seed. */
 export function xwingKeyPair(seed: Uint8Array): XWingKeyPair {
-  const s = bytes(seed, SEED_LENGTH, SEED_ERROR);
+  const s = bytes(seed, XWING_SEED_BYTES, SEED_ERROR);
   const expanded = crypto.createHash('shake256', { outputLength: 96 }).update(s).digest();
   const mlkemDer = Buffer.concat([MLKEM_PKCS8_PREFIX, expanded.subarray(0, 64)]);
   const x25519Der = Buffer.concat([X25519_PKCS8_PREFIX, expanded.subarray(64, 96)]);
   try {
     const mlkem = crypto.createPrivateKey({ key: mlkemDer, format: 'der', type: 'pkcs8' });
     const x25519 = crypto.createPrivateKey({ key: x25519Der, format: 'der', type: 'pkcs8' });
-    const pkM = rawFromSpki(crypto.createPublicKey(mlkem), MLKEM_SPKI_PREFIX, MLKEM_PUBLIC_LENGTH);
-    const pkX = rawFromSpki(crypto.createPublicKey(x25519), X25519_SPKI_PREFIX, X25519_LENGTH);
+    const pkM = rawFromSpki(
+      crypto.createPublicKey(mlkem),
+      MLKEM_SPKI_PREFIX,
+      MLKEM_PUBLIC_KEY_BYTES,
+    );
+    const pkX = rawFromSpki(crypto.createPublicKey(x25519), X25519_SPKI_PREFIX, X25519_BYTES);
     return Object.freeze({
       publicKey: Buffer.concat([pkM, pkX]),
       decap: Object.freeze({ mlkem, x25519, pkX }) as XWingDecapKey,
@@ -113,7 +118,7 @@ const X25519_P = (1n << 255n) - 19n;
 
 /** RFC 7748 canonical u-coordinate: top bit clear and u < p (little-endian). */
 function isCanonicalX25519(raw: Buffer): boolean {
-  if (((raw[X25519_LENGTH - 1] as number) & 0x80) !== 0) return false;
+  if (((raw[X25519_BYTES - 1] as number) & 0x80) !== 0) return false;
   const u = BigInt(`0x${Buffer.from(raw).reverse().toString('hex')}`);
   return u < X25519_P;
 }
@@ -124,12 +129,12 @@ function isCanonicalX25519(raw: Buffer): boolean {
  * (a trial ECDH is run).
  */
 export function xwingPublicKey(publicKey: Uint8Array): XWingEncapKey {
-  const pk = bytes(publicKey, PUBLIC_KEY_LENGTH, PUBLIC_KEY_ERROR);
-  const pkX = Buffer.from(pk.subarray(MLKEM_PUBLIC_LENGTH));
+  const pk = bytes(publicKey, XWING_PUBLIC_KEY_BYTES, PUBLIC_KEY_ERROR);
+  const pkX = Buffer.from(pk.subarray(MLKEM_PUBLIC_KEY_BYTES));
   if (!isCanonicalX25519(pkX)) throw new RangeError(INVALID_PUBLIC_KEY);
   try {
     const mlkem = crypto.createPublicKey({
-      key: Buffer.concat([MLKEM_SPKI_PREFIX, pk.subarray(0, MLKEM_PUBLIC_LENGTH)]),
+      key: Buffer.concat([MLKEM_SPKI_PREFIX, pk.subarray(0, MLKEM_PUBLIC_KEY_BYTES)]),
       format: 'der',
       type: 'spki',
     });
@@ -151,7 +156,7 @@ export function xwingEncaps(pk: XWingEncapKey): XWingEncapsulation {
   // Everything after encapsulate is inside the try: ssM is zeroed even if keygen / ECDH throws.
   try {
     const ephemeral = crypto.generateKeyPairSync('x25519');
-    const ctX = rawFromSpki(ephemeral.publicKey, X25519_SPKI_PREFIX, X25519_LENGTH);
+    const ctX = rawFromSpki(ephemeral.publicKey, X25519_SPKI_PREFIX, X25519_BYTES);
     ssX = crypto.diffieHellman({ privateKey: ephemeral.privateKey, publicKey: pk.x25519 });
     return Object.freeze({
       sharedSecret: combiner(ssM, ssX, ctX, pk.pkX),
@@ -168,12 +173,12 @@ export function xwingEncaps(pk: XWingEncapKey): XWingEncapsulation {
  * rejection); a low-order X25519 part, which OpenSSL refuses, throws a constant RangeError.
  */
 export function xwingDecaps(sk: XWingDecapKey, ciphertext: Uint8Array): Buffer {
-  const ct = bytes(ciphertext, CIPHERTEXT_LENGTH, CIPHERTEXT_ERROR);
-  const ctX = Buffer.from(ct.subarray(MLKEM_CIPHERTEXT_LENGTH));
+  const ct = bytes(ciphertext, XWING_CIPHERTEXT_BYTES, CIPHERTEXT_ERROR);
+  const ctX = Buffer.from(ct.subarray(MLKEM_CIPHERTEXT_BYTES));
   let ssM: Buffer | undefined;
   let ssX: Buffer | undefined;
   try {
-    ssM = crypto.decapsulate(sk.mlkem, ct.subarray(0, MLKEM_CIPHERTEXT_LENGTH));
+    ssM = crypto.decapsulate(sk.mlkem, ct.subarray(0, MLKEM_CIPHERTEXT_BYTES));
     ssX = crypto.diffieHellman({ privateKey: sk.x25519, publicKey: x25519PublicKey(ctX) });
     return combiner(ssM, ssX, ctX, sk.pkX);
   } catch {
