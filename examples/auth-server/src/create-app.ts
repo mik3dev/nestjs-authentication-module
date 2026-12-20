@@ -15,6 +15,7 @@ export async function createApp(
 ): Promise<NestExpressApplication> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config), {
     abortOnError: false, // boot errors reject instead of aborting the process
+    bodyParser: false, // Nest's defaults also register urlencoded (100 kb): only capped JSON below
     ...(options.logger === undefined ? {} : { logger: options.logger }), // default: Nest's logger
   });
   app.useGlobalPipes(
@@ -24,7 +25,7 @@ export async function createApp(
       exceptionFactory: invalidRequest,
     }),
   );
-  // Before init: replaces the default parsers for these types with size-capped ones.
+  // Before init: the only body parser (the API speaks JSON only).
   app.useBodyParser('json', { limit: '10kb' });
   app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
   await app.init();
