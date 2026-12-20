@@ -8,8 +8,18 @@ type SealedKey = { kid: string; sealed: string };
 export type SealedKeyStoreOptions = {
   /** How long a rotated-out key stays verifiable: max access TTL + clock tolerance. */
   retireAfterMs: number;
+  /** Minimum time between two rotations (default 0 = none). The first rotation is always allowed. */
+  minRotateIntervalMs?: number;
   now?: () => number;
 };
+
+/** A rotation inside the minimum interval: the caller maps it to a constant 429. */
+export class RotationTooSoonError extends Error {
+  constructor() {
+    super('rotation too soon');
+    this.name = 'RotationTooSoonError';
+  }
+}
 
 type Retiring = { key: ManagedKey; retiredAt: number };
 
@@ -46,9 +56,11 @@ async function generateNext(): Promise<ManagedKey> {
  */
 export class SealedKeyStore implements KeyStore {
   private chain: Promise<unknown> = Promise.resolve();
+  private lastRotatedAt: number | undefined;
 
   private constructor(
     private readonly retireAfterMs: number,
+    private readonly minRotateIntervalMs: number,
     private readonly now: () => number,
     private active: ManagedKey,
     private next: ManagedKey,
@@ -69,7 +81,11 @@ export class SealedKeyStore implements KeyStore {
     if (active.kid === next.kid || active.publicJwk.x === next.publicJwk.x) {
       throw new Error('invalid sealed signing key');
     }
-    return new SealedKeyStore(retireAfterMs, options.now ?? Date.now, active, next);
+    const { minRotateIntervalMs = 0 } = options;
+    if (!Number.isFinite(minRotateIntervalMs) || minRotateIntervalMs < 0) {
+      throw new Error('invalid minRotateIntervalMs');
+    }
+    return new SealedKeyStore(retireAfterMs, minRotateIntervalMs, options.now ?? Date.now, active, next);
   }
 
   async getActiveSigningKey(): Promise<ManagedKey> {
@@ -104,6 +120,10 @@ export class SealedKeyStore implements KeyStore {
   }
 
   private async doRotate(): Promise<ManagedKey> {
+    // Runs inside the serialized chain, so concurrent calls see each other's timestamp.
+    if (this.lastRotatedAt !== undefined && this.now() - this.lastRotatedAt < this.minRotateIntervalMs) {
+      throw new RotationTooSoonError();
+    }
     // Generate first: on failure the store is untouched.
     const newNext = await generateNext();
     const retired: Retiring = {
@@ -114,6 +134,7 @@ export class SealedKeyStore implements KeyStore {
     this.active = promoted;
     this.next = newNext;
     this.retiring = [retired, ...this.retiring];
+    this.lastRotatedAt = retired.retiredAt;
     this.prune();
     return promoted;
   }

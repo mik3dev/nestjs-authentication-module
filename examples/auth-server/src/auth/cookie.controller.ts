@@ -10,6 +10,9 @@ type CookieResponse = {
   clearCookie(name: string, options: Record<string, unknown>): unknown;
 };
 
+/** `__Host-` prefix: browsers only accept it with Secure, Path=/ and no Domain, so a sibling subdomain cannot set it. */
+export const ACCESS_COOKIE = '__Host-access_token';
+
 const COOKIE = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' } as const;
 
 @Controller('auth')
@@ -34,7 +37,7 @@ export class CookieController {
   ): Promise<void> {
     const session = await this.service.login(body.email, body.password);
     await this.auth.revokeSession(session.refreshToken);
-    res.cookie('access_token', session.accessToken, { ...COOKIE, maxAge: session.expiresIn * 1000 });
+    res.cookie(ACCESS_COOKIE, session.accessToken, { ...COOKIE, maxAge: session.expiresIn * 1000 });
   }
 
   /** Cookie-authenticated POST: the library's CSRF origin check applies. */
@@ -45,6 +48,6 @@ export class CookieController {
     @Res({ passthrough: true }) res: CookieResponse,
   ): Promise<void> {
     await this.auth.revokeAccessToken(user);
-    res.clearCookie('access_token', COOKIE);
+    res.clearCookie(ACCESS_COOKIE, COOKIE);
   }
 }

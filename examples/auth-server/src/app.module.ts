@@ -12,7 +12,7 @@ import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import { AdminController } from './admin/admin.controller.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
-import { CookieController } from './auth/cookie.controller.js';
+import { ACCESS_COOKIE, CookieController } from './auth/cookie.controller.js';
 import { MeController } from './auth/me.controller.js';
 import { DemoController } from './demo/demo.controller.js';
 import type { AuthServerConfig } from './config.js';
@@ -34,7 +34,9 @@ export class AppModule {
           { name: 'default', ttl: config.loginLimit.ttlMs, limit: config.loginLimit.limit },
         ]),
         EnvelopeModule.registerAsync({
-          // A copy: the module zeroes the factory result's key once the envelope has its own.
+          // A copy: the module zeroes the factory result's key once the envelope has its own. That
+          // only protects the envelope's buffer: config.kek (and process.env.KEK) stay in memory for
+          // the whole process lifetime, so the KEK is as exposed as the process is.
           useFactory: () => ({
             keks: [{ id: config.kekId, mode: 'aes-kw' as const, key: Buffer.from(config.kek), current: true }],
           }),
@@ -66,7 +68,7 @@ export class AppModule {
           ) => ({
             keyStore,
             // Replaces the defaults: bearer for APIs, the cookie (CSRF-checked against the web origin).
-            extractors: [fromBearerHeader, fromCookie('access_token', { allowedOrigins: [config.webOrigin] })],
+            extractors: [fromBearerHeader, fromCookie(ACCESS_COOKIE, { allowedOrigins: [config.webOrigin] })],
             issuer: config.issuer,
             audience: config.audience,
             accessTokenExpiresIn: config.accessTtlSec,

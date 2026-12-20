@@ -17,7 +17,7 @@ vi.mock('node:crypto', async importOriginal => {
 });
 import { loadAuthServerConfig } from '../config.js';
 import { generateDevSecrets } from '../dev-secrets.js';
-import { SealedKeyStore } from './sealed-key-store.js';
+import { RotationTooSoonError, SealedKeyStore } from './sealed-key-store.js';
 
 const RETIRE_MS = 600_000;
 
@@ -200,5 +200,44 @@ describe('SealedKeyStore', () => {
       'next',
       'retiring',
     ]);
+  });
+});
+
+describe('SealedKeyStore minimum rotation interval', () => {
+  const MIN_MS = 900_000;
+  const openMin = async () => {
+    const { config, envelope, advance } = await setup();
+    let clock = 5_000_000;
+    const store = await SealedKeyStore.open(envelope, config.sealedSigningKeys, {
+      retireAfterMs: RETIRE_MS,
+      minRotateIntervalMs: MIN_MS,
+      now: () => clock,
+    });
+    return { store, advance: (ms: number) => (clock += ms), unused: advance };
+  };
+
+  it('allows the first rotation, refuses another before the interval, allows it at the interval', async () => {
+    const { store, advance } = await openMin();
+    await store.rotate();
+    advance(MIN_MS - 1);
+    const before = (await store.getVerificationKeys()).map(k => k.kid);
+    await expect(store.rotate()).rejects.toBeInstanceOf(RotationTooSoonError);
+    await expect(store.rotateAndDescribe()).rejects.toBeInstanceOf(RotationTooSoonError);
+    expect((await store.getVerificationKeys()).map(k => k.kid)).toEqual(before);
+    advance(1);
+    await expect(store.rotate()).resolves.toBeDefined();
+  });
+
+  it('a failed rotation does not start the interval', async () => {
+    const { store } = await openMin();
+    failNextGenerate.on = true;
+    await expect(store.rotate()).rejects.toThrow('boom');
+    await expect(store.rotate()).resolves.toBeDefined();
+  });
+
+  it('serialized concurrent rotations: the second is refused', async () => {
+    const { store } = await openMin();
+    const results = await Promise.allSettled([store.rotate(), store.rotate()]);
+    expect(results.map(r => r.status)).toEqual(['fulfilled', 'rejected']);
   });
 });

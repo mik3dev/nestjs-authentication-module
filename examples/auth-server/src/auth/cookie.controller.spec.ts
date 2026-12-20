@@ -18,17 +18,34 @@ describe('cookie login', () => {
     return { res, header, cookie: header.split(';')[0]! };
   };
 
-  it('204 with an HttpOnly Secure SameSite=Strict Path=/ access_token cookie and no token in the body', async () => {
+  it('204 with an HttpOnly Secure SameSite=Strict Path=/ __Host-access_token cookie and no token in the body', async () => {
     const { res, header, cookie } = await cookieLogin();
     expect(res.status).toBe(204);
-    expect(header).toMatch(/^access_token=[A-Za-z0-9_.-]+;/);
+    expect(header).toMatch(/^__Host-access_token=[A-Za-z0-9_.-]+;/);
     expect(header).toMatch(/; Path=\//);
+    expect(header).not.toMatch(/Domain=/i); // __Host- prefix rules
     expect(header).toMatch(/; HttpOnly/);
     expect(header).toMatch(/; Secure/);
     expect(header).toMatch(/; SameSite=Strict/);
     expect(header).toMatch(/; Max-Age=300/);
     expect(res.text).toBe('');
     expect(res.text).not.toContain(cookie.split('=')[1]!);
+  });
+
+  it('ban racing login-cookie: 401 and no cookie', async () => {
+    const { email } = await s.newUser();
+    const user = (await s.users.findByEmail(email))!;
+    const auth = s.app.get(AuthenticationService);
+    const issue = auth.issueSession.bind(auth);
+    const spy = vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
+      const session = await issue(...args);
+      await s.users.setBanned(user.id, true);
+      return session;
+    });
+    const res = await s.http.post('/auth/login-cookie').send({ email, password: PASSWORD });
+    spy.mockRestore();
+    expect(res.status).toBe(401);
+    expect(res.headers['set-cookie']).toBeUndefined();
   });
 
   it('refuses a wrong password with 401 and no cookie', async () => {
@@ -77,7 +94,7 @@ describe('cookie login', () => {
     const res = await post().set('Origin', s.config.webOrigin);
     expect(res.status).toBe(204);
     const header = (res.headers['set-cookie'] as unknown as string[])[0]!;
-    expect(header).toMatch(/^access_token=;/);
+    expect(header).toMatch(/^__Host-access_token=;/);
     expect(header).toMatch(/Expires=Thu, 01 Jan 1970/);
     expect(header).toMatch(/; HttpOnly/);
     expect(header).toMatch(/; Secure/);

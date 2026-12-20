@@ -15,6 +15,8 @@ export type AuthServerConfig = {
   hibp: boolean;
   databaseUrl?: string;
   loginLimit: { limit: number; ttlMs: number };
+  /** Minimum time between two key rotations (the client JWKS cache must outlive the `next` pre-publication). */
+  rotateMinIntervalSec: number;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -86,5 +88,6 @@ export function loadAuthServerConfig(env: Env): AuthServerConfig {
       ? {}
       : { databaseUrl: text(env, 'DATABASE_URL', /^postgres(ql)?:\/\/\S+$/) }),
     loginLimit: { limit: int(env, 'LOGIN_LIMIT', 5), ttlMs: int(env, 'LOGIN_TTL_MS', 60000) },
+    rotateMinIntervalSec: int(env, 'ROTATE_MIN_INTERVAL_SEC', 900),
   };
 }

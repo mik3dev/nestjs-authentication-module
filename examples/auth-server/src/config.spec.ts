@@ -16,6 +16,7 @@ describe('loadAuthServerConfig', () => {
     expect(config.refreshTtlSec).toBe(86400);
     expect(config.loginLimit).toEqual({ limit: 5, ttlMs: 60000 });
     expect(config.hibp).toBe(false);
+    expect(config.rotateMinIntervalSec).toBe(900);
     expect(config.databaseUrl).toBeUndefined();
     expect(config.sealedSigningKeys.active.kid).not.toBe(config.sealedSigningKeys.next.kid);
   });
@@ -44,6 +45,8 @@ describe('loadAuthServerConfig', () => {
     ['LOGIN_LIMIT', 'abc'],
     ['KEK', 'AAAA'],
     ['HIBP', 'yes'],
+    ['ROTATE_MIN_INTERVAL_SEC', '0'],
+    ['ROTATE_MIN_INTERVAL_SEC', '1.5'],
     ['SIGNING_KEY_NEXT_KID', 'same'],
   ])('rejects invalid %s=%s', async (name, value) => {
     const env = await generateDevSecrets();

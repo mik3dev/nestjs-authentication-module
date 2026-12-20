@@ -44,9 +44,31 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+const isAddrInUse = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE';
+
+/**
+ * Runs `boot(port)` on a free loopback port. Between `freePort` closing its probe and the issuer
+ * listening, another process can take the port: retry with a new one (a few times, EADDRINUSE only).
+ */
+export async function bootOnFreePort<T>(
+  boot: (port: number) => Promise<T>,
+  pickPort: () => Promise<number> = freePort,
+  attempts = 5,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await boot(await pickPort());
+    } catch (error) {
+      if (!isAddrInUse(error) || attempt >= attempts) throw error;
+    }
+  }
+}
+
 /** Boots both real apps from their built dist on loopback ports, with fresh secrets per call. */
-export async function startStack(options: StackOptions = {}): Promise<Stack> {
-  const port = await freePort();
+export const startStack = (options: StackOptions = {}): Promise<Stack> =>
+  bootOnFreePort((port) => startStackOn(port, options));
+
+async function startStackOn(port: number, options: StackOptions): Promise<Stack> {
   const issuerUrl = `http://127.0.0.1:${port}`;
   const admin = { email: `admin-${randomBytes(4).toString('hex')}@example.com`, password: randomBytes(18).toString('base64url') };
   const secrets = await generateDevSecrets();
@@ -54,6 +76,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     ...secrets,
     PORT: String(port),
     ISSUER: issuerUrl,
+    ROTATE_MIN_INTERVAL_SEC: '1', // rotation specs run back to back; the default is 900
     ...(options.databaseUrl === undefined ? {} : { DATABASE_URL: options.databaseUrl }),
     ...(options.accessTtlSec === undefined ? {} : { ACCESS_TTL_SEC: String(options.accessTtlSec) }),
   });

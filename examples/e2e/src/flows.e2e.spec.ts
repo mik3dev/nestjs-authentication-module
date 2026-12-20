@@ -214,7 +214,7 @@ describe('flows (in memory)', () => {
       const res = await issuer.post('/auth/login-cookie').send({ email: user.email, password: PASSWORD });
       expect(res.status).toBe(204);
       expect(res.body).toEqual({}); // the token goes in the cookie, not the body
-      const cookie = (res.headers['set-cookie'] as unknown as string[]).find((c) => c.startsWith('access_token='));
+      const cookie = (res.headers['set-cookie'] as unknown as string[]).find((c) => c.startsWith('__Host-access_token='));
       expect(cookie).toMatch(/HttpOnly/i);
       return cookie!.split(';')[0]!;
     }
@@ -237,7 +237,7 @@ describe('flows (in memory)', () => {
       const cookie = await cookieLogin();
       const res = await issuer.post('/auth/logout-cookie').set('Cookie', cookie).set('Origin', webOrigin());
       expect(res.status).toBe(204);
-      expect((res.headers['set-cookie'] as unknown as string[]).join(';')).toMatch(/access_token=;/);
+      expect((res.headers['set-cookie'] as unknown as string[]).join(';')).toMatch(/__Host-access_token=;/);
       expect((await issuer.get('/me').set('Cookie', cookie)).status).toBe(401);
     });
   });

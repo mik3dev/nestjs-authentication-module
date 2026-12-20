@@ -22,6 +22,7 @@ export class KeysModule {
           useFactory: (envelope: Envelope) =>
             SealedKeyStore.open(envelope, config.sealedSigningKeys, {
               retireAfterMs: (config.accessTtlSec + 300) * 1000,
+              minRotateIntervalMs: config.rotateMinIntervalSec * 1000,
             }),
         },
       ],

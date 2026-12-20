@@ -1,7 +1,11 @@
 import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
-import { AuthenticationService, type Session } from '@mik3dev/nestjs-auth';
+import { AuthenticationService, type JwtPayload, type Session } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { UsersRepository } from '../users/users.repository.js';
+
+/** Reads the claims of a token this app just signed (no verification needed: it is ours). */
+const claimsOf = (token: string): JwtPayload =>
+  JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as JwtPayload;
 
 @Injectable()
 export class AuthService {
@@ -33,10 +37,16 @@ export class AuthService {
     if (!result.ok || user.banned) throw new UnauthorizedException();
     if (result.newHash) await this.users.updatePasswordHash(user.id, result.newHash);
     // An empty scope list is invalid for issueSession: omit it.
-    return this.auth.issueSession(user.id, {
+    const session = await this.auth.issueSession(user.id, {
       amr: ['pwd'],
       roles: user.roles,
       ...(user.scopes.length > 0 && { scope: user.scopes }),
     });
+    // A ban can land between the check above and the issue: re-read, and take the session back.
+    const current = await this.users.findById(user.id);
+    if (current && !current.banned) return session;
+    await this.auth.revokeSession(session.refreshToken);
+    await this.auth.revokeAccessToken(claimsOf(session.accessToken));
+    throw new UnauthorizedException();
   }
 }

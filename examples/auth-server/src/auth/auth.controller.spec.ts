@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { createEnvelope } from '@mik3dev/auth-envelope';
 import { createPasswordHasher } from '@mik3dev/auth-password';
+import { AuthenticationService } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -68,6 +69,52 @@ describe('auth-server sessions', () => {
       expect(duplicate.body).toEqual({ message: 'cannot sign up' });
       expect(short.status).toBe(400);
       expect(short.body).toEqual(duplicate.body);
+    });
+  });
+
+  describe('email normalization (HTTP matches the docs: trim + lowercase)', () => {
+    it('signs up " A@X.com " as a@x.com: it logs in as either spelling and a duplicate is refused', async () => {
+      const tag = newEmail().replace('@example.com', '');
+      const created = await signup(` ${tag.toUpperCase()}@X.com `);
+      expect(created.status).toBe(201);
+      expect((await login(`${tag}@x.com`)).status).toBe(200);
+      expect((await login(`\t${tag.toUpperCase()}@X.COM `)).status).toBe(200);
+      const duplicate = await signup(`${tag}@x.com`);
+      expect(duplicate.status).toBe(400);
+      expect(duplicate.body).toEqual({ message: 'cannot sign up' });
+    });
+
+    it('still rejects a non-string email with the constant 400', async () => {
+      const res = await http.post('/auth/signup').send({ email: ['a@x.com'], password: PASSWORD });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ message: 'invalid request' });
+    });
+  });
+
+  describe('ban racing a login', () => {
+    it('refuses with 401 and revokes the new session when the user is banned between verify and issue', async () => {
+      const email = newEmail();
+      expect((await signup(email)).status).toBe(201);
+      const user = (await users.findByEmail(email))!;
+      const auth = app.get(AuthenticationService);
+      const issue = auth.issueSession.bind(auth);
+      const spy = vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
+        const session = await issue(...args);
+        await users.setBanned(user.id, true);
+        return session;
+      });
+      const revokeSession = vi.spyOn(auth, 'revokeSession');
+      const revokeAccess = vi.spyOn(auth, 'revokeAccessToken');
+      const res = await login(email);
+      spy.mockRestore();
+      expect(res.status).toBe(401);
+      expect(res.text).not.toMatch(/accessToken|refreshToken/);
+      expect(revokeSession).toHaveBeenCalledTimes(1);
+      const issued = revokeSession.mock.calls[0]![0];
+      expect(revokeAccess).toHaveBeenCalledTimes(1);
+      expect((await http.post('/auth/refresh').send({ refreshToken: issued })).status).toBe(401);
+      revokeSession.mockRestore();
+      revokeAccess.mockRestore();
     });
   });
 
@@ -283,6 +330,34 @@ describe('auth-server throttling', () => {
       expect((await attempt()).status).toBe(429);
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe('auth-server restart', () => {
+  it('a token issued by one app still validates on a second app built from the same config', async () => {
+    const config = await testConfig();
+    const first = await createApp(config, { logger: false });
+    const email = newEmail();
+    let token: string;
+    let user: Awaited<ReturnType<UsersRepository['findById']>>;
+    try {
+      const http = request(first.getHttpServer());
+      expect((await http.post('/auth/signup').send({ email, password: PASSWORD })).status).toBe(201);
+      token = (await http.post('/auth/login').send({ email, password: PASSWORD })).body.accessToken;
+      user = await first.get(UsersRepository).findByEmail(email);
+    } finally {
+      await first.close();
+    }
+    const second = await createApp(config, { logger: false });
+    try {
+      // The memory users do not survive a restart; a shared database would: model it.
+      vi.spyOn(second.get(UsersRepository), 'findById').mockResolvedValue(user);
+      const me = await request(second.getHttpServer()).get('/me').set('Authorization', `Bearer ${token}`);
+      expect(me.status).toBe(200);
+      expect(me.body.email).toBe(email);
+    } finally {
+      await second.close();
     }
   });
 });

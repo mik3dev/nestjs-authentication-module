@@ -6,11 +6,13 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { AuthenticationService, Roles } from '@mik3dev/nestjs-auth';
 import { invalidRequest } from '../http-errors.js';
 import { SEALED_KEY_STORE } from '../keys/keys.module.js';
-import type { SealedKeyStore } from '../keys/sealed-key-store.js';
+import { RotationTooSoonError, type SealedKeyStore } from '../keys/sealed-key-store.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 @Roles('admin')
@@ -37,7 +39,15 @@ export class AdminController {
 
   @HttpCode(200)
   @Post('keys/rotate')
-  rotate(): Promise<{ active: string; next: string }> {
-    return this.keys.rotateAndDescribe();
+  async rotate(): Promise<{ active: string; next: string }> {
+    try {
+      return await this.keys.rotateAndDescribe();
+    } catch (error) {
+      // Inside the minimum interval (see ROTATE_MIN_INTERVAL_SEC): a constant body, nothing changed.
+      if (error instanceof RotationTooSoonError) {
+        throw new HttpException({ message: 'rotation too soon' }, HttpStatus.TOO_MANY_REQUESTS);
+      }
+      throw error;
+    }
   }
 }

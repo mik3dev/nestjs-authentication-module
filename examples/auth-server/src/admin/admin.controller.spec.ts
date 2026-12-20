@@ -77,5 +77,22 @@ describe('admin routes', () => {
       const after = await s.newUser();
       expect(jwtHeader(after.accessToken).kid).toBe(res.body.active);
     });
+
+    it('refuses a second rotation inside ROTATE_MIN_INTERVAL_SEC with a constant 429, and keeps the keys', async () => {
+      const slow = await startServer({ ROTATE_MIN_INTERVAL_SEC: '900' });
+      try {
+        const admin = await slow.newUser({ roles: ['admin'] });
+        const first = await slow.http.post('/admin/keys/rotate').set(...bearer(admin.accessToken));
+        expect(first.status).toBe(200);
+        const second = await slow.http.post('/admin/keys/rotate').set(...bearer(admin.accessToken));
+        expect(second.status).toBe(429);
+        expect(second.body).toEqual({ message: 'rotation too soon' });
+        const kids = (await slow.http.get('/.well-known/jwks.json')).body.keys.map((k: { kid: string }) => k.kid);
+        expect(kids).toHaveLength(3); // active, next, one retiring: the refused call changed nothing
+        expect(kids).toEqual(expect.arrayContaining([first.body.active, first.body.next]));
+      } finally {
+        await slow.app.close();
+      }
+    });
   });
 });
