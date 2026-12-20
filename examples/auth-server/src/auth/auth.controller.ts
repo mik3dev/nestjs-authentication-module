@@ -1,6 +1,7 @@
 import { Body, Controller, HttpCode, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { AuthenticationService, CurrentUser, Public, type JwtPayload, type Session } from '@mik3dev/nestjs-auth';
+import { LoginThrottlerGuard } from './login-throttler.guard.js';
 import { AuthService } from './auth.service.js';
 import { CredentialsDto, RefreshDto } from './dto.js';
 
@@ -26,7 +27,7 @@ export class AuthController {
   }
 
   @Public()
-  @UseGuards(ThrottlerGuard)
+  @UseGuards(LoginThrottlerGuard)
   @HttpCode(200)
   @Post('login')
   login(@Body() body: CredentialsDto): Promise<Session> {

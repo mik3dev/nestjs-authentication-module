@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { normalizeEmail, type UsersRepository } from './users.repository.js';
 
@@ -19,7 +20,12 @@ export async function seedAdmin(env: Env, users: UsersRepository, passwords: Pas
   const email = normalizeEmail(rawEmail);
   if (!/^[^@\s]+@[^@\s]+$/.test(email) || email.length > 254) return invalid();
   if (!(await passwords.check(password)).ok) return invalid();
-  if (await users.findByEmail(email)) return;
+  const existing = await users.findByEmail(email);
+  if (existing) {
+    // Constant message: no email or role values.
+    if (!existing.roles.includes('admin')) new Logger('seedAdmin').warn('ADMIN_EMAIL exists without admin role; not changed');
+    return;
+  }
   await users.create({
     email,
     passwordHash: await passwords.hash(password),

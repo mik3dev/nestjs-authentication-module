@@ -1,11 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { createApp } from '../create-app.js';
 import { loadAuthServerConfig } from '../config.js';
 import { generateDevSecrets } from '../dev-secrets.js';
 import { startServer, type TestServer } from '../test-helpers.js';
 import { seedAdmin } from './seed.js';
-import { UsersRepository as UsersRepositoryToken } from './users.repository.js';
+import { UsersRepository } from './users.repository.js';
 
 const ADMIN_PASSWORD = 'an admin passphrase for tests';
 
@@ -35,6 +36,16 @@ describe('seedAdmin', () => {
     expect(login.status).toBe(200);
   });
 
+  it('warns (constant message, no values) and changes nothing when the email is a non-admin account', async () => {
+    const created = await s.users.create({ email: 'plain@example.com', passwordHash: 'x' });
+    expect(created).not.toBe('duplicate');
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await seedAdmin({ ADMIN_EMAIL: 'plain@example.com', ADMIN_PASSWORD }, s.users, passwords);
+    expect(warn).toHaveBeenCalledWith('ADMIN_EMAIL exists without admin role; not changed');
+    warn.mockRestore();
+    expect((await s.users.findByEmail('plain@example.com'))?.roles).toEqual([]);
+  });
+
   it.each([
     { ADMIN_EMAIL: 'a@example.com' },
     { ADMIN_PASSWORD },
@@ -50,7 +61,7 @@ describe('seedAdmin', () => {
     const config = loadAuthServerConfig({ ...(await generateDevSecrets()), LOGIN_LIMIT: '1000' });
     const app = await createApp(config, { logger: false, env: { ADMIN_EMAIL: 'boot@example.com', ADMIN_PASSWORD } });
     try {
-      expect((await app.get(UsersRepositoryToken).findByEmail('boot@example.com'))?.roles).toEqual(['admin']);
+      expect((await app.get(UsersRepository).findByEmail('boot@example.com'))?.roles).toEqual(['admin']);
     } finally {
       await app.close();
     }

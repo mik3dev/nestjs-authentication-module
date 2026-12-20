@@ -24,7 +24,7 @@ describe('createApp body parsing', () => {
         .post('/auth/login')
         .type('form')
         .send(`email=form%40example.com&password=correct%20horse%20battery%20staple${pad}`);
-      expect([400, 413, 415]).toContain(res.status);
+      expect(res.status).toBe(400);
       expect(res.body).toEqual({ message: 'invalid request' });
       expect(res.text).not.toContain('accessToken');
     }

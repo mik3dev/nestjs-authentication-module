@@ -93,6 +93,16 @@ export class SealedKeyStore implements KeyStore {
     return run;
   }
 
+  /** Rotates and reports the resulting active / next kids, captured inside the serialized chain. */
+  async rotateAndDescribe(): Promise<{ active: string; next: string }> {
+    const run = this.chain.then(async () => {
+      const active = await this.doRotate();
+      return { active: active.kid, next: this.next.kid };
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
   private async doRotate(): Promise<ManagedKey> {
     // Generate first: on failure the store is untouched.
     const newNext = await generateNext();

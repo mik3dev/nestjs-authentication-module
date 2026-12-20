@@ -22,7 +22,11 @@ export class AdminController {
     @Inject(SEALED_KEY_STORE) private readonly keys: SealedKeyStore,
   ) {}
 
-  /** Idempotent. Ban + revoke every session: the access token dies at validateUser, the refresh token here. */
+  /**
+   * Idempotent. Ban + revoke every session. The banned user's access token dies at validateUser
+   * on auth-server only: resource-api (no validateUser) accepts it until `exp`. What
+   * revokeAllSessions stops is the refresh token, so no new access token is ever issued.
+   */
   @HttpCode(204)
   @Post('users/:id/ban')
   async ban(@Param('id', new ParseUUIDPipe({ exceptionFactory: invalidRequest })) id: string): Promise<void> {
@@ -33,10 +37,7 @@ export class AdminController {
 
   @HttpCode(200)
   @Post('keys/rotate')
-  async rotate(): Promise<{ active: string; next: string }> {
-    const active = await this.keys.rotate();
-    const next = (await this.keys.getVerificationKeys()).find((k) => k.status === 'next');
-    if (!next) throw new Error('no next key after rotation');
-    return { active: active.kid, next: next.kid };
+  rotate(): Promise<{ active: string; next: string }> {
+    return this.keys.rotateAndDescribe();
   }
 }

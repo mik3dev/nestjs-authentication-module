@@ -32,8 +32,8 @@ export async function createApp(
   app.useBodyParser('json', { limit: '10kb' });
   app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
   try {
-    await seedAdmin(options.env ?? {}, app.get(UsersRepository), app.get(PasswordService));
     await app.init();
+    await seedAdmin(options.env ?? {}, app.get(UsersRepository), app.get(PasswordService));
   } catch (error) {
     await app.close();
     throw error;
