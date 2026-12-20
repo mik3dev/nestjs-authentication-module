@@ -2,16 +2,22 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import { ThrottlerModule } from '@nestjs/throttler';
 import {
   AuthenticationModule,
+  fromBearerHeader,
+  fromCookie,
   type RefreshTokenStore,
   type TokenRevocationStore,
 } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/envelope';
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
+import { AdminController } from './admin/admin.controller.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
+import { CookieController } from './auth/cookie.controller.js';
 import { MeController } from './auth/me.controller.js';
+import { DemoController } from './demo/demo.controller.js';
 import type { AuthServerConfig } from './config.js';
-import { SealedKeyStore } from './keys/sealed-key-store.js';
+import { KeysModule, SEALED_KEY_STORE } from './keys/keys.module.js';
+import type { SealedKeyStore } from './keys/sealed-key-store.js';
 import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from './storage/tokens.js';
 import { StorageModule } from './storage/storage.module.js';
 import { UsersRepository } from './users/users.repository.js';
@@ -23,6 +29,7 @@ export class AppModule {
       module: AppModule,
       imports: [
         StorageModule.forRoot(config),
+        KeysModule.forRoot(config),
         ThrottlerModule.forRoot([
           { name: 'default', ttl: config.loginLimit.ttlMs, limit: config.loginLimit.limit },
         ]),
@@ -50,16 +57,16 @@ export class AppModule {
           }),
         }),
         AuthenticationModule.registerAsync({
-          inject: [ENVELOPE, REFRESH_TOKEN_STORE, REVOCATION_STORE, UsersRepository],
+          inject: [SEALED_KEY_STORE, REFRESH_TOKEN_STORE, REVOCATION_STORE, UsersRepository],
           useFactory: async (
-            envelope: Envelope,
+            keyStore: SealedKeyStore,
             refreshTokenStore: RefreshTokenStore,
             revocationStore: TokenRevocationStore,
             users: UsersRepository,
           ) => ({
-            keyStore: await SealedKeyStore.open(envelope, config.sealedSigningKeys, {
-              retireAfterMs: (config.accessTtlSec + 300) * 1000,
-            }),
+            keyStore,
+            // Replaces the defaults: bearer for APIs, the cookie (CSRF-checked against the web origin).
+            extractors: [fromBearerHeader, fromCookie('access_token', { allowedOrigins: [config.webOrigin] })],
             issuer: config.issuer,
             audience: config.audience,
             accessTokenExpiresIn: config.accessTtlSec,
@@ -73,7 +80,7 @@ export class AppModule {
           }),
         }),
       ],
-      controllers: [AuthController, MeController],
+      controllers: [AuthController, CookieController, MeController, DemoController, AdminController],
       providers: [AuthService],
     };
   }
