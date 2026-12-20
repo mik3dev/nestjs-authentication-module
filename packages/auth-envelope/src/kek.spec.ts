@@ -133,6 +133,23 @@ describe('parseKeyring', () => {
     ]);
   });
 
+  it('reads option fields as own properties only (inherited values are ignored)', () => {
+    const { secretKey, publicKey } = generateKek('xwing');
+    const inherit = (proto: object, own: object): object => Object.assign(Object.create(proto), own);
+    rejects([inherit({ key: randomBytes(32) }, { id: 'a', mode: 'aes-kw', current: true })]);
+    rejects([inherit({ secretKey }, { id: 'x', mode: 'xwing', current: true })]);
+    rejects([inherit({ publicKey }, { id: 'x', mode: 'xwing', current: true })]);
+    rejects([inherit({ id: 'a' }, { mode: 'aes-kw', key: randomBytes(32), current: true })]);
+    rejects([inherit({ mode: 'aes-kw' }, { id: 'a', key: randomBytes(32), current: true })]);
+    rejects([inherit({ current: true }, { id: 'a', mode: 'aes-kw', key: randomBytes(32) })]);
+  });
+
+  it('rejects an X-Wing public key with a non-canonical X25519 part', () => {
+    const pk = Buffer.from(generateKek('xwing').publicKey, 'base64url');
+    pk[1215] = (pk[1215] as number) | 0x80;
+    rejects([{ id: 'x', mode: 'xwing', publicKey: pk, current: true }]);
+  });
+
   it('rejects both secretKey and publicKey, and neither', () => {
     const { secretKey, publicKey } = generateKek('xwing');
     rejects([{ id: 'x', mode: 'xwing', secretKey, publicKey, current: true }]);

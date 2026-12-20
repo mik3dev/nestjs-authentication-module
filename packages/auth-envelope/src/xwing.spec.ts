@@ -82,6 +82,25 @@ describe('X-Wing (draft-connolly-cfrg-xwing-kem-11)', () => {
     expect(() => xwingPublicKey(pk)).toThrow(new RangeError('invalid X-Wing public key'));
   });
 
+  it('rejects a non-canonical X25519 part: top bit of the last byte set', () => {
+    const pk = Buffer.from(xwingKeyPair(randomBytes(32)).publicKey);
+    expect(() => xwingPublicKey(pk)).not.toThrow();
+    pk[1215] = (pk[1215] as number) ^ 0x80;
+    expect(() => xwingPublicKey(pk)).toThrow(new RangeError('invalid X-Wing public key'));
+  });
+
+  it('rejects a non-canonical X25519 part: u >= 2^255 - 19', () => {
+    const p = (1n << 255n) - 19n;
+    // p + 9 reduces to the base point (not low order), so only the range check can refuse it;
+    // p itself reduces to 0. Both encode below 2^255 (top bit clear).
+    for (const u of [p, p + 9n, (1n << 255n) - 1n]) {
+      const pk = Buffer.from(xwingKeyPair(randomBytes(32)).publicKey);
+      const le = Buffer.from(u.toString(16).padStart(64, '0'), 'hex').reverse();
+      le.copy(pk, 1184);
+      expect(() => xwingPublicKey(pk)).toThrow(new RangeError('invalid X-Wing public key'));
+    }
+  });
+
   it('decaps of a ciphertext with a low-order X25519 part throws a constant RangeError', () => {
     const { publicKey, decap } = xwingKeyPair(randomBytes(32));
     const ct = Buffer.from(xwingEncaps(xwingPublicKey(publicKey)).ciphertext);

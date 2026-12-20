@@ -64,25 +64,31 @@ interface Resolved {
   readonly material: Buffer;
 }
 
+/** An own property's value; inherited values read as absent. */
+const own = (o: object, k: string): unknown =>
+  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+
 function resolveKek(input: unknown): Resolved {
   if (typeof input !== 'object' || input === null) return fail();
-  const o = input as Record<string, unknown>;
-  const { id, mode, current } = o;
+  const o = input;
+  const id = own(o, 'id');
+  const mode = own(o, 'mode');
+  const current = own(o, 'current');
   if (typeof id !== 'string' || !ID_RE.test(id)) return fail();
   if (current !== undefined && current !== true) return fail();
   const isCurrent = current === true;
 
   if (mode === 'aes-kw') {
     assertKnownKeys(input, AES_KEYS);
-    const key = keyBytes(o.key, AES_KEY_BYTES);
+    const key = keyBytes(own(o, 'key'), AES_KEY_BYTES);
     return { kek: Object.freeze({ id, mode, key }), current: isCurrent, material: key };
   }
   if (mode !== 'xwing') return fail();
   assertAvailable();
 
-  if ('secretKey' in o) {
+  if (Object.hasOwn(o, 'secretKey')) {
     assertKnownKeys(input, XWING_SECRET_KEYS);
-    const seed = keyBytes(o.secretKey, SEED_BYTES);
+    const seed = keyBytes(own(o, 'secretKey'), SEED_BYTES);
     try {
       const { publicKey, decap } = xwingKeyPair(seed);
       const encap = xwingPublicKey(publicKey);
@@ -96,7 +102,7 @@ function resolveKek(input: unknown): Resolved {
     }
   }
   assertKnownKeys(input, XWING_PUBLIC_KEYS);
-  const publicKey = keyBytes(o.publicKey, PUBLIC_KEY_BYTES);
+  const publicKey = keyBytes(own(o, 'publicKey'), PUBLIC_KEY_BYTES);
   let encap: XWingEncapKey;
   try {
     encap = xwingPublicKey(publicKey);

@@ -84,17 +84,11 @@ function combiner(ssM: Buffer, ssX: Buffer, ctX: Buffer, pkX: Buffer): Buffer {
 export function xwingKeyPair(seed: Uint8Array): XWingKeyPair {
   const s = bytes(seed, SEED_LENGTH, SEED_ERROR);
   const expanded = crypto.createHash('shake256', { outputLength: 96 }).update(s).digest();
+  const mlkemDer = Buffer.concat([MLKEM_PKCS8_PREFIX, expanded.subarray(0, 64)]);
+  const x25519Der = Buffer.concat([X25519_PKCS8_PREFIX, expanded.subarray(64, 96)]);
   try {
-    const mlkem = crypto.createPrivateKey({
-      key: Buffer.concat([MLKEM_PKCS8_PREFIX, expanded.subarray(0, 64)]),
-      format: 'der',
-      type: 'pkcs8',
-    });
-    const x25519 = crypto.createPrivateKey({
-      key: Buffer.concat([X25519_PKCS8_PREFIX, expanded.subarray(64, 96)]),
-      format: 'der',
-      type: 'pkcs8',
-    });
+    const mlkem = crypto.createPrivateKey({ key: mlkemDer, format: 'der', type: 'pkcs8' });
+    const x25519 = crypto.createPrivateKey({ key: x25519Der, format: 'der', type: 'pkcs8' });
     const pkM = rawFromSpki(crypto.createPublicKey(mlkem), MLKEM_SPKI_PREFIX, MLKEM_PUBLIC_LENGTH);
     const pkX = rawFromSpki(crypto.createPublicKey(x25519), X25519_SPKI_PREFIX, X25519_LENGTH);
     return Object.freeze({
@@ -103,16 +97,30 @@ export function xwingKeyPair(seed: Uint8Array): XWingKeyPair {
     });
   } finally {
     expanded.fill(0);
+    mlkemDer.fill(0);
+    x25519Der.fill(0);
   }
 }
 
+// 2^255 - 19, the X25519 field prime.
+const X25519_P = (1n << 255n) - 19n;
+
+/** RFC 7748 canonical u-coordinate: top bit clear and u < p (little-endian). */
+function isCanonicalX25519(raw: Buffer): boolean {
+  if (((raw[X25519_LENGTH - 1] as number) & 0x80) !== 0) return false;
+  const u = BigInt(`0x${Buffer.from(raw).reverse().toString('hex')}`);
+  return u < X25519_P;
+}
+
 /**
- * Imports a 1216-byte X-Wing public key. The ML-KEM part must pass the FIPS 203 import check
- * and the X25519 part must not be a low-order point (a trial ECDH is run).
+ * Imports a 1216-byte X-Wing public key. The ML-KEM part must pass the FIPS 203 import check;
+ * the X25519 part must be canonical (top bit clear, u < 2^255 - 19) and not a low-order point
+ * (a trial ECDH is run).
  */
 export function xwingPublicKey(publicKey: Uint8Array): XWingEncapKey {
   const pk = bytes(publicKey, PUBLIC_KEY_LENGTH, PUBLIC_KEY_ERROR);
   const pkX = Buffer.from(pk.subarray(MLKEM_PUBLIC_LENGTH));
+  if (!isCanonicalX25519(pkX)) throw new RangeError(INVALID_PUBLIC_KEY);
   try {
     const mlkem = crypto.createPublicKey({
       key: Buffer.concat([MLKEM_SPKI_PREFIX, pk.subarray(0, MLKEM_PUBLIC_LENGTH)]),
