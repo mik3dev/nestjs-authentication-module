@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const MESSAGE = '@mik3dev/auth-envelope requires Node >= 24.7.0';
+const MESSAGE = '@mik3dev/auth-envelope requires Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM)';
 
 describe('assertAvailable', () => {
   afterEach(() => {

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
-export const AVAILABILITY_MESSAGE = '@mik3dev/auth-envelope requires Node >= 24.7.0';
+export const AVAILABILITY_MESSAGE =
+  '@mik3dev/auth-envelope requires Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM)';
 
 let available: boolean | undefined;
 

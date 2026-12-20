@@ -12,7 +12,7 @@ Typical use: keep secrets (a JWT signing key, a password pepper, API credentials
 pnpm add @mik3dev/auth-envelope
 ```
 
-Requires **Node >= 24.7.0** (ML-KEM in `node:crypto`). `createEnvelope` and `generateKek('xwing')` throw `@mik3dev/auth-envelope requires Node >= 24.7.0` on an older Node. Dual ESM/CJS.
+Requires **Node >= 24.7.0** with OpenSSL >= 3.5 (ML-KEM in `node:crypto`). `createEnvelope` and `generateKek('xwing')` throw `@mik3dev/auth-envelope requires Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM)` when ML-KEM-768 or `crypto.encapsulate` is missing. Dual ESM/CJS.
 
 ## Generate a KEK
 
