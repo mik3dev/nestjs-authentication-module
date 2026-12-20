@@ -16,7 +16,7 @@ const entryExports = name => ({
 });
 
 // files: { 'index.mjs': code, ... } relative to dist/. Entries index, envelope and password are declared.
-const run = files => {
+const run = (files, exportsOverride) => {
   const dir = mkdtempSync(join(tmpdir(), 'dist-imports-'));
   dirs.push(dir);
   const pkg = {
@@ -27,7 +27,7 @@ const run = files => {
       '@mik3dev/auth-envelope': { optional: true },
       '@mik3dev/auth-password': { optional: true },
     },
-    exports: {
+    exports: exportsOverride ?? {
       '.': entryExports('index'),
       './envelope': entryExports('envelope'),
       './password': entryExports('password'),
@@ -37,7 +37,7 @@ const run = files => {
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
   const all = { 'index.mjs': '', 'index.cjs': '', 'envelope.mjs': '', 'envelope.cjs': '', 'password.mjs': '', 'password.cjs': '', ...files };
   for (const [name, code] of Object.entries(all)) {
-    mkdirSync(join(dir, 'dist'), { recursive: true });
+    mkdirSync(dirname(join(dir, 'dist', name)), { recursive: true });
     writeFileSync(join(dir, 'dist', name), code);
   }
   const result = spawnSync(process.execPath, [script, dir], { encoding: 'utf8' });
@@ -55,6 +55,7 @@ describe('check-dist-imports', () => {
     const r = run({ 'index.mjs': 'import { a } from "@mik3dev/auth-envelope";' });
     assert.equal(r.status, 1);
     assert.match(r.out, /index\.mjs/);
+    assert.match(r.out, /\(entry index\)/);
   });
 
   it('allows the owning entry to import its peer statically', () => {
@@ -129,5 +130,43 @@ describe('check-dist-imports', () => {
     const r = run({ 'index.mjs': 'await import(`${x}`);' });
     assert.equal(r.status, 1);
     assert.match(r.out, /template-literal/);
+  });
+
+  it('checks an exports target in a dist subdirectory', () => {
+    const r = run(
+      { 'sub/x.mjs': 'import x from "left-pad";' },
+      { '.': { import: { default: './dist/sub/x.mjs' } } },
+    );
+    assert.equal(r.status, 1);
+    assert.match(r.out, /left-pad/);
+    assert.match(r.out, /sub[\\/]x\.mjs/);
+  });
+
+  it('reports a missing relative import', () => {
+    const r = run({ 'index.mjs': 'import "./chunk-gone.mjs";' });
+    assert.equal(r.status, 1);
+    assert.match(r.out, /index\.mjs: missing relative import \.\/chunk-gone\.mjs/);
+  });
+
+  it('reports a relative import escaping dist', () => {
+    const r = run({ 'index.mjs': 'import "../package.json";' });
+    assert.equal(r.status, 1);
+  });
+
+  it('falls back to dist/index.mjs and index.cjs when exports has no dist targets', () => {
+    const r = run(
+      { 'index.mjs': 'import x from "left-pad";', 'index.cjs': '' },
+      { './package.json': './package.json' },
+    );
+    assert.equal(r.status, 1);
+    assert.match(r.out, /left-pad/);
+  });
+
+  it('ignores ./package.json in exports', () => {
+    const r = run({ 'index.mjs': 'import x from "dep";' }, {
+      '.': entryExports('index'),
+      './package.json': './package.json',
+    });
+    assert.equal(r.status, 0, r.out);
   });
 });

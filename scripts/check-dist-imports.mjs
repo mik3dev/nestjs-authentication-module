@@ -31,11 +31,11 @@ const templateSpecifier = /(?:import|require)\s*\(\s*`/;
 
 const packageName = id => (id.startsWith('@') ? id.split('/').slice(0, 2) : id.split('/').slice(0, 1)).join('/');
 
-// Every dist/*.mjs / dist/*.cjs the exports map points at (import/require default, any depth),
-// "./package.json" and other non-dist targets ignored.
+// Every .mjs / .cjs file under ./dist/ (any subdirectory depth) the exports map points at;
+// "./package.json", type declarations and other non-dist targets are ignored.
 const collectTargets = (node, out) => {
   if (typeof node === 'string') {
-    if (/^\.\/dist\/[^/]+\.(mjs|cjs)$/.test(node)) out.add(node.slice(2));
+    if (/^\.\/dist\/(?:[^/]+\/)*[^/]+\.(mjs|cjs)$/.test(node)) out.add(node.slice(2));
   } else if (node !== null && typeof node === 'object') {
     for (const value of Object.values(node)) collectTargets(value, out);
   }
@@ -69,8 +69,11 @@ for (const entryFile of entryFiles) {
     }
     for (const [, id] of code.matchAll(relativeSpecifier)) {
       const target = resolve(join(abs, '..'), id);
-      // Stay inside dist; a missing target is not a bare import, tsdown output is trusted here.
-      if (relative(distDir, target).startsWith('..') || !existsSync(target)) continue;
+      // Fail closed: a chunk we cannot read (or one outside dist) is not checked, so report it.
+      if (relative(distDir, target).startsWith('..') || !existsSync(target)) {
+        offenders.push(`${file}: missing relative import ${id}`);
+        continue;
+      }
       queue.push(target);
     }
   }
