@@ -5,6 +5,13 @@ import { LoginThrottlerGuard } from './login-throttler.guard.js';
 import { AuthService } from './auth.service.js';
 import { CredentialsDto, RefreshDto } from './dto.js';
 
+/** Runs every revoke even if one fails (a store error must not skip the others), then rethrows the first. */
+async function revokeAll(revokes: ReadonlyArray<() => Promise<void>>): Promise<void> {
+  const results = await Promise.allSettled(revokes.map((revoke) => revoke()));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
 // Strict mode guarantees `sub`; this only narrows the type.
 function subjectOf(user: JwtPayload): string {
   if (!user.sub) throw new UnauthorizedException();
@@ -45,14 +52,13 @@ export class AuthController {
   @HttpCode(204)
   @Post('logout')
   async logout(@Body() body: RefreshDto, @CurrentUser() user: JwtPayload): Promise<void> {
-    await this.auth.revokeSession(body.refreshToken);
-    await this.auth.revokeAccessToken(user);
+    await revokeAll([() => this.auth.revokeSession(body.refreshToken), () => this.auth.revokeAccessToken(user)]);
   }
 
   @HttpCode(204)
   @Post('logout-all')
   async logoutAll(@CurrentUser() user: JwtPayload): Promise<void> {
-    await this.auth.revokeAllSessions(subjectOf(user));
-    await this.auth.revokeAccessToken(user);
+    const subject = subjectOf(user);
+    await revokeAll([() => this.auth.revokeAllSessions(subject), () => this.auth.revokeAccessToken(user)]);
   }
 }

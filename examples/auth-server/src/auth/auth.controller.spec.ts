@@ -4,7 +4,7 @@ import { createPasswordHasher } from '@mik3dev/auth-password';
 import { AuthenticationService } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type AuthServerConfig, loadAuthServerConfig } from '../config.js';
 import { createApp } from '../create-app.js';
 import { generateDevSecrets } from '../dev-secrets.js';
@@ -37,6 +37,10 @@ describe('auth-server sessions', () => {
   });
   afterAll(async () => {
     await app.close();
+  });
+  // Spies live on the shared app: restore them even when an assertion fails.
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   const signup = (email: string, password = PASSWORD) =>
@@ -98,7 +102,7 @@ describe('auth-server sessions', () => {
       const user = (await users.findByEmail(email))!;
       const auth = app.get(AuthenticationService);
       const issue = auth.issueSession.bind(auth);
-      const spy = vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
+      vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
         const session = await issue(...args);
         await users.setBanned(user.id, true);
         return session;
@@ -106,15 +110,12 @@ describe('auth-server sessions', () => {
       const revokeSession = vi.spyOn(auth, 'revokeSession');
       const revokeAccess = vi.spyOn(auth, 'revokeAccessToken');
       const res = await login(email);
-      spy.mockRestore();
       expect(res.status).toBe(401);
       expect(res.text).not.toMatch(/accessToken|refreshToken/);
       expect(revokeSession).toHaveBeenCalledTimes(1);
       const issued = revokeSession.mock.calls[0]![0];
       expect(revokeAccess).toHaveBeenCalledTimes(1);
       expect((await http.post('/auth/refresh').send({ refreshToken: issued })).status).toBe(401);
-      revokeSession.mockRestore();
-      revokeAccess.mockRestore();
     });
   });
 
@@ -125,7 +126,7 @@ describe('auth-server sessions', () => {
       const user = (await users.findByEmail(email))!;
       const auth = app.get(AuthenticationService);
       const issue = auth.issueSession.bind(auth);
-      const spy = vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
+      vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
         const session = await issue(...args);
         await users.setBanned(user.id, true);
         return session;
@@ -133,13 +134,37 @@ describe('auth-server sessions', () => {
       const revokeSession = vi.spyOn(auth, 'revokeSession').mockRejectedValueOnce(new Error('store down'));
       const revokeAccess = vi.spyOn(auth, 'revokeAccessToken');
       const res = await login(email);
-      spy.mockRestore();
       expect(revokeSession).toHaveBeenCalledTimes(1);
       expect(revokeAccess).toHaveBeenCalledTimes(1);
       expect(res.status).toBe(500);
       expect(res.text).not.toContain('store down');
-      revokeSession.mockRestore();
-      revokeAccess.mockRestore();
+    });
+  });
+
+  describe('logout when a store fails', () => {
+    it('logout still revokes the access token when revokeSession fails, and surfaces the error', async () => {
+      const session = await newSession();
+      const auth = app.get(AuthenticationService);
+      const revokeSession = vi.spyOn(auth, 'revokeSession').mockRejectedValueOnce(new Error('store down'));
+      const revokeAccess = vi.spyOn(auth, 'revokeAccessToken');
+      const res = await http.post('/auth/logout').set(...bearer(session.accessToken)).send({ refreshToken: session.refreshToken });
+      expect(revokeSession).toHaveBeenCalledTimes(1);
+      expect(revokeAccess).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('store down');
+      expect((await http.get('/me').set(...bearer(session.accessToken))).status).toBe(401);
+    });
+
+    it('logout-all still revokes the access token when revokeAllSessions fails, and surfaces the error', async () => {
+      const session = await newSession();
+      const auth = app.get(AuthenticationService);
+      const revokeAll = vi.spyOn(auth, 'revokeAllSessions').mockRejectedValueOnce(new Error('store down'));
+      const revokeAccess = vi.spyOn(auth, 'revokeAccessToken');
+      const res = await http.post('/auth/logout-all').set(...bearer(session.accessToken));
+      expect(revokeAll).toHaveBeenCalledTimes(1);
+      expect(revokeAccess).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(500);
+      expect((await http.get('/me').set(...bearer(session.accessToken))).status).toBe(401);
     });
   });
 
