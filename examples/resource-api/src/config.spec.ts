@@ -22,6 +22,7 @@ describe('loadResourceApiConfig', () => {
     ['ISSUER', 'http://localhost:3000/'],
     ['AUDIENCE', ''],
     ['PORT', '0'],
+    ['PORT', '65536'],
     ['DEV_INSECURE_JWKS', 'true'],
     ['DATABASE_URL', 'mysql://x'],
   ])('rejects invalid %s without echoing it', (name, value) => {

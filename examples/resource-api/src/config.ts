@@ -41,7 +41,7 @@ export function loadResourceApiConfig(env: Env): ResourceApiConfig {
   }
 
   const port = env.PORT === undefined ? 3001 : /^[1-9][0-9]{0,4}$/.test(env.PORT) ? Number(env.PORT) : NaN;
-  if (!Number.isSafeInteger(port)) invalid('PORT');
+  if (!Number.isSafeInteger(port) || port > 65535) invalid('PORT');
   const audience = env.AUDIENCE;
   if (typeof audience !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(audience)) invalid('AUDIENCE');
   const databaseUrl = env.DATABASE_URL;

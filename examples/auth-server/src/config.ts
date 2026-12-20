@@ -36,6 +36,11 @@ function int(env: Env, name: string, fallback: number): number {
   return Number.isSafeInteger(n) ? n : invalid(name);
 }
 
+function port(env: Env, fallback: number): number {
+  const n = int(env, 'PORT', fallback);
+  return n <= 65535 ? n : invalid('PORT');
+}
+
 /** A canonical origin: `new URL(v).origin === v` (no path, trailing slash, userinfo or default port). */
 function origin(env: Env, name: string): string {
   const value = env[name];
@@ -63,7 +68,7 @@ export function loadAuthServerConfig(env: Env): AuthServerConfig {
   if (hibp !== undefined && hibp !== '1' && hibp !== '0') invalid('HIBP');
 
   return {
-    port: int(env, 'PORT', 3000),
+    port: port(env, 3000),
     issuer: origin(env, 'ISSUER'),
     audience: text(env, 'AUDIENCE', /^[\x21-\x7e]{1,128}$/),
     webOrigin: origin(env, 'WEB_ORIGIN'),

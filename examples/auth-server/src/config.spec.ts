@@ -1,6 +1,9 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { createEnvelope, EnvelopeError } from '@mik3dev/auth-envelope';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadAuthServerConfig } from './config.js';
 import { generateDevSecrets, writeDevSecrets } from './dev-secrets.js';
@@ -35,6 +38,7 @@ describe('loadAuthServerConfig', () => {
     ['ISSUER', 'localhost:3000'],
     ['WEB_ORIGIN', 'http://localhost:5173/app'],
     ['PORT', '0'],
+    ['PORT', '65536'],
     ['PORT', '3000.5'],
     ['ACCESS_TTL_SEC', '-1'],
     ['LOGIN_LIMIT', 'abc'],
@@ -88,5 +92,60 @@ describe('writeDevSecrets', () => {
     await writeFile(file, 'KEEP=1\n');
     expect(await writeDevSecrets(file)).toBe(false);
     expect(await readFile(file, 'utf8')).toBe('KEEP=1\n');
+  });
+});
+
+describe('generated sealed values', () => {
+  it('open under their declared contexts only', async () => {
+    const env = await generateDevSecrets();
+    const envelope = createEnvelope({
+      keks: [{ id: env.KEK_ID, mode: 'aes-kw', key: env.KEK, current: true }],
+    });
+    const cases = [
+      [env.SIGNING_KEY_ACTIVE_SEALED, `boot:signing-key:${env.SIGNING_KEY_ACTIVE_KID}`],
+      [env.SIGNING_KEY_NEXT_SEALED, `boot:signing-key:${env.SIGNING_KEY_NEXT_KID}`],
+      [env.PEPPER_SEALED, `boot:password-pepper:${env.PEPPER_ID}`],
+    ] as const;
+    for (const [sealed, context] of cases) {
+      const opened = await envelope.open(sealed, context);
+      expect(opened.byteLength).toBeGreaterThan(0);
+      opened.fill(0);
+      await expect(envelope.open(sealed, `${context}x`)).rejects.toBeInstanceOf(EnvelopeError);
+    }
+  });
+});
+
+describe('writeDevSecrets failures and CLI', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'dev-secrets-'));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it('leaves no temp file behind on success or when the target exists', async () => {
+    const file = join(dir, '.env.local');
+    await writeDevSecrets(file);
+    await writeDevSecrets(file);
+    expect(await readdir(dir)).toEqual(['.env.local']);
+  });
+
+  it('rejects and leaves nothing when the directory is missing', async () => {
+    await expect(writeDevSecrets(join(dir, 'missing', '.env.local'))).rejects.toThrow();
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('CLI writes 0600, prints only the path, and keeps the file on rerun', async () => {
+    const file = join(dir, '.env.local');
+    const run = () =>
+      promisify(execFile)(process.execPath, ['--experimental-strip-types', 'scripts/dev-secrets.ts', file]);
+    const first = await run();
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const content = await readFile(file, 'utf8');
+    const kek = /^KEK=(.+)$/m.exec(content)?.[1] ?? '';
+    expect(kek).not.toBe('');
+    expect(first.stdout).toContain(file);
+    expect(first.stdout + first.stderr).not.toContain(kek);
+    await run();
+    expect(await readFile(file, 'utf8')).toBe(content);
   });
 });

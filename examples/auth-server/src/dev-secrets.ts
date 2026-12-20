@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { link, open, unlink } from 'node:fs/promises';
 import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
 import { importKey } from '@mik3dev/nestjs-auth';
 
@@ -40,20 +40,27 @@ export async function generateDevSecrets(): Promise<Record<string, string>> {
   }
 }
 
-/** Writes the secrets to `file` (mode 0600) only when it does not exist. Returns whether it wrote. */
+/**
+ * Writes the secrets to `file` (mode 0600) only when it does not exist. Returns whether it wrote.
+ * The content goes to a temp file first and is hard-linked into place (link fails with EEXIST, so
+ * an existing file is never overwritten and a failed write never leaves a partial target).
+ */
 export async function writeDevSecrets(file: string): Promise<boolean> {
   const secrets = await generateDevSecrets();
-  let handle;
+  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    handle = await open(file, 'wx', 0o600);
+    const handle = await open(tmp, 'wx', 0o600);
+    try {
+      await handle.writeFile(`${Object.entries(secrets).map(([k, v]) => `${k}=${v}`).join('\n')}\n`);
+    } finally {
+      await handle.close();
+    }
+    await link(tmp, file);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw error;
-  }
-  try {
-    await handle.writeFile(`${Object.entries(secrets).map(([k, v]) => `${k}=${v}`).join('\n')}\n`);
   } finally {
-    await handle.close();
+    await unlink(tmp).catch(() => undefined);
   }
-  return true;
 }
