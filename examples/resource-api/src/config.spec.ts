@@ -18,6 +18,17 @@ describe('loadResourceApiConfig', () => {
     expect(loadResourceApiConfig({ ...env, DEV_INSECURE_JWKS: '1' }).devInsecureJwks).toBe(true);
   });
 
+  it('allows http under DEV_INSECURE_JWKS only for a loopback host', () => {
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+      const env = { ...base, JWKS_URL: `http://${host}:3000/.well-known/jwks.json`, DEV_INSECURE_JWKS: '1' };
+      expect(loadResourceApiConfig(env).devInsecureJwks).toBe(true);
+    }
+    for (const host of ['issuer.example', '10.0.0.5', 'localhost.evil.example', '127.0.0.1.nip.io']) {
+      const env = { ...base, JWKS_URL: `http://${host}/.well-known/jwks.json`, DEV_INSECURE_JWKS: '1' };
+      expect(() => loadResourceApiConfig(env)).toThrow(/^invalid config: JWKS_URL$/);
+    }
+  });
+
   it('reads the revocation reader URL from REVOCATION_DATABASE_URL', () => {
     const url = 'postgres://resource_api:x@127.0.0.1:5432/postgres';
     expect(loadResourceApiConfig({ ...base, REVOCATION_DATABASE_URL: url }).revocationDatabaseUrl).toBe(url);

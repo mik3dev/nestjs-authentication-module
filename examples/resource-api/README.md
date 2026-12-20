@@ -20,7 +20,7 @@ Nest 12 app that **only validates** tokens (`AuthenticationClientModule`), using
 | `ISSUER` | required | must equal auth-server's (`http://localhost:3000`) |
 | `AUDIENCE` | required | must equal auth-server's (`example-api`) |
 | `JWKS_URL` | required | `https` only, unless `DEV_INSECURE_JWKS=1` |
-| `DEV_INSECURE_JWKS` | `0` | **dev-only**: allows an `http://` JWKS URL. Production uses https and leaves it unset |
+| `DEV_INSECURE_JWKS` | `0` | **dev-only**: allows an `http://` JWKS URL on a loopback host only (`localhost`, `127.0.0.1`, `[::1]`; any other http host is `invalid config: JWKS_URL`). Production uses https and leaves it unset |
 | `PORT` | `3001` | |
 | `REVOCATION_DATABASE_URL` | unset = memory | the reader role's URL (`SELECT` on `revoked_jtis` only, set up by auth-server's migration, see [../README.md](../README.md#run-it-on-postgres)); the denylist is then the issuer's. No migration here: boot fails with `revocation store unavailable` if the table cannot be read |
 | `DATABASE_URL` | must be unset | the issuer's owner URL: refused (`invalid config: DATABASE_URL`) so a shared shell cannot hand this app issuer-equivalent DB power |
@@ -61,7 +61,7 @@ A handshake **without** a token still connects (guards do not run on `handleConn
 - **Revocation**: in memory this app has its own denylist, so an access token logged out on auth-server is still accepted here until `exp`. With `REVOCATION_DATABASE_URL` this app reads the issuer's denylist (read-only role) and it is rejected here too. Separate resource servers or a cluster need a shared store.
 - **Ban** is not seen here (no users DB): a banned user's already-issued access token works until `exp`. Keep the access TTL short.
 - **JWKS cache vs rotation**: the client caches the JWKS (stale-while-revalidate after 10 min, fails closed after 1 h without a refresh). Rotate no faster than every 15 minutes.
-- **`DEV_INSECURE_JWKS=1`** is for local http only.
+- **`DEV_INSECURE_JWKS=1`** is for local http only, and enforced: with it, an http JWKS URL must name a loopback host, so a leaked flag cannot fetch keys in clear over a network.
 - **socket.io**: the token is in the handshake, never a cookie, so a cross-site page holds no ambient credentials; CORS does not apply to the websocket transport.
 - **Bodies**: JSON only, 10 kb cap, `__proto__` / `constructor` / `prototype` keys refused by the parser, constant `{"message":"invalid request"}` for every parser error (400 / 413 / 415). `X-Powered-By` is off.
 - Behind a reverse proxy, if you add per-IP limits (this app has none), set `app.set('trust proxy', <hop count | proxy CIDR>)`, never `true` (the client controls the left-most `X-Forwarded-For` entry).

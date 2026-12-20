@@ -25,6 +25,8 @@ function origin(value: string | undefined, name: string): string {
   return invalid(name);
 }
 
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 export function loadResourceApiConfig(env: Env): ResourceApiConfig {
   const flag = env.DEV_INSECURE_JWKS;
   if (flag !== undefined && flag !== '1' && flag !== '0') invalid('DEV_INSECURE_JWKS');
@@ -37,7 +39,9 @@ export function loadResourceApiConfig(env: Env): ResourceApiConfig {
     invalid('JWKS_URL');
   }
   const secure = jwks?.protocol === 'https:';
-  if (!jwks || jwks.username || jwks.password || !(secure || (devInsecureJwks && jwks.protocol === 'http:'))) {
+  // Plain http only to this machine: a leaked dev flag must not let a network MITM swap the keys.
+  const loopbackHttp = jwks?.protocol === 'http:' && LOOPBACK.has(jwks.hostname);
+  if (!jwks || jwks.username || jwks.password || !(secure || (devInsecureJwks && loopbackHttp))) {
     invalid('JWKS_URL');
   }
 
