@@ -342,6 +342,44 @@ describe('options', () => {
     expect(() => createPasswordHasher({ peppers })).toThrow(new Error('invalid password hasher options'));
   });
 
+  it('takes the pepper length from the internal slot, not an overridable byteLength / length', () => {
+    const short = Object.defineProperties(new Uint8Array(1).fill(1), {
+      byteLength: { value: 64 },
+      length: { value: 64 },
+    });
+    expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: short }] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+    // A real 32-byte secret with a lying (small) length still works: the slot is what counts.
+    const lying = Object.defineProperties(secret(1), { byteLength: { value: 1 }, length: { value: 1 } });
+    expect(() => createPasswordHasher({ peppers: [{ id: 'p1', secret: lying }] })).not.toThrow();
+  });
+
+  it('maps a revoked Proxy or a throwing getPrototypeOf trap to the constant message', () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const protoTrap = new Proxy(secret(1), {
+      getPrototypeOf() {
+        throw new Error('trap detail');
+      },
+    });
+    for (const options of [
+      [],
+      revoked(),
+      { peppers: revoked() },
+      { peppers: [revoked()] },
+      { peppers: [{ id: 'p1', secret: revoked() }] },
+      { peppers: [{ id: 'p1', secret: protoTrap }] },
+    ]) {
+      expect(() => createPasswordHasher(options as never)).toThrow(
+        new Error('invalid password hasher options'),
+      );
+    }
+  });
+
   it('maps a throwing ownKeys trap to the constant message', () => {
     const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
     expect(() => createPasswordHasher(trap)).toThrow(new Error('invalid password hasher options'));
