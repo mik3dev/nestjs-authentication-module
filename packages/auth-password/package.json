@@ -54,7 +54,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run --coverage",
-    "check:package": "publint && attw --pack . --profile node16 && node ../../scripts/check-dist-imports.mjs .",
+    "check:package": "publint && attw --pack . && node ../../scripts/check-dist-imports.mjs .",
     "prepack": "cp ../../LICENSE ."
   },
   "devDependencies": {

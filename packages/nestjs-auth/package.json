@@ -27,6 +27,16 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.cts",
+  "typesVersions": {
+    "*": {
+      "envelope": [
+        "./dist/envelope.d.cts"
+      ],
+      "password": [
+        "./dist/password.d.cts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "import": {
@@ -75,7 +85,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run --coverage",
-    "check:package": "publint && attw --pack . --profile node16 && node ../../scripts/check-dist-imports.mjs .",
+    "check:package": "publint && attw --pack . && node ../../scripts/check-dist-imports.mjs .",
     "prepack": "cp ../../LICENSE ."
   },
   "dependencies": {
