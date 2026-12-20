@@ -431,6 +431,10 @@ pnpm add @mik3dev/auth-envelope @mik3dev/auth-password
 
 Both modules are global (inject them anywhere without `imports`) and can be registered once per application, like the auth modules.
 
+Types resolve under `moduleResolution` `node16` / `nodenext` / `bundler` and also under classic `node` (node10), through `typesVersions`; no extra TypeScript setting is needed.
+
+Keep **one copy** of `@mik3dev/auth-envelope` in the dependency tree (dedupe the peer). With two copies, `instanceof EnvelopeError` across them is false. Detect an open failure by `err.message === 'envelope open failed'`, or, with a single copy, by `instanceof EnvelopeError` using the class re-exported from `@mik3dev/nestjs-auth/envelope`.
+
 ### `EnvelopeModule`
 
 `EnvelopeModule.register({ keks })` or `EnvelopeModule.registerAsync({ imports?, inject?, useFactory })` provides the frozen `Envelope` from `createEnvelope` under the `ENVELOPE` token (`@InjectEnvelope()` is `@Inject(ENVELOPE)`). Options are validated by `createEnvelope` (constant `invalid envelope options`); see [`@mik3dev/auth-envelope`](../auth-envelope) for KEK modes, rotation (`needsRewrap` / `rewrap`) and contexts.
@@ -447,7 +451,52 @@ EnvelopeModule.registerAsync({
 });
 ```
 
-Return the KEK bytes un-zeroed: `createEnvelope` copies them when the module is built, so a `finally { key.fill(0) }` in the factory would run first and leave an all-zero KEK (rejected as `invalid envelope options`). After `createEnvelope` has copied them, `registerAsync` zeroes every `Buffer` / `Uint8Array` `key` / `secretKey` in the factory's result (never `publicKey`), also when boot fails, so never return a long-lived or cached buffer you still need. `register()` never mutates its input.
+Return the KEK bytes un-zeroed: `createEnvelope` copies them when the module is built, so a `finally { key.fill(0) }` in the factory would run first and leave an all-zero KEK (rejected as `invalid envelope options`). After `createEnvelope` has copied them, `registerAsync` zeroes every `Buffer` / `Uint8Array` `key` / `secretKey` in the factory's result (never `publicKey`), also when boot fails and also for arrays from another realm (`vm` context). `register()` never mutates its input.
+
+`registerAsync({ zeroSecrets })` (default `true`; anything but a boolean fails boot with `invalid envelope options` before your factory runs): `false` leaves the factory result untouched. Set it to `false`, or return a fresh copy (`Buffer.from(buf)`), when the factory returns a buffer that something else keeps using: a `ConfigService` value, a `useValue` constant or a cached `Buffer` would otherwise be zeroed under it after boot. Only byte inputs are zeroed: a string KEK (for example base64url) is immutable and is never zeroed, so prefer `Buffer` / `Uint8Array` inputs.
+
+If your factory throws after it has opened a secret (for example a second `open()` fails), the opened buffers never reach the module and are not zeroed. Open last, or catch, zero and rethrow:
+
+```ts
+useFactory: async (envelope: Envelope) => {
+  const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1');
+  try {
+    const other = await envelope.open(process.env.OTHER_SEALED!, 'boot:other:v1'); // may throw
+    return { /* ... uses pepper and other ... */ };
+  } catch (err) {
+    pepper.fill(0);
+    throw err;
+  }
+},
+```
+
+#### Threat model
+
+`ENVELOPE` is a global provider. Any module in the app, including third-party ones (`ModuleRef.get(ENVELOPE, { strict: false })`), can call `open()` on anything sealed by this keyring if it knows the context string, and the KEKs stay in process memory for the life of the app. Sealing protects values at rest (env, config, database), not against code running in your process.
+
+- Never pass request-controlled sealed values or contexts to `open()`: that turns the keyring into a decryption oracle for whoever can send requests.
+- Use purpose-prefixed contexts so one purpose cannot be opened as another: `boot:signing-key:main` for boot secrets, `data:<table>.<col>` for row data, and so on. The context is bound into the AAD, so a value sealed for `data:users.totp` does not open under `boot:signing-key:main`.
+- If the runtime does not need the boot KEK, open boot secrets with a local `createEnvelope` inside the factory and keep that KEK out of `EnvelopeModule`, so nothing else in the process can reach it:
+
+```ts
+import { createEnvelope } from '@mik3dev/auth-envelope';
+
+AuthenticationModule.registerAsync({
+  useFactory: async () => {
+    const boot = createEnvelope({
+      keks: [{ id: 'boot', mode: 'aes-kw', key: await loadBootKek(), current: true }],
+    });
+    const key = await boot.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
+    try {
+      return { keys: [{ privateKey: key.toString('utf8') }], issuer: 'https://auth.example.com', audience: 'api' };
+    } finally {
+      key.fill(0);
+    }
+  },
+});
+```
+
+`boot` is local to the factory and unreachable from DI once it returns. `EnvelopeModule` then holds only the KEKs the application needs at runtime.
 
 #### Sealed issuer signing key
 
@@ -460,7 +509,7 @@ import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 AuthenticationModule.registerAsync({
   inject: [ENVELOPE],
   useFactory: async (envelope: Envelope) => {
-    const key = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'signing-key:main');
+    const key = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
     try {
       return {
         keys: [{ privateKey: key.toString('utf8') }],
@@ -498,7 +547,9 @@ Sealing protects the key at rest (in env vars, config or a database), not in mem
 
 Prefer `registerAsync` for peppers: `register()` keeps your options object (the pepper bytes) alive in a closure for the life of the app. It is never a DI provider, but the factory form lets the pepper come from your secret manager (or `ENVELOPE`) at boot instead of a module-level constant.
 
-Open the sealed pepper in the `registerAsync` factory and **return the opened buffer without zeroing it yourself**: a `finally { secret.fill(0) }` in the factory runs before the hasher copies it, and the app would hash with an all-zero pepper (`@mik3dev/auth-password` rejects an all-zero pepper, so boot fails instead). After the hasher copies them, the module zeroes every `Buffer` / `Uint8Array` pepper secret in the factory's result, also when boot fails, so never return a long-lived or cached buffer you still need. `register()` never mutates its input.
+Open the sealed pepper in the `registerAsync` factory and **return the opened buffer without zeroing it yourself**: a `finally { secret.fill(0) }` in the factory runs before the hasher copies it, and the app would hash with an all-zero pepper (`@mik3dev/auth-password` rejects an all-zero pepper, so boot fails instead). After the hasher copies them, the module zeroes every `Buffer` / `Uint8Array` pepper secret in the factory's result (also arrays from another realm), also when boot fails. `register()` never mutates its input.
+
+`registerAsync({ zeroSecrets })` works as on `EnvelopeModule`: default `true`, a non-boolean fails boot with `invalid password module options` before your factory runs, and `false` leaves the factory result untouched. Set `false` (or return a fresh copy) when the buffer comes from a `ConfigService`, a `useValue` constant or a cache that is used again, or it is zeroed under you. A string pepper is never zeroed; prefer byte inputs. If the factory throws after `open()`, zero the opened buffer yourself (open last, or catch, zero, rethrow; see the example under `EnvelopeModule`).
 
 ```ts
 import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
@@ -511,7 +562,7 @@ PasswordModule.registerAsync({
       peppers: [
         {
           id: 'p1',
-          secret: await envelope.open(process.env.PEPPER_SEALED!, 'password-pepper:p1'),
+          secret: await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1'),
           current: true,
         },
       ],
@@ -522,10 +573,19 @@ PasswordModule.registerAsync({
 
 #### Login
 
+A login endpoint is a password-guessing target and an argon2 CPU sink. Argon2 concurrency is bounded app-wide (one semaphore shared by every `hash` / `verify`), so an unthrottled `/login` can starve signup and password verification for everyone. Throttle it (`@nestjs/throttler`: per IP, plus per-account backoff or lockout), validate the body with bounds, and cap the request body size.
+
 ```ts
 import { Body, Controller, Post, UnauthorizedException } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 import { AuthenticationService, Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
+
+class LoginDto {
+  @IsString() @MinLength(3) @MaxLength(254) email!: string;
+  @IsString() @MaxLength(1024) password!: string; // the hasher refuses > 1024 UTF-8 bytes
+}
 
 @Controller()
 export class LoginController {
@@ -536,8 +596,9 @@ export class LoginController {
   ) {}
 
   @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } }) // per IP; add per-account backoff / lockout in your store
   @Post('login')
-  async login(@Body() body: { email: string; password: string }) {
+  async login(@Body() body: LoginDto) {
     const user = await this.users.findByEmail(body.email);
     if (!user) {
       // Same argon2 cost as a real verify: the response time does not reveal unknown accounts.
@@ -552,7 +613,16 @@ export class LoginController {
 }
 ```
 
-Validate `body` at the boundary (for example with a `ValidationPipe`) so `email` and `password` are strings before they reach the service.
+Wire it once at the app level:
+
+```ts
+// AppModule: ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]) and { provide: APP_GUARD, useClass: ThrottlerGuard }
+// main.ts
+app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+app.useBodyParser('json', { limit: '10kb' }); // NestExpressApplication
+```
+
+Behind a proxy, key the throttler on the real client IP (`trust proxy` and a `ThrottlerGuard` subclass overriding `getTracker`). For per-account limits, track failures by account id in a shared store (Redis), not only per IP, so a botnet cannot rotate IPs against one account.
 
 ## Validation
 

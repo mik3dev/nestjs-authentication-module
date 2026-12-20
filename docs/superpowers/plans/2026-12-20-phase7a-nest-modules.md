@@ -47,7 +47,7 @@
   - `envelope` entry statically importing `@mik3dev/auth-envelope` → exit 0.
   - `password` entry importing `@mik3dev/auth-envelope` statically → exit 1.
   - `index` importing `./chunk-x.mjs` which statically imports `@mik3dev/auth-password` → exit 1 (shared chunk).
-  - existing behaviour kept: undeclared bare import → exit 1; optional peer via `import()` from `index` → exit 0; template-literal specifier → exit 1.
+  - existing behaviour kept: undeclared bare import → exit 1; optional peer via `import()` from `index` → exit 0 (superseded: an owned peer (`@mik3dev/auth-envelope`, `@mik3dev/auth-password`) is forbidden outside its owning entry even as a dynamic `import()`, with the owner map in the package's `x-dist-import-owners`; only other optional peers such as `@nestjs/websockets` stay dynamic-only); template-literal specifier → exit 1.
 - [ ] **Step 2:** `node --test scripts/` → FAIL (new cases).
 - [ ] **Step 3:** Implement: read entries from `exports` (each `import.default` / `require.default`), walk relative specifiers per entry, apply the owner map. Keep the existing regexes.
 - [ ] **Step 4:** `node --test scripts/` → PASS; `pnpm --filter @mik3dev/auth-crypto check:package` and the other three still print `dist imports: all declared` (after `pnpm build`).

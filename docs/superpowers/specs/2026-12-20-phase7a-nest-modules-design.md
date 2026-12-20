@@ -1,6 +1,6 @@
 # Phase 7a: `EnvelopeModule` and `PasswordModule` for NestJS
 
-Status: draft for review (2026-12-20). Parent: `docs/specs/2026-12-13-revamp-design.md` §9 phase 7. Phase 7 is split: **7a** Nest modules (this doc), **7b** example app + e2e of every flow, **7c** docs + release tooling (Changesets, Trusted Publishing) without publishing.
+Status: implemented (2026-12-20). Parent: `docs/specs/2026-12-13-revamp-design.md` §9 phase 7. Phase 7 is split: **7a** Nest modules (this doc), **7b** example app + e2e of every flow, **7c** docs + release tooling (Changesets, Trusted Publishing) without publishing.
 
 ## 1. Intent
 
@@ -55,6 +55,7 @@ EnvelopeModule.registerAsync({ imports?, inject?, useFactory: (...deps) => Envel
 ```
 - Provides `ENVELOPE` (exported Symbol token) = the frozen `Envelope` from `createEnvelope(options)`; `@InjectEnvelope()` is `@Inject(ENVELOPE)`.
 - `global: true`, single registration. Options are passed straight to `createEnvelope`, which already validates (constant `invalid envelope options`) and gates the runtime; the module adds no second validation, only the "options must be an object" check `registerAsync` needs.
+- `registerAsync` also takes `zeroSecrets?: boolean` (default `true`): after `createEnvelope` copies the KEKs, every Buffer / Uint8Array `key` / `secretKey` of the factory result is zeroed, also on boot failure. `false` leaves the factory result untouched (use it, or return a fresh copy, for a `ConfigService` / `useValue` / cached buffer). Non-boolean fails boot with `invalid envelope options` before the factory runs. Strings are never zeroed.
 - Composition with the issuer (the documented pattern):
 ```ts
 AuthenticationModule.registerAsync({
@@ -80,6 +81,7 @@ PasswordModule.registerAsync({ imports?, inject?, useFactory })
   - `verifyAndRehash(hash, password)` → `{ ok: boolean; newHash?: string }`: verify, and when ok and `needsRehash`, return a fresh hash for the app to store (the common login path; the app persists it).
 - `breachCheck`: default **off** (no network call unless asked); `{}` enables HIBP with its defaults (fail-open); options pass through to `hibpBreachChecker`.
 - Peppers through `registerAsync` + `inject: [ENVELOPE]`: open the sealed pepper inside the factory and return the opened buffer in `hasher.peppers` **without zeroing it** (zeroing in the factory's `finally` runs before the hasher copies it, so the app would hash with an all-zero pepper). After `createPasswordHasher` has copied them, the module zeroes (best effort) every Buffer / Uint8Array `peppers[i].secret` in the factory's result. `register()` never mutates caller input. Defense in depth: `createPasswordHasher` rejects an all-zero pepper secret. (Builder ruling during 7a Task 3.)
+- `registerAsync` also takes `zeroSecrets?: boolean` (default `true`): `false` skips the pepper zeroing above and leaves the factory result untouched; non-boolean fails boot with `invalid password module options` before the factory runs.
 - Policy options are snapshotted at boot and validated with one `checkPassword` call without the breach checker (no network); `breachCheck` builds its `hibpBreachChecker` once at boot.
 - `global: true`, single registration. Validation is delegated to the `auth-password` factories (constant messages); the module rejects unknown top-level keys (`hasher`, `policy`, `breachCheck` only), own properties only, like the rest of the codebase.
 - The resolved options object (which holds the pepper) is not kept as a provider after the service is built (anti-goal: plaintext reachable from DI). `registerAsync` resolves options inside the same factory that builds the service.
