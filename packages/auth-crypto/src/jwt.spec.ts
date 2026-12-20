@@ -120,13 +120,16 @@ describe('signJwt', () => {
 });
 
 describe('verifyJwt', () => {
-  it.each(SIGNING_ALGORITHMS.filter(a => a !== 'ML-DSA-65' || ML_DSA_SUPPORTED))('verifyJwt: round-trips for %s', async alg => {
-    const key = await keyFor(alg);
-    const token = await sign(key);
-    const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
-    expect(payload.sub).toBe('u1');
-    expect(payload.iss).toBe(ISS);
-  });
+  it.each(SIGNING_ALGORITHMS.filter(a => a !== 'ML-DSA-65' || ML_DSA_SUPPORTED))(
+    'verifyJwt: round-trips for %s',
+    async alg => {
+      const key = await keyFor(alg);
+      const token = await sign(key);
+      const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
+      expect(payload.sub).toBe('u1');
+      expect(payload.iss).toBe(ISS);
+    },
+  );
 
   it('verifyJwt: requires sub and exp', async () => {
     const key = await keyFor('Ed25519');
@@ -402,12 +405,16 @@ describe('typ', () => {
 describe('ML-DSA-65 tokens', () => {
   it.runIf(ML_DSA_SUPPORTED)('signs and verifies an ML-DSA-65 token', async () => {
     const key = await keyFor('ML-DSA-65');
-    const token = await signJwt(key, { sub: 'u1' }, {
-      issuer: ISS,
-      audience: AUD,
-      expiresIn: 60,
-      typ: 'at+jwt',
-    });
+    const token = await signJwt(
+      key,
+      { sub: 'u1' },
+      {
+        issuer: ISS,
+        audience: AUD,
+        expiresIn: 60,
+        typ: 'at+jwt',
+      },
+    );
     expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'ML-DSA-65', typ: 'at+jwt' });
     const payload = await verifyJwt(token, localKeyResolver([key]), opts(key));
     expect(payload.sub).toBe('u1');
@@ -420,7 +427,15 @@ describe('ML-DSA-65 tokens', () => {
     // Same kid, Ed25519 key: the header alg must not select the verification algorithm.
     const forgedKey = { ...edKey, kid: mlKey.kid } as ManagedKey;
     await expect(
-      verifyJwt(token, localKeyResolver([forgedKey]), opts(mlKey, { algorithms: SIGNING_ALGORITHMS })),
-    ).rejects.toBeInstanceOf(TokenError);
+      verifyJwt(
+        token,
+        localKeyResolver([forgedKey]),
+        opts(mlKey, { algorithms: SIGNING_ALGORITHMS }),
+      ),
+    ).rejects.toMatchObject({
+      name: 'TokenError',
+      // bind() throws a bare TokenError (no specific cause), not a jose or typ/key-resolution error.
+      cause: { name: 'TokenError' },
+    });
   });
 });

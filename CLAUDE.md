@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4 and 5 (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators) are done.
+pnpm monorepo for `@mik3dev/nestjs-auth` (alpha, renamed from `nestjs-authentication-module`): JWT auth for NestJS 11 **and** 12. The design and roadmap live in `docs/specs/2026-12-13-revamp-design.md`, and the per-phase plans are in `docs/superpowers/plans/`. Phases 1, 1.5, 2, 3, 4, 5 and 6a (jose, KeyStore, Ed25519 default, kid rotation, native guards, `typ` separation, opaque rotating refresh tokens, revocation, Nest DX: default-on global guard, `@Public` / `@Roles` / `@Scopes` / `@RequireAmr`, cookie extractor with CSRF, `validateUser`, `@CurrentUser` over HTTP / GraphQL / socket.io; phase 5: `@mik3dev/auth-password`, native argon2id hashing, policy, HIBP, generators; phase 6a: ML-DSA-65 opt-in signing, accepted by default when verifying) are done.
 
 ## Commands
 

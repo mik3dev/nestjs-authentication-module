@@ -3,6 +3,7 @@ import { KeyError } from './errors';
 
 function probe(): boolean {
   try {
+    // @types/node lacks ml-dsa-65 in the generateKeyPair overloads
     generateKeyPairSync('ml-dsa-65' as never);
     return true;
   } catch {

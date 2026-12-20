@@ -31,6 +31,7 @@ export function rsaPem(modulusLength: number): PemPair {
 
 /** ML-DSA-65 pair; only call where ML_DSA_SUPPORTED (Node >= 24.7). */
 export function mlDsaPem(): PemPair {
+  // @types/node lacks ml-dsa-65 in the generateKeyPair overloads
   return generateKeyPairSync('ml-dsa-65' as never, {
     publicKeyEncoding: { type: 'spki', format: 'pem' },
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },

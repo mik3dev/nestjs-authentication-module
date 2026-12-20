@@ -589,10 +589,18 @@ describe('RemoteJwks', () => {
 
     it.runIf(ML_DSA_SUPPORTED)('skips a JWKS entry carrying priv', async () => {
       const { jwk } = await mlDsaJwk('m1');
-      const { remote } = await setup([{ ...jwk, priv: 'AAAA' }]);
+      const edSigner = await importKey({ privateKey: ed25519Pem().privateKey, kid: 'k1' });
+      const sibling = { ...edSigner.publicJwk, kid: 'k1' } as PublicJwkJson;
+      // `priv: 'AAAA'` is intentionally not a valid key: the entry is skipped by the private-member check.
+      const { remote } = await setup([{ ...jwk, priv: 'AAAA' }, sibling]);
+      // Per-entry skip: the valid sibling still resolves, the priv entry's kid is unknown.
+      const token = await signJwt(edSigner, { sub: 'u1' }, { ...claimsOptions, expiresIn: 60 });
+      await expect(
+        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['Ed25519'] }),
+      ).resolves.toMatchObject({ sub: 'u1' });
       await expect(remote.resolver(header('m1', 'ML-DSA-65'))).rejects.toMatchObject({
         name: 'TokenError',
-        cause: { name: 'JwksUnavailable' },
+        cause: { name: 'UnknownKid' },
       });
     });
 

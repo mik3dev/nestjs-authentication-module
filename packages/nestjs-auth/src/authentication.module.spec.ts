@@ -374,14 +374,19 @@ describe('AuthenticationModule global guard', () => {
   });
 
   it('globalGuard: false leaves routes open', async () => {
-    await withApp([AuthenticationModule.register({ ...serverOptions, globalGuard: false })], async app => {
-      await request(app.getHttpServer()).get('/plain').expect(200);
-    });
+    await withApp(
+      [AuthenticationModule.register({ ...serverOptions, globalGuard: false })],
+      async app => {
+        await request(app.getHttpServer()).get('/plain').expect(200);
+      },
+    );
   });
 
   it('registerAsync factory returning globalGuard: false leaves routes open', async () => {
     const imports = [
-      AuthenticationModule.registerAsync({ useFactory: () => ({ ...serverOptions, globalGuard: false }) }),
+      AuthenticationModule.registerAsync({
+        useFactory: () => ({ ...serverOptions, globalGuard: false }),
+      }),
     ];
     await withApp(imports, async app => {
       await request(app.getHttpServer()).get('/plain').expect(200);
@@ -411,9 +416,17 @@ describe('AuthenticationModule global guard', () => {
   it('warns once for a CSRF cookie extractor without allowedOrigins, not otherwise', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const cookieWarnings = () =>
-      warn.mock.calls.filter(([m]) => String(m).startsWith('Cookie extractor without allowedOrigins'));
+      warn.mock.calls.filter(([m]) =>
+        String(m).startsWith('Cookie extractor without allowedOrigins'),
+      );
     await withApp(
-      [AuthenticationModule.register({ ...serverOptions, globalGuard: false, extractors: [fromCookie('at')] })],
+      [
+        AuthenticationModule.register({
+          ...serverOptions,
+          globalGuard: false,
+          extractors: [fromCookie('at')],
+        }),
+      ],
       async () => undefined,
     );
     expect(cookieWarnings()).toEqual([
@@ -438,28 +451,69 @@ describe('AuthenticationModule global guard', () => {
     expect(cookieWarnings()).toHaveLength(0);
   });
 
-  it.runIf(ML_DSA_SUPPORTED)('warns for an ML-DSA-65 issuer key with a cookie extractor, not for Ed25519', async () => {
-    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    const mlDsaWarnings = () =>
-      warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens are about 4.5 KB'));
-    const keyStore = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 1000 });
-    const opts = {
-      issuer: serverOptions.issuer,
-      audience: serverOptions.audience,
-      accessTokenExpiresIn: serverOptions.accessTokenExpiresIn,
-      refreshTokenExpiresIn: serverOptions.refreshTokenExpiresIn,
-      globalGuard: false, extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
-    };
-    await withApp([AuthenticationModule.register({ ...opts, keyStore })], async () => undefined);
-    expect(mlDsaWarnings()).toEqual([
-      [
-        'ML-DSA-65 access tokens are about 4.5 KB, above the 4096-byte cookie limit; prefer the Authorization header',
-      ],
-    ]);
-    warn.mockClear();
-    await withApp([AuthenticationModule.register({ ...opts, keys: serverOptions.keys })], async () => undefined);
-    expect(mlDsaWarnings()).toHaveLength(0);
-  });
+  it.runIf(ML_DSA_SUPPORTED)(
+    'warns for an ML-DSA-65 issuer key with a cookie extractor, not for Ed25519',
+    async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const mlDsaWarnings = () =>
+        warn.mock.calls.filter(([m]) =>
+          String(m).startsWith('ML-DSA-65 access tokens are about 4.5 KB'),
+        );
+      const keyStore = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 1000 });
+      const opts = {
+        issuer: serverOptions.issuer,
+        audience: serverOptions.audience,
+        accessTokenExpiresIn: serverOptions.accessTokenExpiresIn,
+        refreshTokenExpiresIn: serverOptions.refreshTokenExpiresIn,
+        globalGuard: false,
+        extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
+      };
+      await withApp([AuthenticationModule.register({ ...opts, keyStore })], async () => undefined);
+      expect(mlDsaWarnings()).toEqual([
+        [
+          'ML-DSA-65 access tokens are about 4.5 KB, above the 4096-byte cookie limit; prefer the Authorization header',
+        ],
+      ]);
+      warn.mockClear();
+      await withApp(
+        [AuthenticationModule.register({ ...opts, keys: serverOptions.keys })],
+        async () => undefined,
+      );
+      expect(mlDsaWarnings()).toHaveLength(0);
+    },
+  );
+
+  it.runIf(ML_DSA_SUPPORTED)(
+    'boots without the ML-DSA cookie warning when the best-effort key lookup throws',
+    async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const inner = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 1000 });
+      // createKeyStore reads getVerificationKeys twice (assertKeyStore, logKeyWarnings);
+      // the third read is onModuleInit's best-effort one.
+      let calls = 0;
+      const keyStore: KeyStore = {
+        getActiveSigningKey: () => inner.getActiveSigningKey(),
+        getVerificationKeys: async () => {
+          calls += 1;
+          if (calls > 2) throw new Error('store down');
+          return inner.getVerificationKeys();
+        },
+      };
+      const opts = {
+        issuer: serverOptions.issuer,
+        audience: serverOptions.audience,
+        accessTokenExpiresIn: serverOptions.accessTokenExpiresIn,
+        refreshTokenExpiresIn: serverOptions.refreshTokenExpiresIn,
+        globalGuard: false,
+        extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
+      };
+      await withApp([AuthenticationModule.register({ ...opts, keyStore })], async () => undefined);
+      expect(calls).toBe(3);
+      expect(
+        warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens')),
+      ).toHaveLength(0);
+    },
+  );
 
   it('does not warn for the client module', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -467,6 +521,8 @@ describe('AuthenticationModule global guard', () => {
       [AuthenticationClientModule.register({ ...clientOptions, extractors: [fromCookie('at')] })],
       async () => undefined,
     );
-    expect(warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens'))).toHaveLength(0);
+    expect(
+      warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens')),
+    ).toHaveLength(0);
   });
 });

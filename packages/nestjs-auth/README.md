@@ -4,7 +4,7 @@
 
 JWT authentication for NestJS services: an **issuer** module that signs and validates tokens and publishes a JWKS, and a **resource-server** module that only validates them.
 
-- Ed25519 by default (also ES256, ES384, PS256, RS256), built on [jose](https://github.com/panva/jose) through [`@mik3dev/auth-crypto`](../auth-crypto)
+- Ed25519 by default (also ES256, ES384, PS256, RS256, and opt-in ML-DSA-65), built on [jose](https://github.com/panva/jose) through [`@mik3dev/auth-crypto`](../auth-crypto)
 - Sessions: short-lived `at+jwt` access tokens plus opaque, single-use refresh tokens with rotation and reuse detection
 - Logout, `revokeAllSessions` and optional access-token revocation by `jti`
 - Key rotation without downtime: a `next` key is published before it signs
@@ -416,7 +416,8 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 
 - `issuer` or `audience` is missing or empty (otherwise the `iss`/`aud` checks would be silently skipped)
 - both or neither of `keys` / `keyStore` (issuer) or `keys` / `jwksUrl` (client) are set
-- a key is not a valid PEM or JWK, does not match its `alg`, uses an algorithm outside the allow-list (`Ed25519`, `ES256`, `ES384`, `PS256`, `RS256`), or is an RSA key shorter than 2048 bits (2048 to 3071 bits is accepted with a boot warning)
+- a key is not a valid PEM or JWK, does not match its `alg`, uses an algorithm outside the allow-list (`Ed25519`, `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65`), or is an RSA key shorter than 2048 bits (2048 to 3071 bits is accepted with a boot warning)
+- an ML-DSA-65 key on a Node without ML-DSA (`ML-DSA-65 requires Node >= 24.7.0`)
 - the issuer has no single `active` key with a `privateKey`, or two keys share a `kid`, or one key is configured under two kids
 - `AuthenticationModule` or `AuthenticationClientModule` is registered more than once in the application
 - `globalGuard` is not a boolean (`globalGuard must be a boolean`), `extractors` is not a non-empty array of functions (`extractors must be a non-empty array of functions`; a sparse array fails too), or `validateUser` is not a function (`validateUser must be a function`)

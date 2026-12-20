@@ -115,6 +115,8 @@ export class AuthenticationModule implements OnModuleInit {
   private async warnMlDsaCookie(logger: Logger): Promise<void> {
     try {
       const keys = await this.keyStore.getVerificationKeys();
+      // next + active + retiring on purpose: warns before a `next` ML-DSA key starts signing, and a
+      // retiring ML-DSA key (after a rollback) keeps warning until it is removed.
       warnMlDsaCookie(this, this.options.extractors, keys.map(k => k.alg), logger);
     } catch {
       // ignored on purpose
