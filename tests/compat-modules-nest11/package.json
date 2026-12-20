@@ -1,0 +1,24 @@
+{
+  "name": "compat-modules-nest11",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test test.cjs"
+  },
+  "dependencies": {
+    "@mik3dev/auth-envelope": "workspace:*",
+    "@mik3dev/auth-password": "workspace:*",
+    "@mik3dev/nestjs-auth": "workspace:*",
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.0",
+    "supertest": "^7.0.0"
+  },
+  "dependenciesMeta": {
+    "@mik3dev/auth-envelope": { "injected": true },
+    "@mik3dev/auth-password": { "injected": true },
+    "@mik3dev/nestjs-auth": { "injected": true }
+  }
+}
