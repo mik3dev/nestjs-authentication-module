@@ -24,13 +24,17 @@ const fail = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
 
+/** Throws the constant options error (also used for a hostile `registerAsync` factory result). */
+export const invalidOptions = fail;
+
+// Array.isArray throws on a revoked Proxy: every caller runs it inside a try that maps to fail().
 const isObject = (value: unknown): value is object =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Own-property snapshot: unknown own string / symbol keys fail; inherited values read as absent. */
 function readOwn(o: unknown): Record<'hasher' | 'policy' | 'breachCheck', unknown> {
-  if (!isObject(o)) return fail();
   try {
+    if (!isObject(o)) return fail();
     if (!Reflect.ownKeys(o).every(k => KEYS.has(k))) return fail();
     const get = (k: string): unknown =>
       Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
@@ -40,10 +44,15 @@ function readOwn(o: unknown): Record<'hasher' | 'policy' | 'breachCheck', unknow
   }
 }
 
+/** A revoked Proxy or a throwing getPrototypeOf trap gives the constant error, not a raw throw. */
 function isPlainObject(value: unknown): value is object {
-  if (!isObject(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    if (!isObject(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return fail();
+  }
 }
 
 /**
@@ -52,9 +61,9 @@ function isPlainObject(value: unknown): value is object {
  */
 function snapshotPolicy(policy: unknown): Record<PropertyKey, unknown> {
   if (policy === undefined) return Object.create(null) as Record<PropertyKey, unknown>;
-  if (!isObject(policy)) return fail();
   const out = Object.create(null) as Record<PropertyKey, unknown>;
   try {
+    if (!isObject(policy)) return fail();
     for (const k of Reflect.ownKeys(policy)) {
       if (k === 'breachChecker') return fail();
       const value: unknown = (policy as Record<PropertyKey, unknown>)[k];

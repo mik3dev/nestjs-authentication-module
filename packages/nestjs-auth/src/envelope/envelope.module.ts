@@ -9,11 +9,16 @@ import {
 } from '@nestjs/common';
 import { ModulesContainer } from '@nestjs/core';
 import { createEnvelope, type Envelope, type EnvelopeOptions } from '@mik3dev/auth-envelope';
+import { awaitFactoryResult } from '../factory-result';
 import { assertSingleRegistration } from '../single-registration';
 import { ENVELOPE } from './tokens';
 
 /** Same constant message auth-envelope uses for every option error. */
 const OPTIONS_ERROR = 'invalid envelope options';
+
+const invalidOptions = (): never => {
+  throw new Error(OPTIONS_ERROR);
+};
 
 /** Async options for `EnvelopeModule.registerAsync`. */
 export interface EnvelopeModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
@@ -48,8 +53,8 @@ export class EnvelopeModule {
       {
         provide: ENVELOPE,
         useFactory: async (...args: unknown[]): Promise<Envelope> => {
-          const options: unknown = await opts.useFactory(...args);
-          if (typeof options !== 'object' || options === null) throw new Error(OPTIONS_ERROR);
+          const options = await awaitFactoryResult(opts.useFactory(...args), invalidOptions);
+          if (typeof options !== 'object' || options === null) return invalidOptions();
           return createEnvelope(options as EnvelopeOptions);
         },
         inject: opts.inject ?? [],

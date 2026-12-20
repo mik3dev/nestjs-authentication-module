@@ -63,6 +63,17 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     },
   );
 
+  it('registerAsync register and registerAsync reject a revoked Proxy with the constant message', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const mod of [
+      EnvelopeModule.registerAsync({ useFactory: () => proxy as never }),
+      EnvelopeModule.register(proxy as never),
+    ]) {
+      await expect(boot(mod)).rejects.toThrow(/^invalid envelope options$/);
+    }
+  });
+
   it('registerAsync propagates a throwing factory', async () => {
     await expect(
       boot(

@@ -287,6 +287,41 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
     ).rejects.toThrow(/^invalid password hasher options$/);
   });
 
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  const throwingProto = (target: object = {}): object =>
+    new Proxy(target, {
+      getPrototypeOf() {
+        throw new TypeError('trap');
+      },
+    });
+
+  it.each([
+    ['top-level options', () => revoked()],
+    ['policy', () => ({ policy: revoked() })],
+    ['breachCheck', () => ({ breachCheck: revoked() })],
+    ['breachCheck (throwing getPrototypeOf)', () => ({ breachCheck: throwingProto() })],
+  ])('a revoked Proxy or throwing trap as %s fails boot with the constant message', async (_, make) => {
+    for (const mod of [
+      PasswordModule.register(make() as never),
+      PasswordModule.registerAsync({ useFactory: () => make() as never }),
+    ]) {
+      await expect(boot(mod)).rejects.toThrow(/^invalid password module options$/);
+    }
+  });
+
+  it.each([
+    ['top-level options', () => throwingProto({ hasher: FAST })],
+    ['policy', () => ({ hasher: FAST, policy: throwingProto() })],
+  ])('a throwing getPrototypeOf trap on %s is never read (boots)', async (_, make) => {
+    const app = await boot(PasswordModule.register(make() as never));
+    expect(app.get(PasswordService)).toBeInstanceOf(PasswordService);
+    await app.close();
+  });
+
   it("invalid policy options fail boot with auth-password's message", async () => {
     await expect(boot(PasswordModule.register({ policy: { minLength: 0 } }))).rejects.toThrow(
       /^invalid password policy options$/,

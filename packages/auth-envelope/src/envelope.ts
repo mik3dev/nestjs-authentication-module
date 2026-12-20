@@ -47,11 +47,12 @@ const isValidContext = (context: unknown): context is string =>
   typeof context === 'string' && CONTEXT_RE.test(context);
 
 function resolveOptions(options: unknown): Keyring {
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-    throw new Error(OPTIONS_ERROR);
-  }
   let keks: unknown;
   try {
+    // Inside the try: Array.isArray throws on a revoked Proxy.
+    if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+      throw new Error(OPTIONS_ERROR);
+    }
     if (!Reflect.ownKeys(options).every((k) => OPTION_KEYS.has(k))) throw new Error(OPTIONS_ERROR);
     // Own property only: a polluted Object.prototype.keks is never read.
     keks = Object.hasOwn(options, 'keks') ? (options as { keks?: unknown }).keks : undefined;

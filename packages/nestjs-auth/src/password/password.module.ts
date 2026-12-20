@@ -8,7 +8,8 @@ import {
 } from '@nestjs/common';
 import { ModulesContainer } from '@nestjs/core';
 import { assertSingleRegistration } from '../single-registration';
-import { buildPasswordService, type PasswordModuleOptions } from './options';
+import { awaitFactoryResult } from '../factory-result';
+import { buildPasswordService, invalidOptions, type PasswordModuleOptions } from './options';
 import { PasswordService } from './password.service';
 
 /** Async options for `PasswordModule.registerAsync`. */
@@ -42,7 +43,9 @@ export class PasswordModule {
         provide: PasswordService,
         // The factory result was handed to the module: its pepper secrets are zeroed once copied.
         useFactory: async (...args: unknown[]): Promise<PasswordService> =>
-          buildPasswordService(await opts.useFactory(...args), { zeroPeppers: true }),
+          buildPasswordService(await awaitFactoryResult(opts.useFactory(...args), invalidOptions), {
+            zeroPeppers: true,
+          }),
         inject: opts.inject ?? [],
       },
       opts.imports ?? [],

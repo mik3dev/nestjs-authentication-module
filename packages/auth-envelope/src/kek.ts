@@ -176,12 +176,13 @@ function sameMaterial(a: Resolved, b: Resolved): boolean {
  * (never key material, ids or values); unknown own string/symbol keys are rejected.
  */
 export function parseKeyring(keks: unknown): Keyring {
-  if (!Array.isArray(keks)) return fail();
   // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
   // is taken first (no mapper) so a throwing Proxy trap or index getter gives the constant
   // message, while resolveKek's own errors (e.g. availability) still propagate.
   let entries: unknown[];
   try {
+    // Inside the try: Array.isArray throws on a revoked Proxy.
+    if (!Array.isArray(keks)) return fail();
     entries = Array.from(keks as unknown[]);
   } catch {
     return fail();
