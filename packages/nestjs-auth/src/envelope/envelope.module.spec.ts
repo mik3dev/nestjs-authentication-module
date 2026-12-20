@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { Injectable, Module, type DynamicModule, type INestApplication } from '@nestjs/common';
@@ -203,6 +204,42 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
       ).rejects.toThrow(/^invalid envelope options$/);
     }
     expect(key.every(b => b === 0)).toBe(true);
+  });
+
+  it('registerAsync zeroes a cross-realm (vm) Uint8Array KEK after boot', async () => {
+    const key = runInNewContext('new Uint8Array(32)') as Uint8Array;
+    key.set(bytesOf(generateKek('aes-kw').key));
+    expect(key instanceof Uint8Array).toBe(false);
+    const app = await boot(
+      EnvelopeModule.registerAsync({
+        useFactory: () => ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] }),
+      }),
+    );
+    expect(Array.from(key).every(b => b === 0)).toBe(true);
+    const envelope = app.get<Envelope>(ENVELOPE);
+    const sealed = await envelope.seal('v', CONTEXT);
+    expect((await envelope.open(sealed, CONTEXT)).toString()).toBe('v');
+    await app.close();
+  });
+
+  it('zeroing uses the fill captured at load, not a replaced Uint8Array.prototype.fill', async () => {
+    const key = new Uint8Array(bytesOf(generateKek('aes-kw').key));
+    const fill = Uint8Array.prototype.fill;
+    const app = await boot(
+      EnvelopeModule.registerAsync({
+        useFactory: () => {
+          // Replaced after load, while the factory runs; restored once boot has finished.
+          Uint8Array.prototype.fill = function (this: Uint8Array) {
+            return this;
+          } as typeof fill;
+          return { keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] };
+        },
+      }),
+    ).finally(() => {
+      Uint8Array.prototype.fill = fill;
+    });
+    expect(key.every(b => b === 0)).toBe(true);
+    await app.close();
   });
 
   it('register never mutates the KEK bytes', async () => {

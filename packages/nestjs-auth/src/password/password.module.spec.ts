@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { Injectable, Module, type DynamicModule, type INestApplication } from '@nestjs/common';
@@ -254,6 +255,21 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
       ),
     ).rejects.toThrow(/^invalid password (module|policy) options$/);
     expect(secret.every(b => b === 0)).toBe(true);
+  });
+
+  it('registerAsync zeroes a cross-realm (vm) Uint8Array pepper after boot', async () => {
+    const secret = runInNewContext('new Uint8Array(32)') as Uint8Array;
+    secret.set(randomBytes(32));
+    expect(secret instanceof Uint8Array).toBe(false);
+    const app = await boot(
+      PasswordModule.registerAsync({
+        useFactory: () => ({ hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] } }),
+      }),
+    );
+    expect(Array.from(secret).every(b => b === 0)).toBe(true);
+    const service = app.get(PasswordService);
+    expect(await service.verify(await service.hash(PASSWORD), PASSWORD)).toBe(true);
+    await app.close();
   });
 
   it('registerAsync zeroes the pepper even when boot fails', async () => {

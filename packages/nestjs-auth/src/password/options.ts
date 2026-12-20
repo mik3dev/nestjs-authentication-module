@@ -6,6 +6,7 @@ import {
   type PasswordHasherOptions,
   type PasswordPolicyOptions,
 } from '@mik3dev/auth-password';
+import { zeroSecretFields } from '../zero-secrets';
 import { PasswordService } from './password.service';
 
 /** Options for `PasswordModule.register` (also the `registerAsync` factory's result). */
@@ -76,28 +77,6 @@ function snapshotPolicy(policy: unknown): Record<PropertyKey, unknown> {
   return out;
 }
 
-/**
- * Best effort: zero every byte-array pepper secret of a factory result the module was handed.
- * It re-reads `hasher` / `peppers` / `secret` (own properties): a getter or Proxy may return
- * other objects than the hasher saw, and those cannot be reached.
- */
-function zeroPeppers(options: unknown): void {
-  try {
-    if (!isObject(options) || !Object.hasOwn(options, 'hasher')) return;
-    const hasher: unknown = (options as { hasher?: unknown }).hasher;
-    if (!isObject(hasher) || !Object.hasOwn(hasher, 'peppers')) return;
-    const peppers: unknown = (hasher as { peppers?: unknown }).peppers;
-    if (!Array.isArray(peppers)) return;
-    for (const entry of Array.from(peppers as unknown[])) {
-      if (!isObject(entry) || !Object.hasOwn(entry, 'secret')) continue;
-      const secret: unknown = (entry as { secret?: unknown }).secret;
-      if (secret instanceof Uint8Array) secret.fill(0);
-    }
-  } catch {
-    // Best effort only: a throwing getter or Proxy trap must not mask the boot result.
-  }
-}
-
 /** Build-time choices that are not user options. */
 export interface BuildOptions {
   /** registerAsync: zero the factory result's pepper secrets once the hasher has copied them. */
@@ -113,7 +92,7 @@ export async function buildPasswordService(
     return await buildService(options);
   } finally {
     // On success and on every failure (even before the hasher copied the pepper).
-    if (build.zeroPeppers === true) zeroPeppers(options);
+    if (build.zeroPeppers === true) zeroSecretFields(options, ['hasher', 'peppers'], ['secret']);
   }
 }
 

@@ -11,6 +11,7 @@ import { ModulesContainer } from '@nestjs/core';
 import { createEnvelope, type Envelope, type EnvelopeOptions } from '@mik3dev/auth-envelope';
 import { awaitFactoryResult } from '../factory-result';
 import { assertSingleRegistration } from '../single-registration';
+import { zeroSecretFields } from '../zero-secrets';
 import { ENVELOPE } from './tokens';
 
 /** Same constant message auth-envelope uses for every option error. */
@@ -19,29 +20,6 @@ const OPTIONS_ERROR = 'invalid envelope options';
 const invalidOptions = (): never => {
   throw new Error(OPTIONS_ERROR);
 };
-
-/**
- * Best effort: zero every byte-array `key` / `secretKey` (never `publicKey`) of a factory result
- * the module was handed. It re-reads `keks` and each field (own properties): a getter or Proxy
- * may return other objects than createEnvelope saw, and those cannot be reached.
- */
-function zeroKeks(options: unknown): void {
-  try {
-    if (typeof options !== 'object' || options === null || !Object.hasOwn(options, 'keks')) return;
-    const keks: unknown = (options as { keks?: unknown }).keks;
-    if (!Array.isArray(keks)) return;
-    for (const entry of Array.from(keks as unknown[])) {
-      if (typeof entry !== 'object' || entry === null) continue;
-      for (const field of ['key', 'secretKey'] as const) {
-        if (!Object.hasOwn(entry, field)) continue;
-        const bytes: unknown = (entry as Record<string, unknown>)[field];
-        if (bytes instanceof Uint8Array) bytes.fill(0);
-      }
-    }
-  } catch {
-    // Best effort only: a throwing getter or Proxy trap must not mask the boot result.
-  }
-}
 
 /** Async options for `EnvelopeModule.registerAsync`. */
 export interface EnvelopeModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
@@ -82,7 +60,8 @@ export class EnvelopeModule {
             return createEnvelope(options as EnvelopeOptions);
           } finally {
             // On success and on every failure: createEnvelope has copied what it keeps.
-            zeroKeks(options);
+            // Every byte-array key / secretKey (never publicKey) of the factory result.
+            zeroSecretFields(options, ['keks'], ['key', 'secretKey']);
           }
         },
         inject: opts.inject ?? [],
