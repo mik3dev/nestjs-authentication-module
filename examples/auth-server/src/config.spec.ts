@@ -1,0 +1,92 @@
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadAuthServerConfig } from './config.js';
+import { generateDevSecrets, writeDevSecrets } from './dev-secrets.js';
+
+describe('loadAuthServerConfig', () => {
+  it('parses generated dev secrets with defaults', async () => {
+    const config = loadAuthServerConfig(await generateDevSecrets());
+    expect(config.kek.byteLength).toBe(32);
+    expect(config.accessTtlSec).toBe(300);
+    expect(config.refreshTtlSec).toBe(86400);
+    expect(config.loginLimit).toEqual({ limit: 5, ttlMs: 60000 });
+    expect(config.hibp).toBe(false);
+    expect(config.databaseUrl).toBeUndefined();
+    expect(config.sealedSigningKeys.active.kid).not.toBe(config.sealedSigningKeys.next.kid);
+  });
+
+  it('rejects a missing KEK without echoing any value', async () => {
+    const env = await generateDevSecrets();
+    const { KEK, ...rest } = env;
+    let message = '';
+    try {
+      loadAuthServerConfig(rest);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/invalid config: KEK/);
+    for (const value of Object.values({ ...rest, KEK })) expect(message).not.toContain(value);
+  });
+
+  it.each([
+    ['ISSUER', 'http://localhost:3000/'],
+    ['ISSUER', 'localhost:3000'],
+    ['WEB_ORIGIN', 'http://localhost:5173/app'],
+    ['PORT', '0'],
+    ['PORT', '3000.5'],
+    ['ACCESS_TTL_SEC', '-1'],
+    ['LOGIN_LIMIT', 'abc'],
+    ['KEK', 'AAAA'],
+    ['HIBP', 'yes'],
+    ['SIGNING_KEY_NEXT_KID', 'same'],
+  ])('rejects invalid %s=%s', async (name, value) => {
+    const env = await generateDevSecrets();
+    const patched = {
+      ...env,
+      ...(name === 'SIGNING_KEY_NEXT_KID' ? { SIGNING_KEY_ACTIVE_KID: value } : {}),
+      [name]: value,
+    };
+    expect(() => loadAuthServerConfig(patched)).toThrow(`invalid config: ${name}`);
+  });
+
+  it('accepts optional values', async () => {
+    const env = { ...(await generateDevSecrets()), HIBP: '1', DATABASE_URL: 'postgres://x/y', PORT: '4000' };
+    const config = loadAuthServerConfig(env);
+    expect(config).toMatchObject({ hibp: true, databaseUrl: 'postgres://x/y', port: 4000 });
+  });
+});
+
+describe('writeDevSecrets', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'dev-secrets-'));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it('creates .env.local with mode 0600 and never overwrites it', async () => {
+    const file = join(dir, '.env.local');
+    expect(await writeDevSecrets(file)).toBe(true);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const first = await readFile(file);
+    expect(await writeDevSecrets(file)).toBe(false);
+    expect(await readFile(file)).toEqual(first);
+  });
+
+  it('writes a file whose values load as a valid config', async () => {
+    const file = join(dir, '.env.local');
+    await writeDevSecrets(file);
+    const env = Object.fromEntries(
+      (await readFile(file, 'utf8')).trim().split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+    );
+    expect(() => loadAuthServerConfig(env)).not.toThrow();
+  });
+
+  it('keeps an existing file untouched', async () => {
+    const file = join(dir, '.env.local');
+    await writeFile(file, 'KEEP=1\n');
+    expect(await writeDevSecrets(file)).toBe(false);
+    expect(await readFile(file, 'utf8')).toBe('KEEP=1\n');
+  });
+});

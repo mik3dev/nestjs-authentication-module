@@ -1,0 +1,58 @@
+export type ResourceApiConfig = {
+  port: number;
+  issuer: string;
+  audience: string;
+  jwksUrl: string;
+  devInsecureJwks: boolean;
+  databaseUrl?: string;
+};
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+// Errors name the variable only: never its value.
+const invalid = (name: string): never => {
+  throw new Error(`invalid config: ${name}`);
+};
+
+function origin(value: string | undefined, name: string): string {
+  try {
+    const url = new URL(value as string);
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value) return url.origin;
+  } catch {
+    // fall through to the constant error
+  }
+  return invalid(name);
+}
+
+export function loadResourceApiConfig(env: Env): ResourceApiConfig {
+  const flag = env.DEV_INSECURE_JWKS;
+  if (flag !== undefined && flag !== '1' && flag !== '0') invalid('DEV_INSECURE_JWKS');
+  const devInsecureJwks = flag === '1';
+
+  let jwks: URL | undefined;
+  try {
+    jwks = new URL(env.JWKS_URL as string);
+  } catch {
+    invalid('JWKS_URL');
+  }
+  const secure = jwks?.protocol === 'https:';
+  if (!jwks || jwks.username || jwks.password || !(secure || (devInsecureJwks && jwks.protocol === 'http:'))) {
+    invalid('JWKS_URL');
+  }
+
+  const port = env.PORT === undefined ? 3001 : /^[1-9][0-9]{0,4}$/.test(env.PORT) ? Number(env.PORT) : NaN;
+  if (!Number.isSafeInteger(port)) invalid('PORT');
+  const audience = env.AUDIENCE;
+  if (typeof audience !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(audience)) invalid('AUDIENCE');
+  const databaseUrl = env.DATABASE_URL;
+  if (databaseUrl !== undefined && !/^postgres(ql)?:\/\/\S+$/.test(databaseUrl)) invalid('DATABASE_URL');
+
+  return {
+    port,
+    issuer: origin(env.ISSUER, 'ISSUER'),
+    audience: audience as string,
+    jwksUrl: (jwks as URL).href,
+    devInsecureJwks,
+    ...(databaseUrl === undefined ? {} : { databaseUrl }),
+  };
+}

@@ -147,3 +147,6 @@ coverage/
 *.tgz
 .superpowers/
 packages/*/LICENSE
+
+# examples (dev secrets, never committed)
+examples/**/.env.local

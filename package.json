@@ -15,7 +15,9 @@
     "lint": "pnpm -r --if-present lint",
     "typecheck": "pnpm -r --if-present typecheck",
     "format": "prettier --write \"packages/*/src/**/*.ts\"",
-    "prepare": "husky"
+    "prepare": "husky",
+    "test:examples": "pnpm build && pnpm --filter \"./examples/*\" --if-present check-types && pnpm --filter \"./examples/*\" --if-present test",
+    "test:examples:pg": "pnpm test:examples"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

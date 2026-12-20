@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - tests/*
+  - examples/*
 
 # Supply-chain hardening (see docs/specs/2026-12-13-revamp-design.md §8)
 minimumReleaseAge: 10080 # minutes (7 days)
