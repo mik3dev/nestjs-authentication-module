@@ -272,6 +272,67 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
     await app.close();
   });
 
+  it('registerAsync with zeroSecrets: false never mutates the factory result', async () => {
+    const secret = randomBytes(32);
+    const original = Buffer.from(secret);
+    const app = await boot(
+      PasswordModule.registerAsync({
+        zeroSecrets: false,
+        useFactory: () => ({ hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] } }),
+      }),
+    );
+    expect(secret.equals(original)).toBe(true);
+    const service = app.get(PasswordService);
+    expect(await service.verify(await service.hash(PASSWORD), PASSWORD)).toBe(true);
+    await app.close();
+  });
+
+  it('registerAsync with zeroSecrets: false keeps the pepper when boot fails', async () => {
+    const secret = randomBytes(32);
+    const original = Buffer.from(secret);
+    await expect(
+      boot(
+        PasswordModule.registerAsync({
+          zeroSecrets: false,
+          useFactory: () =>
+            ({ hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] }, extra: 1 }) as never,
+        }),
+      ),
+    ).rejects.toThrow(/^invalid password module options$/);
+    expect(secret.equals(original)).toBe(true);
+  });
+
+  it('registerAsync with zeroSecrets: true zeroes like the default', async () => {
+    const secret = randomBytes(32);
+    const app = await boot(
+      PasswordModule.registerAsync({
+        zeroSecrets: true,
+        useFactory: () => ({ hasher: { ...FAST, peppers: [{ id: 'p1', secret, current: true }] } }),
+      }),
+    );
+    expect(secret.every(b => b === 0)).toBe(true);
+    await app.close();
+  });
+
+  it.each([null, 0, 'false', {}])(
+    'registerAsync rejects a non-boolean zeroSecrets (%s) without running the factory',
+    async zeroSecrets => {
+      let calls = 0;
+      await expect(
+        boot(
+          PasswordModule.registerAsync({
+            zeroSecrets: zeroSecrets as never,
+            useFactory: () => {
+              calls += 1;
+              return { hasher: FAST };
+            },
+          }),
+        ),
+      ).rejects.toThrow(/^invalid password module options$/);
+      expect(calls).toBe(0);
+    },
+  );
+
   it('registerAsync zeroes the pepper even when boot fails', async () => {
     const secret = randomBytes(32);
     await expect(

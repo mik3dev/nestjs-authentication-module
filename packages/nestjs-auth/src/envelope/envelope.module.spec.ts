@@ -242,6 +242,68 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     await app.close();
   });
 
+  it('registerAsync with zeroSecrets: false never mutates the factory result', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    const copy = Buffer.from(key);
+    const app = await boot(
+      EnvelopeModule.registerAsync({
+        zeroSecrets: false,
+        useFactory: () => ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] }),
+      }),
+    );
+    expect(key.equals(copy)).toBe(true);
+    const envelope = app.get<Envelope>(ENVELOPE);
+    const sealed = await envelope.seal('v', CONTEXT);
+    expect((await envelope.open(sealed, CONTEXT)).toString()).toBe('v');
+    await app.close();
+  });
+
+  it('registerAsync with zeroSecrets: false keeps the KEK bytes when boot fails', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    const copy = Buffer.from(key);
+    await expect(
+      boot(
+        EnvelopeModule.registerAsync({
+          zeroSecrets: false,
+          useFactory: () =>
+            ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }], extra: 1 }) as never,
+        }),
+      ),
+    ).rejects.toThrow(/^invalid envelope options$/);
+    expect(key.equals(copy)).toBe(true);
+  });
+
+  it('registerAsync with zeroSecrets: true zeroes like the default', async () => {
+    const key = bytesOf(generateKek('aes-kw').key);
+    const app = await boot(
+      EnvelopeModule.registerAsync({
+        zeroSecrets: true,
+        useFactory: () => ({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] }),
+      }),
+    );
+    expect(key.every(b => b === 0)).toBe(true);
+    await app.close();
+  });
+
+  it.each([null, 0, 'false', {}])(
+    'registerAsync rejects a non-boolean zeroSecrets (%s) without running the factory',
+    async zeroSecrets => {
+      let calls = 0;
+      await expect(
+        boot(
+          EnvelopeModule.registerAsync({
+            zeroSecrets: zeroSecrets as never,
+            useFactory: () => {
+              calls += 1;
+              return { keks: [aesKek()] };
+            },
+          }),
+        ),
+      ).rejects.toThrow(/^invalid envelope options$/);
+      expect(calls).toBe(0);
+    },
+  );
+
   it('register never mutates the KEK bytes', async () => {
     const key = bytesOf(generateKek('aes-kw').key);
     const copy = Buffer.from(key);

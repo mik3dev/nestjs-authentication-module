@@ -17,6 +17,12 @@ export interface PasswordModuleAsyncOptions extends Pick<ModuleMetadata, 'import
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   useFactory: (...args: any[]) => Promise<PasswordModuleOptions> | PasswordModuleOptions;
   inject?: Array<InjectionToken | OptionalFactoryDependency>;
+  /**
+   * Default true: zero the factory result's byte-array pepper secrets once the hasher has
+   * copied them, on success and on failure. `false` never mutates the factory result (e.g. when
+   * the factory returns buffers the app still owns and reuses).
+   */
+  zeroSecrets?: boolean;
 }
 
 /** Password hashing / policy / generators as a global `PasswordService` (class token). */
@@ -38,14 +44,20 @@ export class PasswordModule {
 
   /** Registers the module with options from a factory, resolved once at boot and not kept in DI. */
   static registerAsync(opts: PasswordModuleAsyncOptions): DynamicModule {
+    // Read once; validated at boot, before the factory runs.
+    const zeroSecrets: unknown = opts.zeroSecrets;
     return PasswordModule.build(
       {
         provide: PasswordService,
-        // The factory result was handed to the module: its pepper secrets are zeroed once copied.
-        useFactory: async (...args: unknown[]): Promise<PasswordService> =>
-          buildPasswordService(await awaitFactoryResult(opts.useFactory(...args), invalidOptions), {
-            zeroPeppers: true,
-          }),
+        // The factory result was handed to the module: its pepper secrets are zeroed once copied
+        // (unless zeroSecrets is false).
+        useFactory: async (...args: unknown[]): Promise<PasswordService> => {
+          if (zeroSecrets !== undefined && typeof zeroSecrets !== 'boolean') return invalidOptions();
+          return buildPasswordService(
+            await awaitFactoryResult(opts.useFactory(...args), invalidOptions),
+            { zeroPeppers: zeroSecrets !== false },
+          );
+        },
         inject: opts.inject ?? [],
       },
       opts.imports ?? [],

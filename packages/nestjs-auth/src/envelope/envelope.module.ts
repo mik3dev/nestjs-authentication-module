@@ -26,6 +26,12 @@ export interface EnvelopeModuleAsyncOptions extends Pick<ModuleMetadata, 'import
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   useFactory: (...args: any[]) => Promise<EnvelopeOptions> | EnvelopeOptions;
   inject?: Array<InjectionToken | OptionalFactoryDependency>;
+  /**
+   * Default true: zero the factory result's byte-array `key` / `secretKey` (never `publicKey`)
+   * once `createEnvelope` has copied them, on success and on failure. `false` never mutates the
+   * factory result (e.g. when the factory returns buffers the app still owns and reuses).
+   */
+  zeroSecrets?: boolean;
 }
 
 /** `@Inject(ENVELOPE)`: injects the module's `Envelope`. */
@@ -50,10 +56,13 @@ export class EnvelopeModule {
 
   /** Registers the module with options from a factory, resolved once at boot and not kept in DI. */
   static registerAsync(opts: EnvelopeModuleAsyncOptions): DynamicModule {
+    // Read once; validated at boot, before the factory runs.
+    const zeroSecrets: unknown = opts.zeroSecrets;
     return EnvelopeModule.build(
       {
         provide: ENVELOPE,
         useFactory: async (...args: unknown[]): Promise<Envelope> => {
+          if (zeroSecrets !== undefined && typeof zeroSecrets !== 'boolean') return invalidOptions();
           const options = await awaitFactoryResult(opts.useFactory(...args), invalidOptions);
           try {
             if (typeof options !== 'object' || options === null) return invalidOptions();
@@ -61,7 +70,7 @@ export class EnvelopeModule {
           } finally {
             // On success and on every failure: createEnvelope has copied what it keeps.
             // Every byte-array key / secretKey (never publicKey) of the factory result.
-            zeroSecretFields(options, ['keks'], ['key', 'secretKey']);
+            if (zeroSecrets !== false) zeroSecretFields(options, ['keks'], ['key', 'secretKey']);
           }
         },
         inject: opts.inject ?? [],
