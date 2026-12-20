@@ -57,7 +57,7 @@ function resolve(options: unknown): ResolvedPolicy {
   if (maxLength > MAX_PASSWORD_BYTES) return fail();
   if (maxLength < minLength) return fail();
 
-  let words: string[] = [];
+  const words: string[] = [];
   if (o.forbiddenWords !== undefined) {
     if (!Array.isArray(o.forbiddenWords)) return fail();
     // Array.from visits holes as undefined, so a sparse array fails the type check. A throwing
@@ -70,7 +70,8 @@ function resolve(options: unknown): ResolvedPolicy {
     } catch {
       return fail();
     }
-    words = list.filter((w) => codePoints(w) >= MIN_FORBIDDEN_WORD);
+    // A plain loop, not .filter: species / Array.prototype.constructor pollution cannot redirect it.
+    for (const w of list) if (codePoints(w) >= MIN_FORBIDDEN_WORD) words.push(w);
   }
 
   const checker = o.breachChecker;

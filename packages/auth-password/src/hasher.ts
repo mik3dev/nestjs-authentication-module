@@ -126,12 +126,22 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
     map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));
   }
   if (resolved.length === 0) return { map };
-  const explicit = resolved.filter((p) => p.current === true);
+  // A plain loop, not .filter: species / Array.prototype.constructor pollution cannot fake the count.
+  let explicit = 0;
+  let currentId: string | undefined;
+  for (const p of resolved) {
+    if (p.current !== true) continue;
+    explicit++;
+    currentId = p.id;
+  }
   // A single pepper is current implicitly, unless it says current: false.
-  const sole = resolved.length === 1 && resolved[0]?.current !== false ? resolved : [];
-  const currents = explicit.length > 0 ? explicit : sole;
-  if (currents.length !== 1) return fail();
-  return { map, current: map.get((currents[0] as Pepper).id) };
+  const sole = resolved[0] as Pepper & { current: boolean | undefined };
+  if (explicit === 0 && resolved.length === 1 && sole.current !== false) {
+    explicit = 1;
+    currentId = sole.id;
+  }
+  if (explicit !== 1) return fail();
+  return { map, current: map.get(currentId as string) };
 }
 
 /**

@@ -44,6 +44,50 @@ const REF =
   '$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc';
 const PW = 'correct horse battery staple';
 const secret = (fill: number): Uint8Array => new Uint8Array(32).fill(fill);
+
+/** A species result whose length is always 1: it would satisfy a `.length !== 1` check. */
+class FakeSpecies {
+  get length(): number {
+    return 1;
+  }
+}
+
+/**
+ * Runs `fn` once with `Array.prototype.constructor` and once with `Array[Symbol.species]`
+ * redirected to FakeSpecies, restoring both in `finally`. Returns each run's outcome so the
+ * assertions run on clean intrinsics.
+ */
+function underSpeciesPollution<T>(fn: () => T): ({ value: T } | { error: unknown })[] {
+  const ctor = Object.getOwnPropertyDescriptor(Array.prototype, 'constructor') as PropertyDescriptor;
+  const species = Object.getOwnPropertyDescriptor(Array, Symbol.species) as PropertyDescriptor;
+  const pollute = [
+    (): void => {
+      Object.defineProperty(Array.prototype, 'constructor', {
+        value: { [Symbol.species]: FakeSpecies },
+        configurable: true,
+        writable: true,
+      });
+    },
+    (): void => {
+      Object.defineProperty(Array, Symbol.species, { get: () => FakeSpecies, configurable: true });
+    },
+  ];
+  const out: ({ value: T } | { error: unknown })[] = [];
+  for (const p of pollute) {
+    let outcome: { value: T } | { error: unknown };
+    try {
+      p();
+      outcome = { value: fn() };
+    } catch (error) {
+      outcome = { error };
+    } finally {
+      Object.defineProperty(Array.prototype, 'constructor', ctor);
+      Object.defineProperty(Array, Symbol.species, species);
+    }
+    out.push(outcome);
+  }
+  return out;
+}
 const b64 = (n: number, fill = 7): string =>
   Buffer.alloc(n, fill).toString('base64').replace(/=+$/, '');
 const stored = (params: string): string => `$argon2id$v=19$${params}$${b64(16)}$${b64(32)}`;
@@ -538,5 +582,26 @@ describe('concurrency and errors', () => {
     const hasher = createPasswordHasher();
     await hasher.verify(await hasher.hash(PW), PW);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createPasswordHasher under Array species pollution', () => {
+  it('still resolves the current pepper and rejects two or zero explicit currents', async () => {
+    const p1 = { id: 'p1', secret: secret(1) };
+    const p2 = { id: 'p2', secret: secret(2), current: true };
+    const runs = underSpeciesPollution(() => createPasswordHasher({ peppers: [p1, p2] }));
+    for (const r of runs) {
+      expect('value' in r).toBe(true);
+      if ('value' in r) expect(await r.value.hash('correct horse battery')).toContain(',pv=p2$');
+    }
+    const bad = [
+      [p1, { ...p2, id: 'p3' }, p2],
+      [p1, { ...p2, current: false }],
+    ];
+    for (const peppers of bad) {
+      for (const r of underSpeciesPollution(() => createPasswordHasher({ peppers }))) {
+        expect('error' in r && (r.error as Error).message).toBe('invalid password hasher options');
+      }
+    }
   });
 });
