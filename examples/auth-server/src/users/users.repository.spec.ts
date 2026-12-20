@@ -7,6 +7,7 @@ import type { AuthServerConfig } from '../config.js';
 import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from '../storage/tokens.js';
 import { PgRefreshTokenStore } from '../storage/pg/pg-refresh-token.store.js';
 import { PgTokenRevocationStore } from '../storage/pg/pg-token-revocation.store.js';
+import { usePgTestDb } from '../storage/pg/pg-test-db.js';
 import { PgUsersRepository } from '../storage/pg/pg-users.repository.js';
 import { StorageModule } from '../storage/storage.module.js';
 import { MemoryUsersRepository } from './memory-users.repository.js';
@@ -111,8 +112,9 @@ describe('StorageModule.forRoot', () => {
 });
 
 describe.skipIf(!process.env.DATABASE_URL)('StorageModule.forRoot with databaseUrl', () => {
+  const { freshUrl } = usePgTestDb();
   it('provides the Postgres implementations and closes the pool on shutdown', async () => {
-    const config = { databaseUrl: process.env.DATABASE_URL, loginLimit: { limit: 5, ttlMs: 60000 } } as AuthServerConfig;
+    const config = { databaseUrl: await freshUrl(), loginLimit: { limit: 5, ttlMs: 60000 } } as AuthServerConfig;
     const moduleRef = await Test.createTestingModule({ imports: [StorageModule.forRoot(config)] }).compile();
     await moduleRef.init();
     try {

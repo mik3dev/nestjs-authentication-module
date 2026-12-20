@@ -1,4 +1,4 @@
-import { type DynamicModule, Inject, Module, type OnModuleDestroy, Optional } from '@nestjs/common';
+import { type DynamicModule, Inject, Logger, Module, type OnApplicationShutdown, Optional } from '@nestjs/common';
 import { MemoryRefreshTokenStore, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
 import { Pool } from 'pg';
 import type { AuthServerConfig } from '../config.js';
@@ -13,8 +13,8 @@ import { PG_POOL, REFRESH_TOKEN_STORE, REVOCATION_STORE } from './tokens.js';
 /** One pool per app, migrated before anything uses it (so tables exist before seeding). */
 async function createPool(databaseUrl: string): Promise<Pool> {
   const pool = new Pool({ connectionString: databaseUrl });
-  // An idle client error must not crash the process; the next query reports the failure.
-  pool.on('error', () => undefined);
+  // An idle client error must not crash the process; constant message, no details.
+  pool.on('error', () => new Logger('Postgres').warn('Postgres idle client error'));
   try {
     await migrate(pool);
   } catch (error) {
@@ -25,10 +25,10 @@ async function createPool(databaseUrl: string): Promise<Pool> {
 }
 
 @Module({})
-export class StorageModule implements OnModuleDestroy {
+export class StorageModule implements OnApplicationShutdown {
   constructor(@Optional() @Inject(PG_POOL) private readonly pool?: Pool) {}
 
-  async onModuleDestroy(): Promise<void> {
+  async onApplicationShutdown(): Promise<void> {
     await this.pool?.end();
   }
 

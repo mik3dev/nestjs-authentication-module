@@ -3,8 +3,8 @@ import type { Pool } from 'pg';
 
 type ConsumedRow = {
   family_id: string;
-  expires_at: string;
-  family_expires_at: string | null;
+  expires_at: number;
+  family_expires_at: number | null;
   session: SessionData;
 };
 
@@ -27,8 +27,8 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
         record.tokenHash,
         record.familyId,
         record.session.subject,
-        Math.ceil(record.expiresAt),
-        record.familyExpiresAt === undefined ? null : Math.ceil(record.familyExpiresAt),
+        record.expiresAt,
+        record.familyExpiresAt === undefined ? null : record.familyExpiresAt,
         JSON.stringify(record.session),
       ],
     );
@@ -39,10 +39,10 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     if (!Number.isFinite(now)) return { status: 'invalid' };
     // `o` is the pre-update row: RETURNING gives the session while the stored one is cleared (slim marker).
     const consumed = await this.pool.query<ConsumedRow>(
-      `UPDATE refresh_tokens t SET consumed_at = $2::float8, session = NULL
+      `UPDATE refresh_tokens t SET consumed_at = $2, session = NULL
          FROM refresh_tokens o
         WHERE t.token_hash = $1 AND o.token_hash = t.token_hash
-          AND t.consumed_at IS NULL AND t.expires_at > $2::float8 AND ${NOT_REVOKED}
+          AND t.consumed_at IS NULL AND t.expires_at > $2 AND ${NOT_REVOKED}
         RETURNING t.family_id, t.expires_at, t.family_expires_at, o.session`,
       [tokenHash, now],
     );
@@ -53,16 +53,16 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
         record: {
           tokenHash,
           familyId: row.family_id,
-          expiresAt: Number(row.expires_at),
-          ...(row.family_expires_at === null ? {} : { familyExpiresAt: Number(row.family_expires_at) }),
+          expiresAt: row.expires_at,
+          ...(row.family_expires_at === null ? {} : { familyExpiresAt: row.family_expires_at }),
           session: row.session,
         },
       };
     }
     // Already consumed (and still live, family not revoked) = a replay; anything else is invalid.
     const reused = await this.pool.query<{ family_id: string }>(
-      `UPDATE refresh_tokens t SET consumed_at = GREATEST(consumed_at, $2::float8)
-        WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND t.expires_at > $2::float8 AND ${NOT_REVOKED}
+      `UPDATE refresh_tokens t SET consumed_at = GREATEST(consumed_at, $2)
+        WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND t.expires_at > $2 AND ${NOT_REVOKED}
         RETURNING t.family_id`,
       [tokenHash, now],
     );

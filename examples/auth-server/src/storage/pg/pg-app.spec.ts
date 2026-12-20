@@ -1,18 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bearer, startServer, type TestServer } from '../../test-helpers.js';
+import { usePgTestDb } from './pg-test-db.js';
 
 // The whole issuer on Postgres (users, rotating refresh tokens, revocation) in its own schema.
 describe.skipIf(!process.env.DATABASE_URL)('auth-server on Postgres', () => {
+  const { freshUrl } = usePgTestDb();
   let server: TestServer;
   beforeAll(async () => {
-    const schema = `t_${Math.random().toString(16).slice(2, 10)}`;
-    const url = new URL(process.env.DATABASE_URL as string);
-    url.searchParams.set('options', `-c search_path=${schema}`);
-    const { Pool } = await import('pg');
-    const admin = new Pool({ connectionString: process.env.DATABASE_URL });
-    await admin.query(`CREATE SCHEMA "${schema}"`);
-    await admin.end();
-    server = await startServer({ DATABASE_URL: url.toString() });
+    server = await startServer({ DATABASE_URL: await freshUrl() });
   });
   afterAll(async () => {
     await server.app.close();

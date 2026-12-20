@@ -38,6 +38,24 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       expect(result).toEqual({ status: 'ok', record: rest });
     });
 
+    it('keeps fractional milliseconds: expiresAt 1000.5 is expired at 1000.7', async () => {
+      const store = await make();
+      const rec = record({ expiresAt: 1000.5, familyExpiresAt: 2000.25 });
+      const live = record({ expiresAt: 1000.5 });
+      await store.save(rec);
+      await store.save(live);
+      expect(await store.consume(live.tokenHash, 1000.4)).toEqual({ status: 'ok', record: live });
+      expect(await store.consume(rec.tokenHash, 1000.7)).toEqual({ status: 'invalid' });
+    });
+
+    it('round-trips a NUL character in a claim', async () => {
+      const store = await make();
+      const base = record();
+      const rec = { ...base, session: { ...base.session, claims: { note: 'a\u0000b' } } };
+      await store.save(rec);
+      expect(await store.consume(rec.tokenHash, T0)).toEqual({ status: 'ok', record: rec });
+    });
+
     it('treats an unknown hash as invalid', async () => {
       const store = await make();
       expect(await store.consume('nope', T0)).toEqual({ status: 'invalid' });
@@ -150,6 +168,13 @@ export function tokenRevocationStoreContract(make: () => Promise<TokenRevocation
       expect(await store.isRevoked('jti-1', T0 + 999)).toBe(true);
       expect(await store.isRevoked('jti-1', T0 + 1000)).toBe(false);
       expect(await store.isRevoked('jti-1', T0 + 5000)).toBe(false);
+    });
+
+    it('keeps fractional milliseconds', async () => {
+      const store = await make();
+      await store.revoke('jti-f', 1000.5);
+      expect(await store.isRevoked('jti-f', 1000.4)).toBe(true);
+      expect(await store.isRevoked('jti-f', 1000.7)).toBe(false);
     });
 
     it('does not revoke other ids', async () => {

@@ -7,7 +7,7 @@ import { usePgTestDb } from './pg-test-db.js';
 import { PgUsersRepository } from './pg-users.repository.js';
 
 describe.skipIf(!process.env.DATABASE_URL)('Postgres stores', () => {
-  const freshPool = usePgTestDb();
+  const { freshPool } = usePgTestDb();
 
   refreshTokenStoreContract(async () => new PgRefreshTokenStore(await freshPool()));
   tokenRevocationStoreContract(async () => new PgTokenRevocationStore(await freshPool()));

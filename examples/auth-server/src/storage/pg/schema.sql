@@ -1,4 +1,5 @@
--- Example schema. Times are epoch milliseconds (bigint), like the library's `now` values.
+-- Example schema. Times are epoch milliseconds as double precision: exact for integers up to 2^53
+-- and for the fractional ms the store contract allows (a double precision column would reject them).
 -- Applied idempotently at boot by migrate().
 
 CREATE TABLE IF NOT EXISTS users (
@@ -14,10 +15,10 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
   token_hash        text PRIMARY KEY, -- SHA-256 hex of the token; the token itself is never stored
   family_id         text NOT NULL,
   subject           text NOT NULL,
-  expires_at        bigint NOT NULL,
-  family_expires_at bigint,
-  session           jsonb,            -- cleared on consume (the row becomes a slim marker)
-  consumed_at       bigint
+  expires_at        double precision NOT NULL,
+  family_expires_at double precision,
+  session           json,             -- (json, not jsonb: keeps \u0000 in claims) cleared on consume (the row becomes a slim marker)
+  consumed_at       double precision
 );
 CREATE INDEX IF NOT EXISTS refresh_tokens_subject_idx ON refresh_tokens (subject);
 
@@ -27,5 +28,14 @@ CREATE TABLE IF NOT EXISTS revoked_families (
 
 CREATE TABLE IF NOT EXISTS revoked_jtis (
   jti        text PRIMARY KEY,
-  expires_at bigint NOT NULL
+  expires_at double precision NOT NULL
 );
+
+-- Pruning (not automated in this example). Run periodically, e.g. from cron / pg_cron, with
+-- now_ms = extract(epoch from now()) * 1000:
+--   DELETE FROM revoked_jtis WHERE expires_at <= now_ms;
+--   -- keep consumed markers 5 min past consume so revokeSubject still finds an in-flight family:
+--   DELETE FROM refresh_tokens WHERE expires_at <= now_ms AND coalesce(consumed_at, 0) + 300000 <= now_ms;
+-- Caveat: do NOT delete revoked_families rows while any of their tokens may still be saved or
+-- consumed; delete a tombstone only once no refresh_tokens row of that family remains and the
+-- family's longest possible lifetime (sessionMaxAge / refresh TTL) has passed.

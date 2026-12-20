@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Pool } from 'pg';
 import { migrate, PgTokenRevocationStore } from 'auth-server/storage/pg-revocation';
 import { loadResourceApiConfig } from './config.js';
@@ -9,7 +10,8 @@ const config = loadResourceApiConfig(process.env);
 let pool: Pool | undefined;
 if (config.databaseUrl !== undefined) {
   pool = new Pool({ connectionString: config.databaseUrl });
-  pool.on('error', () => undefined); // an idle client error must not crash the process
+  // An idle client error must not crash the process; constant message, no details.
+  pool.on('error', () => new Logger('Postgres').warn('Postgres idle client error'));
   await migrate(pool);
 }
 
