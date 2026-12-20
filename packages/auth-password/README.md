@@ -75,7 +75,7 @@ async function login(email: string, password: string) {
 
 ### Nest provider
 
-There is no Nest module yet (`PasswordModule` arrives in phase 7). Until then, provide the hasher yourself:
+In a Nest app, use `PasswordModule` / `PasswordService` from `@mik3dev/nestjs-auth/password` (see [the nestjs-auth README](../nestjs-auth/README.md#passwordmodule)): it wires the hasher, policy and optional HIBP check, and zeroes a factory's pepper after boot. Without the module, provide the hasher yourself:
 
 ```ts
 export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');

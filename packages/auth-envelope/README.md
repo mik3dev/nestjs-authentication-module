@@ -40,6 +40,8 @@ secret.fill(0); // zero it when you are done with it
 
 Boot example: open a sealed signing key and a sealed pepper inside async factories, then hand the plaintext to the modules. `seal` / `open` are async, so do this in `registerAsync` (or a provider's `useFactory`) rather than at module scope, which would need top-level await and therefore ESM.
 
+With `@mik3dev/nestjs-auth`, `EnvelopeModule` (`@mik3dev/nestjs-auth/envelope`) and `PasswordModule` (`@mik3dev/nestjs-auth/password`) do this wiring for you (`inject: [ENVELOPE]`); see [the nestjs-auth README](../nestjs-auth/README.md#sealed-secrets-and-passwords-envelope-password). The hand-wired version:
+
 ```ts
 import { Module } from '@nestjs/common';
 import { createEnvelope } from '@mik3dev/auth-envelope';
