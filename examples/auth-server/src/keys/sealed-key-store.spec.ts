@@ -1,5 +1,20 @@
 import { createEnvelope, EnvelopeError, type Envelope } from '@mik3dev/auth-envelope';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const failNextGenerate = vi.hoisted(() => ({ on: false }));
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return {
+    ...actual,
+    generateKeyPairSync: ((...args: Parameters<typeof actual.generateKeyPairSync>) => {
+      if (failNextGenerate.on) {
+        failNextGenerate.on = false;
+        throw new Error('boom');
+      }
+      return (actual.generateKeyPairSync as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.generateKeyPairSync,
+  };
+});
 import { loadAuthServerConfig } from '../config.js';
 import { generateDevSecrets } from '../dev-secrets.js';
 import { SealedKeyStore } from './sealed-key-store.js';
@@ -133,5 +148,57 @@ describe('SealedKeyStore', () => {
     expect(message).not.toBe('');
     expect(message).not.toContain('PRIVATE KEY');
     expect(message).not.toContain(tampered);
+  });
+
+  it('rejects an invalid retireAfterMs', async () => {
+    const { config, envelope } = await setup();
+    for (const retireAfterMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        SealedKeyStore.open(envelope, config.sealedSigningKeys, { retireAfterMs }),
+      ).rejects.toThrow('invalid retireAfterMs');
+    }
+  });
+
+  it('rejects a sealed non-PEM payload with a constant error and zeroes the buffer', async () => {
+    const { config, envelope, opened, open } = await setup();
+    const { active, next } = config.sealedSigningKeys;
+    const junk = await envelope.seal('not a pem', `boot:signing-key:${active.kid}`);
+    await expect(open({ active: { kid: active.kid, sealed: junk }, next })).rejects.toThrow(
+      'invalid sealed signing key',
+    );
+    expect(opened.at(-1)?.every(byte => byte === 0)).toBe(true);
+  });
+
+  it('rejects active and next with the same kid or the same key', async () => {
+    const { config, envelope, open } = await setup();
+    const { active } = config.sealedSigningKeys;
+    await expect(open({ active, next: active })).rejects.toThrow('invalid sealed signing key');
+    const pem = await envelope.open(active.sealed, `boot:signing-key:${active.kid}`);
+    const other = { kid: 'other-kid', sealed: await envelope.seal(pem, 'boot:signing-key:other-kid') };
+    await expect(open({ active, next: other })).rejects.toThrow('invalid sealed signing key');
+  });
+
+  it('leaves state untouched when a rotation fails, and the next rotate works', async () => {
+    const { config, open } = await setup();
+    const store = await open();
+    const before = (await store.getVerificationKeys()).map(k => k.kid);
+    failNextGenerate.on = true;
+    await expect(store.rotate()).rejects.toThrow('boom');
+    expect((await store.getVerificationKeys()).map(k => k.kid)).toEqual(before);
+    const promoted = await store.rotate();
+    expect(promoted.kid).toBe(config.sealedSigningKeys.next.kid);
+  });
+
+  it('prunes expired retiring keys during rotate', async () => {
+    const { open, advance } = await setup();
+    const store = await open();
+    await store.rotate();
+    advance(RETIRE_MS);
+    await store.rotate();
+    expect((await store.getVerificationKeys()).map(k => k.status)).toEqual([
+      'active',
+      'next',
+      'retiring',
+    ]);
   });
 });

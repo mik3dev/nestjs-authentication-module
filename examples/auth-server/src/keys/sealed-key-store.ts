@@ -21,6 +21,8 @@ async function openKey(
 ): Promise<ManagedKey> {
   const opened = await envelope.open(sealed, `boot:signing-key:${kid}`);
   try {
+    // The kid-bound context `boot:signing-key:<kid>` ties the sealed value to its kid; the PEM
+    // string copy below cannot be zeroed (only the opened bytes are).
     const key = await importKey({ privateKey: opened.toString('utf8'), kid, alg: 'Ed25519', status });
     return Object.freeze(key);
   } catch {
@@ -64,6 +66,9 @@ export class SealedKeyStore implements KeyStore {
     }
     const active = await openKey(envelope, sealed.active, 'active');
     const next = await openKey(envelope, sealed.next, 'next');
+    if (active.kid === next.kid || active.publicJwk.x === next.publicJwk.x) {
+      throw new Error('invalid sealed signing key');
+    }
     return new SealedKeyStore(retireAfterMs, options.now ?? Date.now, active, next);
   }
 
@@ -71,9 +76,13 @@ export class SealedKeyStore implements KeyStore {
     return this.active;
   }
 
-  async getVerificationKeys(): Promise<ManagedKey[]> {
+  private prune(): void {
     const t = this.now();
     this.retiring = this.retiring.filter(r => t < r.retiredAt + this.retireAfterMs);
+  }
+
+  async getVerificationKeys(): Promise<ManagedKey[]> {
+    this.prune();
     return [this.active, this.next, ...this.retiring.map(r => r.key)];
   }
 
@@ -95,6 +104,7 @@ export class SealedKeyStore implements KeyStore {
     this.active = promoted;
     this.next = newNext;
     this.retiring = [retired, ...this.retiring];
+    this.prune();
     return promoted;
   }
 }
