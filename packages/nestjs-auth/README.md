@@ -459,12 +459,15 @@ If your factory throws after it has opened a secret (for example a second `open(
 
 ```ts
 useFactory: async (envelope: Envelope) => {
-  const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1');
+  const opened: Buffer[] = [];
   try {
+    const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1');
+    opened.push(pepper);
     const other = await envelope.open(process.env.OTHER_SEALED!, 'boot:other:v1'); // may throw
+    opened.push(other);
     return { /* ... uses pepper and other ... */ };
   } catch (err) {
-    pepper.fill(0);
+    for (const buf of opened) buf.fill(0); // every buffer opened so far
     throw err;
   }
 },
@@ -479,16 +482,27 @@ useFactory: async (envelope: Envelope) => {
 - If the runtime does not need the boot KEK, open boot secrets with a local `createEnvelope` inside the factory and keep that KEK out of `EnvelopeModule`, so nothing else in the process can reach it:
 
 ```ts
-import { createEnvelope } from '@mik3dev/auth-envelope';
+import { createEnvelope, type Envelope } from '@mik3dev/auth-envelope';
+import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 
 AuthenticationModule.registerAsync({
   useFactory: async () => {
-    const boot = createEnvelope({
-      keks: [{ id: 'boot', mode: 'aes-kw', key: await loadBootKek(), current: true }],
-    });
+    const kek = await loadBootKek(); // a Buffer / Uint8Array
+    let boot: Envelope;
+    try {
+      boot = createEnvelope({ keks: [{ id: 'boot', mode: 'aes-kw', key: kek, current: true }] });
+    } finally {
+      kek.fill(0); // createEnvelope copies the KEK synchronously
+    }
     const key = await boot.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
     try {
-      return { keys: [{ privateKey: key.toString('utf8') }], issuer: 'https://auth.example.com', audience: 'api' };
+      return {
+        keys: [{ privateKey: key.toString('utf8') }],
+        issuer: 'https://auth.example.com',
+        audience: 'api',
+        accessTokenExpiresIn: '15m',
+        refreshTokenExpiresIn: '7d',
+      };
     } finally {
       key.fill(0);
     }
@@ -584,7 +598,9 @@ import { PasswordService } from '@mik3dev/nestjs-auth/password';
 
 class LoginDto {
   @IsString() @MinLength(3) @MaxLength(254) email!: string;
-  @IsString() @MaxLength(1024) password!: string; // the hasher refuses > 1024 UTF-8 bytes
+  // MaxLength counts characters (UTF-16 code units), not bytes: the hasher's 1024 UTF-8 byte cap
+  // (after NFKC) still applies, so verify returns false and hash rejects a longer password.
+  @IsString() @MaxLength(1024) password!: string;
 }
 
 @Controller()
@@ -618,8 +634,11 @@ Wire it once at the app level:
 ```ts
 // AppModule: ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]) and { provide: APP_GUARD, useClass: ThrottlerGuard }
 // main.ts
+const app = await NestFactory.create<NestExpressApplication>(AppModule); // keep the default bodyParser on
 app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
-app.useBodyParser('json', { limit: '10kb' }); // NestExpressApplication
+// Before listen(): the default json / urlencoded parsers are skipped for the types set here.
+app.useBodyParser('json', { limit: '10kb' });
+app.useBodyParser('urlencoded', { limit: '10kb', extended: true });
 ```
 
 Behind a proxy, key the throttler on the real client IP (`trust proxy` and a `ThrottlerGuard` subclass overriding `getTracker`). For per-account limits, track failures by account id in a shared store (Redis), not only per IP, so a botnet cannot rotate IPs against one account.

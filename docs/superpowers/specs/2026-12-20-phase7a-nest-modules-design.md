@@ -61,7 +61,7 @@ EnvelopeModule.registerAsync({ imports?, inject?, useFactory: (...deps) => Envel
 AuthenticationModule.registerAsync({
   inject: [ENVELOPE],
   useFactory: async (envelope: Envelope) => {
-    const key = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'signing-key:main');
+    const key = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
     try { return { issuer, audience, keys: [{ privateKey: key.toString('utf8') }] }; }
     finally { key.fill(0); }
   },

@@ -25,8 +25,8 @@ import { ENVELOPE, EnvelopeModule, type Envelope, type KekInput } from './envelo
 import { PasswordModule, PasswordService } from './password';
 import type { JwtPayload } from './interfaces';
 
-const SIGNING_CONTEXT = 'signing-key:main';
-const PEPPER_CONTEXT = 'password-pepper:p1';
+const SIGNING_CONTEXT = 'boot:signing-key:main';
+const PEPPER_CONTEXT = 'boot:password-pepper:p1';
 const PASSWORD = 'correct horse battery staple';
 const FAST = { memoryKiB: 19456, passes: 2 } as const;
 

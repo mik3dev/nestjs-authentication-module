@@ -5,8 +5,8 @@
 const assert = require('node:assert/strict');
 const { generateKeyPairSync, randomBytes } = require('node:crypto');
 
-const SIGNING_CONTEXT = 'signing-key:main';
-const PEPPER_CONTEXT = 'password-pepper:p1';
+const SIGNING_CONTEXT = 'boot:signing-key:main';
+const PEPPER_CONTEXT = 'boot:password-pepper:p1';
 const PASSWORD = 'correct horse battery staple';
 // Smallest allowed argon2id cost: keeps the run fast.
 const FAST = { memoryKiB: 19456, passes: 2 };

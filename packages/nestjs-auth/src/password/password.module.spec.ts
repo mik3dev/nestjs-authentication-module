@@ -209,7 +209,7 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
 
   describe.skipIf(!envelopeSupported())('pepper sealed with EnvelopeModule', () => {
     it('registerAsync opens the pepper with ENVELOPE; the module zeroes the opened buffer after boot', async () => {
-      const CONTEXT = 'password-pepper:p1';
+      const CONTEXT = 'boot:password-pepper:p1';
       const kek: KekInput = {
         id: 'k1',
         mode: 'aes-kw',

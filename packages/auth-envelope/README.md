@@ -33,8 +33,8 @@ const envelope = createEnvelope({
 });
 
 // inside an async function (or an ES module with top-level await)
-const sealed = await envelope.seal('my api secret', 'api-key:billing'); // string | Uint8Array
-const secret = await envelope.open(sealed, 'api-key:billing'); // Buffer
+const sealed = await envelope.seal('my api secret', 'boot:api-key:billing'); // string | Uint8Array
+const secret = await envelope.open(sealed, 'boot:api-key:billing'); // Buffer
 secret.fill(0); // zero it when you are done with it
 ```
 
@@ -58,7 +58,7 @@ export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
   imports: [
     AuthenticationModule.registerAsync({
       useFactory: async () => {
-        const signingKey = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'signing-key:main');
+        const signingKey = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
         try {
           return {
             keys: [{ privateKey: signingKey.toString('utf8') }],
@@ -77,7 +77,7 @@ export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
     {
       provide: PASSWORD_HASHER,
       useFactory: async () => {
-        const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'pepper:p1'); // 32+ random bytes
+        const pepper = await envelope.open(process.env.PEPPER_SEALED!, 'boot:password-pepper:p1'); // 32+ random bytes
         try {
           return createPasswordHasher({ peppers: [{ id: 'p1', secret: pepper, current: true }] });
         } finally {
@@ -125,13 +125,13 @@ A seal-only (public) KEK can seal but never open: a value whose kid names it fai
 
 ### Context
 
-`context` (1-256 printable ASCII characters, `0x20`-`0x7e`) is bound into the AAD but **not stored**. You must pass the same context to `open`. Use one per field and row, e.g. `"pepper:p1"` or `"user:42:totp"`, so a sealed value copied to another row does not open.
+`context` (1-256 printable ASCII characters, `0x20`-`0x7e`) is bound into the AAD but **not stored**. You must pass the same context to `open`. Use one per field and row, e.g. `"boot:password-pepper:p1"` or `"data:users.totp:42"`, so a sealed value copied to another row does not open; the purpose prefix (`boot:`, `data:`) keeps a value of one purpose from opening as another.
 
 ## Security model
 
 - **X-Wing gives confidentiality, not sender authentication.** Anyone holding the `publicKey` can create a value that the secret key opens as genuine, so a party with the public key and write access to your database can substitute a stored secret (a TOTP secret, a pepper, a signing key) with one they chose. Do not publish the public key; keep it restricted to the services meant to write. Where substitution matters, use `aes-kw` (only holders of the secret KEK can seal) or integrity-protected storage.
 - **The forgery risk lasts as long as the X-Wing secret key is in the opener's ring**, even after it stops being `current`: values sealed by a holder of the old public key still open. After rotating away from an `xwing` KEK and rewrapping, remove its entry from the ring.
-- **No version binding, in both modes.** An older sealed value for the same row and context still opens, so someone with write access can roll a value back to an earlier one. If that matters, bind a version into the context (e.g. `"user:42:totp:v7"`) and keep the version where an attacker cannot change it.
+- **No version binding, in both modes.** An older sealed value for the same row and context still opens, so someone with write access can roll a value back to an earlier one. If that matters, bind a version into the context (e.g. `"data:users.totp:42:v7"`) and keep the version where an attacker cannot change it.
 
 ## Format
 
