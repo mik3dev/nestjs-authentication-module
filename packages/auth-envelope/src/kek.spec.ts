@@ -13,6 +13,16 @@ const aes = (id: string, extra: object = {}): Record<string, unknown> => ({
 });
 const OPTIONS_MESSAGE = 'invalid envelope options';
 
+/** The error `fn` throws; fails the test when it does not throw. */
+function thrown(fn: () => unknown): Error {
+  try {
+    fn();
+  } catch (e) {
+    return e as Error;
+  }
+  throw new Error('expected a throw');
+}
+
 function rejects(keks: unknown, secret?: string): void {
   let message = '';
   try {
@@ -256,21 +266,16 @@ describe('parseKeyring', () => {
 
   it('error messages never contain key material', () => {
     const key = b64u(randomBytes(32));
-    try {
-      parseKeyring([{ id: 'a', mode: 'aes-kw', key, extra: 1, current: true }]);
-    } catch (e) {
-      expect((e as Error).message).toBe(OPTIONS_MESSAGE);
-      expect((e as Error).message).not.toContain(key);
-      expect((e as Error).stack ?? '').not.toContain(key);
-    }
+    const e = thrown(() => parseKeyring([{ id: 'a', mode: 'aes-kw', key, extra: 1, current: true }]));
+    expect(e.message).toBe(OPTIONS_MESSAGE);
+    expect(e.message).not.toContain(key);
+    expect(e.stack ?? '').not.toContain(key);
   });
 
   it('is not an EnvelopeError (that class is for open failures)', () => {
-    try {
-      parseKeyring([]);
-    } catch (e) {
-      expect(e).not.toBeInstanceOf(EnvelopeError);
-    }
+    const e = thrown(() => parseKeyring([]));
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(EnvelopeError);
   });
 });
 
