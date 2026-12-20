@@ -13,6 +13,7 @@ import { MemoryRefreshTokenStore } from './sessions/refresh-token-store';
 import { JwksController } from './jwks.controller';
 import { clientOptions, rsaPair, serverOptions, testPair } from './__fixtures__/keys';
 import { bearer } from './__fixtures__/tokens';
+import { ML_DSA_SUPPORTED } from './__fixtures__/ml-dsa';
 
 const payloadOf = (token: string) =>
   JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as Record<string, unknown>;
@@ -435,5 +436,37 @@ describe('AuthenticationModule global guard', () => {
       async () => undefined,
     );
     expect(cookieWarnings()).toHaveLength(0);
+  });
+
+  it.runIf(ML_DSA_SUPPORTED)('warns for an ML-DSA-65 issuer key with a cookie extractor, not for Ed25519', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const mlDsaWarnings = () =>
+      warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens are about 4.5 KB'));
+    const keyStore = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 1000 });
+    const opts = {
+      issuer: serverOptions.issuer,
+      audience: serverOptions.audience,
+      accessTokenExpiresIn: serverOptions.accessTokenExpiresIn,
+      refreshTokenExpiresIn: serverOptions.refreshTokenExpiresIn,
+      globalGuard: false, extractors: [fromCookie('at', { allowedOrigins: ['https://app.test'] })],
+    };
+    await withApp([AuthenticationModule.register({ ...opts, keyStore })], async () => undefined);
+    expect(mlDsaWarnings()).toEqual([
+      [
+        'ML-DSA-65 access tokens are about 4.5 KB, above the 4096-byte cookie limit; prefer the Authorization header',
+      ],
+    ]);
+    warn.mockClear();
+    await withApp([AuthenticationModule.register({ ...opts, keys: serverOptions.keys })], async () => undefined);
+    expect(mlDsaWarnings()).toHaveLength(0);
+  });
+
+  it('does not warn for the client module', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await withApp(
+      [AuthenticationClientModule.register({ ...clientOptions, extractors: [fromCookie('at')] })],
+      async () => undefined,
+    );
+    expect(warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens'))).toHaveLength(0);
   });
 });

@@ -2,7 +2,7 @@
 
 Framework-agnostic JWT key management and signing primitives built on [jose](https://github.com/panva/jose). No Nest dependency. Used by [`@mik3dev/nestjs-auth`](../nestjs-auth).
 
-Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`. `none`, `HS*` and the polymorphic `EdDSA` are never accepted.
+Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65` (post-quantum, Node >= 24.7). `none`, `HS*` and the polymorphic `EdDSA` are never accepted.
 
 ## Keys
 
@@ -26,6 +26,15 @@ const store = await StaticKeyStore.create([
 - Key states: `next` (published, does not sign yet), `active` (signs and verifies), `retiring` (verifies only). Removing a key revokes it.
 - RSA keys below 2048 bits are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })` creates an `active` and a `next` key; `rotate()` promotes `next`, retires the old key for `gracePeriodMs` and publishes a fresh `next`. A `retiring` key never keeps its `privateKey`. Keys live in memory only: lost on restart, not shared across instances.
+
+## Post-quantum signing (ML-DSA-65)
+
+`ML-DSA-65` (FIPS 204) is opt-in: Ed25519 stays the default. Give `importKey` / `StaticKeyStore` an ML-DSA PEM (or an `AKP` JWK) or `alg: 'ML-DSA-65'`, or use `MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs })`. Verification accepts it by default everywhere (`algorithms` defaults to the whole allow-list).
+
+- Needs Node >= 24.7.0 **built with OpenSSL >= 3.5**. Anything else (including a Node linked to an older shared OpenSSL) fails the same capability probe with the same message: `ML-DSA-65 requires Node >= 24.7.0`.
+- On Node < 24.7, an ML-DSA PEM without `alg` reports the generic invalid-key error; pass `alg: 'ML-DSA-65'` to get the explicit message above.
+- Tokens are about 4.5 KB: send them in the `Authorization` header, not in cookies (4096-byte limit).
+- A key is only used with the alg it was imported for; an `ML-DSA-65` header against an Ed25519 key (and the reverse) is rejected.
 
 ## Signing and verifying
 

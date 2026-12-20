@@ -24,6 +24,7 @@ import {
   assertSingleGlobalGuard,
   assertSingleRegistration,
   warnCookieWithoutOrigins,
+  warnMlDsaCookie,
 } from './single-registration';
 import { nestCoreMajor, warnUnguardedGateways } from './boot-warnings';
 import {
@@ -92,6 +93,7 @@ export class AuthenticationModule implements OnModuleInit {
   constructor(
     private readonly modules: ModulesContainer,
     @Inject(AUTH_MODULE_OPTIONS) private readonly options: AuthModuleOptions,
+    @Inject(AUTH_KEY_STORE) private readonly keyStore: KeyStore,
   ) {
     assertSingleRegistration(modules, AuthenticationModule);
   }
@@ -105,7 +107,18 @@ export class AuthenticationModule implements OnModuleInit {
     assertSingleGlobalGuard(this.modules, AuthenticationModule, enabled);
     const logger = new Logger(AuthenticationModule.name);
     warnCookieWithoutOrigins(this, this.options.extractors, logger);
+    await this.warnMlDsaCookie(logger);
     if (enabled) warnUnguardedGateways(this.modules, await nestCoreMajor(), logger);
+  }
+
+  /** Best effort: a store failure here must not change boot (the store's own errors surface elsewhere). */
+  private async warnMlDsaCookie(logger: Logger): Promise<void> {
+    try {
+      const keys = await this.keyStore.getVerificationKeys();
+      warnMlDsaCookie(this, this.options.extractors, keys.map(k => k.alg), logger);
+    } catch {
+      // ignored on purpose
+    }
   }
 
   /** Registers the module with static options (shape validated immediately, keys at boot). */

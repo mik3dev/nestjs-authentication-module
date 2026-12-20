@@ -223,6 +223,14 @@ await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiri
 
 Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
 
+#### Post-quantum signing (ML-DSA-65)
+
+Opt-in on the issuer: use a key with `alg: 'ML-DSA-65'` (PEM or `AKP` JWK) in `keys`, or `MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs })`. Ed25519 stays the default.
+
+- **Node >= 24.7.0 (OpenSSL >= 3.5) on the issuer and on every resource server before you rotate.** A client on an older Node cannot verify ML-DSA tokens; clients accept `ML-DSA-65` by default, so restrict `algorithms` only to opt out.
+- Tokens are about 4.5 KB: use the `Authorization` header. With a cookie extractor the issuer logs a boot warning (`ML-DSA-65 access tokens are about 4.5 KB, above the 4096-byte cookie limit; prefer the Authorization header`).
+- Migration with `StaticKeyStore`: add the ML-DSA key as `status: 'next'` and deploy; once every client has refreshed its JWKS (>= 15 minutes, see the runbook above) and runs Node >= 24.7, promote it to `active` and set the old key `retiring`.
+
 ## Resource server
 
 ```typescript
