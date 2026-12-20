@@ -99,13 +99,16 @@ export async function buildPasswordService(
 async function buildService(options: unknown): Promise<PasswordService> {
   const o = readOwn(options);
   const { breachCheck } = o;
-  if (breachCheck !== undefined && breachCheck !== false && !isPlainObject(breachCheck)) fail();
+  // Evaluated once: a Proxy whose getPrototypeOf changes between reads cannot pass validation
+  // and then skip the checker.
+  const hibp = breachCheck !== undefined && breachCheck !== false;
+  if (hibp && !isPlainObject(breachCheck)) fail();
   // Policy and HIBP are validated before the hasher, so a bad option never leaves a pepper copy.
   const policy = snapshotPolicy(o.policy);
   // Boot validation through auth-password itself (its constant message); no breach checker, so
   // no network. Problems for the probe are fine: only a throw means invalid options.
   await checkPassword('boot-probe', policy as PasswordPolicyOptions);
-  if (isPlainObject(breachCheck)) {
+  if (hibp) {
     policy.breachChecker = hibpBreachChecker(breachCheck as HibpOptions);
   }
   const hasher = createPasswordHasher(o.hasher as PasswordHasherOptions | undefined);

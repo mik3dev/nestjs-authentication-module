@@ -399,6 +399,35 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
     await app.close();
   });
 
+  it('breachCheck whose getPrototypeOf flips after the first read is never silently disabled', async () => {
+    let fetches = 0;
+    const fetch = (async () => {
+      fetches += 1;
+      return new Response('', { status: 200 });
+    }) as typeof globalThis.fetch;
+    let protoReads = 0;
+    const breachCheck = new Proxy(
+      { fetch },
+      {
+        getPrototypeOf() {
+          protoReads += 1;
+          return protoReads === 1 ? Object.prototype : Array.prototype;
+        },
+      },
+    );
+    const app = await boot(PasswordModule.register({ hasher: FAST, breachCheck })).catch(
+      (e: unknown) => e,
+    );
+    if (app instanceof Error) {
+      expect(app.message).toMatch(/^invalid (password module|breach checker) options$/);
+      return;
+    }
+    const nest = app as INestApplication;
+    await nest.get(PasswordService).check(PASSWORD);
+    expect(fetches).toBe(1);
+    await nest.close();
+  });
+
   it("invalid policy options fail boot with auth-password's message", async () => {
     await expect(boot(PasswordModule.register({ policy: { minLength: 0 } }))).rejects.toThrow(
       /^invalid password policy options$/,
