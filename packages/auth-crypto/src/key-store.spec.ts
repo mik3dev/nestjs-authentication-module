@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { KeyError } from './errors';
 import { MemoryKeyStore, StaticKeyStore } from './key-store';
 import { ed25519Pem } from './__fixtures__/keys';
+import { ML_DSA_SUPPORTED } from './ml-dsa';
 
 describe('StaticKeyStore', () => {
   it('StaticKeyStore: single key defaults to active and signs', async () => {
@@ -190,5 +191,23 @@ describe('MemoryKeyStore', () => {
   it.each(['ES384', 'RS256'] as const)('MemoryKeyStore.generate: honours alg %s', async alg => {
     const store = await MemoryKeyStore.generate({ alg, gracePeriodMs: GRACE });
     expect((await store.getActiveSigningKey()).alg).toBe(alg);
+  });
+});
+
+describe('MemoryKeyStore ML-DSA-65', () => {
+  it.runIf(ML_DSA_SUPPORTED)('MemoryKeyStore with alg ML-DSA-65 rotates and signs', async () => {
+    const store = await MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 60_000 });
+    const first = await store.getActiveSigningKey();
+    expect(first.alg).toBe('ML-DSA-65');
+    const rotated = await store.rotate();
+    expect(rotated.alg).toBe('ML-DSA-65');
+    expect(rotated.kid).not.toBe(first.kid);
+    expect(rotated.privateKey).toBeDefined();
+  });
+
+  it.runIf(!ML_DSA_SUPPORTED)('MemoryKeyStore ML-DSA-65 throws the gate message', async () => {
+    await expect(MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs: 1000 })).rejects.toThrow(
+      /ML-DSA-65 requires Node >= 24\.7\.0/,
+    );
   });
 });

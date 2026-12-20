@@ -12,6 +12,7 @@ import {
 } from './algorithms';
 import { KeyError } from './errors';
 import { PRIVATE_MEMBERS, PUBLIC_MEMBERS } from './jwk-members';
+import { assertMlDsaSupported } from './ml-dsa';
 
 export interface KeyInput {
   /** PEM (PKCS#8) or JWK JSON string. */
@@ -39,6 +40,8 @@ export interface PublicJwk {
   y?: string;
   n?: string;
   e?: string;
+  /** ML-DSA public key (JWK kty AKP). */
+  pub?: string;
 }
 
 export interface ManagedKey {
@@ -72,6 +75,26 @@ function jwkKid(value: string | undefined): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The `kty` of a JWK JSON string, when it is a string. Never throws. */
+function jwkKty(value: string | undefined): unknown {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return undefined;
+  try {
+    const jwk = JSON.parse(value) as unknown;
+    return typeof jwk === 'object' && jwk !== null ? (jwk as { kty?: unknown }).kty : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** ML-DSA is requested explicitly (alg) or by an AKP JWK input. */
+function requiresMlDsa(input: KeyInput): boolean {
+  return (
+    input.alg === 'ML-DSA-65' ||
+    jwkKty(input.privateKey) === 'AKP' ||
+    jwkKty(input.publicKey) === 'AKP'
+  );
 }
 
 /** A resource server's publicKey must never hold private material (PEM or JWK). */
@@ -154,6 +177,8 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
   if (input.privateKey === undefined && input.publicKey === undefined) {
     throw new KeyError('either privateKey or publicKey is required');
   }
+
+  if (requiresMlDsa(input)) assertMlDsaSupported();
 
   const privateKey =
     input.privateKey === undefined ? undefined : parseKey('privateKey', input.privateKey);

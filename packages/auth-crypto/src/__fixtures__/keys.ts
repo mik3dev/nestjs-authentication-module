@@ -29,6 +29,14 @@ export function rsaPem(modulusLength: number): PemPair {
   });
 }
 
+/** ML-DSA-65 pair; only call where ML_DSA_SUPPORTED (Node >= 24.7). */
+export function mlDsaPem(): PemPair {
+  return generateKeyPairSync('ml-dsa-65' as never, {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  }) as unknown as PemPair;
+}
+
 export function toJwkJson(key: KeyObject): string {
   return JSON.stringify(key.export({ format: 'jwk' }));
 }
