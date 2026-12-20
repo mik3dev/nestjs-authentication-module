@@ -73,12 +73,19 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
   if (!known) fail();
 }
 
+/** True when every byte is 0 (OR-accumulated: no early exit on the first non-zero byte). */
+function isAllZero(bytes: Uint8Array): boolean {
+  let acc = 0;
+  for (const b of bytes) acc |= b;
+  return acc === 0;
+}
+
 /**
  * Private copy of exactly `length` bytes in its own (unpooled) allocation; a string must be
  * canonical unpadded base64url. The length is checked on the copy, never trusted from the
- * caller's object. The intermediate (possibly pooled) decode or copy is zeroed.
+ * caller's object. A `secret` (aes-kw key, X-Wing seed) must not be all zero. The intermediate (possibly pooled) decode or copy is zeroed.
  */
-function keyBytes(value: unknown, length: number): Buffer {
+function keyBytes(value: unknown, length: number, secret = false): Buffer {
   let temp: Uint8Array | undefined;
   if (typeof value === 'string') temp = decodeCanonical(value, length);
   // new Uint8Array(typedArray) copies by the internal length slot, not an overridable getter.
@@ -86,6 +93,8 @@ function keyBytes(value: unknown, length: number): Buffer {
   if (!temp) return fail();
   try {
     if (temp.length !== length) return fail();
+    // An all-zero secret (unset buffer, zeroed too early) is never a real KEK or seed.
+    if (secret && isAllZero(temp)) return fail();
     const out = Buffer.alloc(length);
     out.set(temp);
     return out;
@@ -122,7 +131,7 @@ function resolveKek(input: unknown): Resolved {
 
   if (mode === 'aes-kw') {
     assertKnownKeys(input, AES_KEYS);
-    const key = keyBytes(own(o, 'key'), AES_KEY_BYTES);
+    const key = keyBytes(own(o, 'key'), AES_KEY_BYTES, true);
     return { kek: Object.freeze({ id, mode, key }), current: isCurrent, material: key };
   }
   if (mode !== 'xwing') return fail();
@@ -130,7 +139,7 @@ function resolveKek(input: unknown): Resolved {
 
   if (Object.hasOwn(o, 'secretKey')) {
     assertKnownKeys(input, XWING_SECRET_KEYS);
-    const seed = keyBytes(own(o, 'secretKey'), XWING_SEED_BYTES);
+    const seed = keyBytes(own(o, 'secretKey'), XWING_SEED_BYTES, true);
     try {
       const { publicKey, decap } = xwingKeyPair(seed);
       const encap = xwingPublicKey(publicKey);

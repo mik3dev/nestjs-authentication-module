@@ -329,6 +329,18 @@ describe('parseKeyring', () => {
     rejects([{ id: 'a', mode: 'aes-kw', key: [1, 2, 3], current: true }]);
   });
 
+  it('rejects an all-zero aes-kw key and an all-zero X-Wing seed (Buffer, Uint8Array, base64url)', () => {
+    const zero = Buffer.alloc(32);
+    for (const v of [zero, new Uint8Array(32), b64u(zero)]) {
+      rejects([{ id: 'a', mode: 'aes-kw', key: v, current: true }]);
+      rejects([{ id: 'x', mode: 'xwing', secretKey: v, current: true }]);
+    }
+    // One non-zero byte is enough to pass the check.
+    const one = Buffer.alloc(32);
+    one[31] = 1;
+    expect(() => parseKeyring([{ id: 'a', mode: 'aes-kw', key: one, current: true }])).not.toThrow();
+  });
+
   it('rejects an invalid X-Wing public key (right length, bad content)', () => {
     rejects([{ id: 'x', mode: 'xwing', publicKey: Buffer.alloc(1216, 0xff), current: true }]);
   });
