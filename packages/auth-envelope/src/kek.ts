@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { assertAvailable } from './availability';
+import { decodeCanonical } from './base64url';
 import {
   xwingKeyPair,
   xwingPublicKey,
@@ -8,8 +9,7 @@ import {
 } from './xwing';
 
 const OPTIONS_ERROR = 'invalid envelope options';
-const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const B64URL_RE = /^[A-Za-z0-9_-]*$/;
+export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const AES_KEY_BYTES = 32;
 const SEED_BYTES = 32;
 const PUBLIC_KEY_BYTES = 1216;
@@ -49,14 +49,7 @@ function assertKnownKeys(o: object, allowed: ReadonlySet<PropertyKey>): void {
 /** Private copy of exactly `length` bytes; a string must be canonical unpadded base64url. */
 function keyBytes(value: unknown, length: number): Buffer {
   if (typeof value === 'string') {
-    // Reject by length before decoding (4/3 expansion, no padding).
-    if (value.length !== Math.ceil((length * 4) / 3) || !B64URL_RE.test(value)) return fail();
-    const decoded = Buffer.from(value, 'base64url');
-    if (decoded.length !== length || decoded.toString('base64url') !== value) {
-      decoded.fill(0);
-      return fail();
-    }
-    return decoded;
+    return decodeCanonical(value, length) ?? fail();
   }
   if (value instanceof Uint8Array && value.byteLength === length) {
     return Buffer.from(value);
