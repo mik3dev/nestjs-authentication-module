@@ -1,0 +1,1 @@
+export { assertAvailable } from './availability';

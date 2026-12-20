@@ -1,0 +1,97 @@
+import { randomBytes } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { XWING_VECTORS } from './__fixtures__/xwing-vectors';
+import { xwingDecaps, xwingEncaps, xwingKeyPair, xwingPublicKey } from './xwing';
+
+const hex = (s: string): Buffer => Buffer.from(s, 'hex');
+
+describe('X-Wing (draft-connolly-cfrg-xwing-kem-11)', () => {
+  XWING_VECTORS.forEach((v, i) => {
+    it(`keygen matches vector ${i + 1} pk`, () => {
+      const { publicKey } = xwingKeyPair(hex(v.seed));
+      expect(publicKey.length).toBe(1216);
+      expect(publicKey.toString('hex')).toBe(v.pk);
+    });
+
+    it(`decaps matches vector ${i + 1} ss`, () => {
+      const { decap } = xwingKeyPair(hex(v.seed));
+      expect(xwingDecaps(decap, hex(v.ct)).toString('hex')).toBe(v.ss);
+    });
+  });
+
+  it('encaps/decaps round trip', () => {
+    const { publicKey, decap } = xwingKeyPair(randomBytes(32));
+    const { sharedSecret, ciphertext } = xwingEncaps(xwingPublicKey(publicKey));
+    expect(sharedSecret.length).toBe(32);
+    expect(ciphertext.length).toBe(1120);
+    expect(xwingDecaps(decap, ciphertext).equals(sharedSecret)).toBe(true);
+  });
+
+  it('encaps is randomized', () => {
+    const pk = xwingPublicKey(xwingKeyPair(randomBytes(32)).publicKey);
+    const a = xwingEncaps(pk);
+    const b = xwingEncaps(pk);
+    expect(a.ciphertext.equals(b.ciphertext)).toBe(false);
+    expect(a.sharedSecret.equals(b.sharedSecret)).toBe(false);
+  });
+
+  it('decaps with a different seed gives a different ss', () => {
+    const { publicKey } = xwingKeyPair(randomBytes(32));
+    const other = xwingKeyPair(randomBytes(32)).decap;
+    const { sharedSecret, ciphertext } = xwingEncaps(xwingPublicKey(publicKey));
+    // ML-KEM implicit rejection: no throw, just an unrelated secret.
+    const ss = xwingDecaps(other, ciphertext);
+    expect(ss.length).toBe(32);
+    expect(ss.equals(sharedSecret)).toBe(false);
+  });
+
+  it('rejects seed of 31 bytes', () => {
+    expect(() => xwingKeyPair(new Uint8Array(31))).toThrow(
+      new RangeError('X-Wing seed must be 32 bytes'),
+    );
+  });
+
+  it('public key of 1215 bytes', () => {
+    expect(() => xwingPublicKey(new Uint8Array(1215))).toThrow(
+      new RangeError('X-Wing public key must be 1216 bytes'),
+    );
+  });
+
+  it('ciphertext of 1119 bytes', () => {
+    const { decap } = xwingKeyPair(randomBytes(32));
+    expect(() => xwingDecaps(decap, new Uint8Array(1119))).toThrow(
+      new RangeError('X-Wing ciphertext must be 1120 bytes'),
+    );
+  });
+
+  it('rejects a non-Uint8Array input with the same constant message', () => {
+    expect(() => xwingKeyPair('x'.repeat(32) as unknown as Uint8Array)).toThrow(
+      new RangeError('X-Wing seed must be 32 bytes'),
+    );
+  });
+
+  it('rejects a public key whose ML-KEM part is not a valid encapsulation key', () => {
+    // FIPS 203 modulus check: coefficients >= q (all 0xff) are refused on import.
+    const bad = Buffer.alloc(1216, 0xff);
+    expect(() => xwingPublicKey(bad)).toThrow(new RangeError('invalid X-Wing public key'));
+  });
+
+  it('rejects a public key whose X25519 part is a low-order point', () => {
+    const pk = Buffer.from(xwingKeyPair(randomBytes(32)).publicKey);
+    pk.fill(0, 1184); // all-zero u-coordinate: ECDH output would be zero
+    expect(() => xwingPublicKey(pk)).toThrow(new RangeError('invalid X-Wing public key'));
+  });
+
+  it('decaps of a ciphertext with a low-order X25519 part throws a constant RangeError', () => {
+    const { publicKey, decap } = xwingKeyPair(randomBytes(32));
+    const ct = Buffer.from(xwingEncaps(xwingPublicKey(publicKey)).ciphertext);
+    ct.fill(0, 1088);
+    expect(() => xwingDecaps(decap, ct)).toThrow(new RangeError('invalid X-Wing ciphertext'));
+  });
+
+  it('public key round-trips through xwingPublicKey', () => {
+    const { publicKey, decap } = xwingKeyPair(randomBytes(32));
+    const { sharedSecret, ciphertext } = xwingEncaps(xwingPublicKey(Uint8Array.from(publicKey)));
+    expect(xwingDecaps(decap, ciphertext).equals(sharedSecret)).toBe(true);
+  });
+});
