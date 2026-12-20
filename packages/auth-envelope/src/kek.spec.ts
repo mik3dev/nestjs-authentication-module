@@ -195,6 +195,16 @@ describe('parseKeyring', () => {
     rejects(keks);
   });
 
+  it('maps a Proxy keks array whose length trap throws to the constant message', () => {
+    const keks = new Proxy([aes('a', { current: true })], {
+      get(target, key, receiver) {
+        if (key === 'length') throw new Error('length detail');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    rejects(keks);
+  });
+
   it('keeps own entry values when Object.prototype has accessors or non-writable fields', () => {
     const key = randomBytes(32);
     Object.defineProperty(Object.prototype, 'key', {
