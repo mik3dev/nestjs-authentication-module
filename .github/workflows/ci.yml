@@ -35,6 +35,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm test:scripts
       - run: pnpm test
         if: matrix.node != 22
       # auth-password needs crypto.argon2 and auth-envelope needs ML-KEM (Node >= 24.7.0)
