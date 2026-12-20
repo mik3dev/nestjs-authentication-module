@@ -1,14 +1,22 @@
 import { fileURLToPath } from 'node:url';
 import swc from 'unplugin-swc';
 import { defineConfig } from 'vitest/config';
+import { envelopeSupported } from './src/__fixtures__/envelope.ts';
+
+const source = (pkg: string) =>
+  fileURLToPath(new URL(`../${pkg}/src/index.ts`, import.meta.url));
+
+// Below Node 24.7 / OpenSSL 3.5 the envelope specs skip, so their code must not count.
+const unsupported = envelopeSupported() ? [] : ['src/envelope/**'];
 
 export default defineConfig({
   // SWC (unlike esbuild) emits decorator metadata, which Nest DI relies on.
   plugins: [swc.vite({ module: { type: 'es6' } })],
   resolve: {
-    // Same mapping as tsconfig `paths`: tests run against auth-crypto's source.
+    // Same mapping as tsconfig `paths`: tests run against the sibling packages' source.
     alias: {
-      '@mik3dev/auth-crypto': fileURLToPath(new URL('../auth-crypto/src/index.ts', import.meta.url)),
+      '@mik3dev/auth-crypto': source('auth-crypto'),
+      '@mik3dev/auth-envelope': source('auth-envelope'),
     },
   },
   test: {
@@ -17,7 +25,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      exclude: ['src/**/*.spec.ts', 'src/**/index.ts', 'src/__fixtures__/**'],
+      exclude: ['src/**/*.spec.ts', 'src/**/index.ts', 'src/__fixtures__/**', ...unsupported],
       // Project rule: >= 80 % on every metric.
       thresholds: { lines: 80, branches: 80, functions: 80, statements: 80 },
     },

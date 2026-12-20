@@ -286,6 +286,9 @@ importers:
       '@arethetypeswrong/cli':
         specifier: ^0.18.5
         version: 0.18.5
+      '@mik3dev/auth-envelope':
+        specifier: workspace:*
+        version: link:../auth-envelope
       '@nestjs/common':
         specifier: ^12.0.0
         version: 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
@@ -562,10 +565,13 @@ packages:
     resolution: {directory: packages/nestjs-auth, type: directory}
     engines: {node: '>=22.12.0'}
     peerDependencies:
+      '@mik3dev/auth-envelope': workspace:^
       '@nestjs/common': ^11.0.0 || ^12.0.0
       '@nestjs/core': ^11.0.0 || ^12.0.0
       '@nestjs/websockets': ^11.0.0 || ^12.0.0
     peerDependenciesMeta:
+      '@mik3dev/auth-envelope':
+        optional: true
       '@nestjs/websockets':
         optional: true
 

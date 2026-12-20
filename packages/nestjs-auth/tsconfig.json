@@ -2,8 +2,13 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    // Typecheck against auth-crypto's source, so no build is needed first.
-    "paths": { "@mik3dev/auth-crypto": ["../auth-crypto/src/index.ts"] }
+    // auth-envelope's source (typechecked through `paths`) uses ES2024 string APIs; Node 22 has them.
+    "lib": ["ES2024"],
+    // Typecheck against the sibling packages' source, so no build is needed first.
+    "paths": {
+      "@mik3dev/auth-crypto": ["../auth-crypto/src/index.ts"],
+      "@mik3dev/auth-envelope": ["../auth-envelope/src/index.ts"]
+    }
   },
   "include": ["src"]
 }
