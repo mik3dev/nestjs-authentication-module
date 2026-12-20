@@ -17,8 +17,16 @@ describe('socket.io on resource-api', () => {
     const socket = io(stack.apiUrl, { transports: ['websocket'], reconnection: false, ...options });
     sockets.push(socket);
     await new Promise<void>((resolve, reject) => {
-      socket.once('connect', resolve);
-      socket.once('connect_error', reject);
+      const onConnect = (): void => {
+        socket.off('connect_error', onError);
+        resolve();
+      };
+      const onError = (error: Error): void => {
+        socket.off('connect', onConnect);
+        reject(error);
+      };
+      socket.once('connect', onConnect);
+      socket.once('connect_error', onError);
     });
     return socket;
   };

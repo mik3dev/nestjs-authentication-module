@@ -71,9 +71,16 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   let pool: Pool | undefined;
   let apiApp: Awaited<ReturnType<typeof createApi>> | undefined;
   const stop = async (): Promise<void> => {
-    await apiApp?.close();
-    await pool?.end();
-    await issuerApp.close();
+    // Close in order (api before its pool, issuer last), keep going past a failure, rethrow the first.
+    const errors: unknown[] = [];
+    for (const close of [() => apiApp?.close(), () => pool?.end(), () => issuerApp.close()]) {
+      try {
+        await close();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) throw errors[0];
   };
   try {
     await issuerApp.listen(port, '127.0.0.1');

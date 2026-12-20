@@ -58,11 +58,13 @@ describe.skipIf(!process.env.DATABASE_URL)('flows (Postgres)', () => {
     expect((await issuer.post('/auth/refresh').send({ refreshToken: user.refreshToken })).status).toBe(401);
   });
 
-  it('logout-all revokes every session, access and refresh, on both apps', async () => {
+  it('logout-all kills every refresh family and the caller\'s access token, not other access tokens', async () => {
     const first = await newUser(stack);
     const second = await login(stack, first.email);
     expect((await issuer.post('/auth/logout-all').set(...bearer(first.accessToken))).status).toBe(204);
     expect((await api.get('/notes').set(...bearer(first.accessToken))).status).toBe(401);
+    // Only the caller's access token is denylisted: the other session's lives until exp.
+    expect((await api.get('/notes').set(...bearer(second.accessToken))).status).toBe(200);
     for (const session of [first, second]) {
       expect((await issuer.post('/auth/refresh').send({ refreshToken: session.refreshToken })).status).toBe(401);
     }

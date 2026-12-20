@@ -243,15 +243,15 @@ describe('flows (in memory)', () => {
   });
 });
 
-// SLOW (~4 s of real waiting): the library's clock tolerance defaults to 0 and exp is whole seconds.
+// SLOW (~5 s of real waiting): the library's clock tolerance defaults to 0 and exp is whole seconds.
 describe('expired access token (slow: real wait)', () => {
   it('is 401 on both apps once exp has passed', async () => {
-    const short = await startStack({ accessTtlSec: 2 });
+    const short = await startStack({ accessTtlSec: 3 });
     try {
       const user = await newUser(short);
       const live = await request(short.apiUrl).get('/notes').set(...bearer(user.accessToken));
       expect(live.status).toBe(200);
-      await new Promise((resolve) => setTimeout(resolve, 3500));
+      await new Promise((resolve) => setTimeout(resolve, 4500));
       expect((await request(short.apiUrl).get('/notes').set(...bearer(user.accessToken))).status).toBe(401);
       expect((await request(short.issuerUrl).get('/me').set(...bearer(user.accessToken))).status).toBe(401);
     } finally {
