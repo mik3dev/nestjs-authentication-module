@@ -17,3 +17,14 @@ allowBuilds:
 # (true for Nest 11); otherwise it links. scripts/check-dist-imports.mjs covers the gap.
 syncInjectedDepsAfterScripts:
   - build
+
+# Resolve each importer's peers on their own: without this, pnpm reuses the nestjs-auth
+# snapshot that carries the optional peers (from tests/compat-modules-*) for
+# tests/compat-nest11 / -nest12, whose root-entry floor run must have both peers absent.
+dedupePeerDependents: false
+# Keep the optional peers out of the hidden hoisted store (node_modules/.pnpm/node_modules):
+# Node's resolution walks up into it, so a hoisted copy would leak them into those apps too.
+hoistPattern:
+  - '*'
+  - '!@mik3dev/auth-envelope'
+  - '!@mik3dev/auth-password'
