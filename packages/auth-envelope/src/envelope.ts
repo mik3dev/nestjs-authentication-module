@@ -15,7 +15,10 @@ export interface Envelope {
   seal(plaintext: Uint8Array | string, context: string): Promise<string>;
   /** Decrypts; every failure is `EnvelopeError('envelope open failed')`. The caller may zero the result. */
   open(sealed: string, context: string): Promise<Buffer>;
-  /** True when the value's kid is not the current KEK's; false for a malformed value. Never throws. */
+  /**
+   * True when the value's kid is in the ring but is not the current KEK's; false for a
+   * malformed value or a kid this ring does not hold. Never throws.
+   */
   needsRewrap(sealed: string): boolean;
   /** Opens, then seals again under the current KEK with a fresh DEK. */
   rewrap(sealed: string, context: string): Promise<string>;
@@ -178,7 +181,8 @@ export function createEnvelope(options: EnvelopeOptions): Envelope {
     open,
     needsRewrap(sealed: string): boolean {
       const parts = parse(sealed);
-      return parts !== undefined && parts.kid !== ring.current.id;
+      // A kid this ring does not hold cannot be rewrapped here: false, like garbage.
+      return parts !== undefined && parts.kid !== ring.current.id && ring.byId.has(parts.kid);
     },
     async rewrap(sealed: string, context: string): Promise<string> {
       const plaintext = await open(sealed, context);

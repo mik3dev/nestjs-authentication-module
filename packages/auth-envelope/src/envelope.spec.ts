@@ -221,7 +221,7 @@ describe.each(MODES)('round trip (%s)', (mode) => {
     }
   });
 
-  it('never reuses an iv or wrapped DEK across 1000 concurrent seals', async () => {
+  it('never reuses an iv or wrapped DEK across 1000 seals (sequential work, Promise.all)', async () => {
     const sealed = await Promise.all(Array.from({ length: 1000 }, () => env.seal('same', CONTEXT)));
     expect(new Set(sealed.map((s) => fields(s)[4])).size).toBe(1000);
     expect(new Set(sealed.map((s) => fields(s)[3])).size).toBe(1000);
@@ -257,6 +257,28 @@ describe('keyring', () => {
     expect((await secret.open(back, CONTEXT)).toString()).toBe('back');
   });
 
+  it('seal(Uint8Array) leaves the caller buffer intact', async () => {
+    const env = createEnvelope({ keks: [kek('aes-kw', 'a', true)] });
+    const input = randomBytes(48);
+    const copy = Buffer.from(input);
+    const sealed = await env.seal(input, CONTEXT);
+    expect(input.equals(copy)).toBe(true);
+    await env.rewrap(sealed, CONTEXT);
+    expect(input.equals(copy)).toBe(true);
+  });
+
+  it('fails generically for a value under a non-current seal-only KEK in a mixed ring', async () => {
+    const pair = generateKek('xwing');
+    const writer = createEnvelope({
+      keks: [{ id: 'p', mode: 'xwing', publicKey: pair.publicKey, current: true }],
+    });
+    const mixed = createEnvelope({
+      keks: [kek('aes-kw', 'a', true), { id: 'p', mode: 'xwing', publicKey: pair.publicKey }],
+    });
+    const sealed = await writer.seal('x', CONTEXT);
+    await expectOpenFails(mixed, sealed);
+  });
+
   it('fails generically on a low-order X25519 ciphertext part', async () => {
     const env = createEnvelope({ keks: [kek('xwing', 'x', true)] });
     const f = fields(await env.seal('x', CONTEXT));
@@ -272,6 +294,7 @@ describe('rotation', () => {
     ['aes-kw', 'xwing'],
     ['xwing', 'aes-kw'],
     ['aes-kw', 'aes-kw'],
+    ['xwing', 'xwing'],
   ] as const)('%s -> %s: old values open, needsRewrap and rewrap', async (from, to) => {
     const oldKek = kek(from, 'old', true);
     const before = createEnvelope({ keks: [oldKek] });
@@ -299,6 +322,15 @@ describe('rotation', () => {
     const sealed = await env.seal('x', CONTEXT);
     await expect(env.rewrap(sealed, 'other')).rejects.toBeInstanceOf(EnvelopeError);
     await expect(env.rewrap('garbage', CONTEXT)).rejects.toBeInstanceOf(EnvelopeError);
+  });
+
+  it('needsRewrap is false for a kid not in the ring, true for a known non-current kid', async () => {
+    const stranger = createEnvelope({ keks: [kek('aes-kw', 'z', true)] });
+    const oldKek = kek('aes-kw', 'old');
+    const before = createEnvelope({ keks: [{ ...oldKek, current: true } as KekInput] });
+    const env = createEnvelope({ keks: [oldKek, kek('aes-kw', 'new', true)] });
+    expect(env.needsRewrap(await stranger.seal('x', CONTEXT))).toBe(false);
+    expect(env.needsRewrap(await before.seal('x', CONTEXT))).toBe(true);
   });
 
   it('needsRewrap is false for garbage and never throws', () => {
