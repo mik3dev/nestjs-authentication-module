@@ -49,10 +49,11 @@ jobs:
       - run: pnpm --filter @mik3dev/auth-password check:package
       - run: pnpm test:compat
         if: matrix.node != 22
-      # auth-password-floor needs crypto.argon2 (Node >= 24.7.0): excluded on Node 22
-      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" test
+      # auth-password-floor needs crypto.argon2 and auth-crypto-ml-dsa-floor needs ML-DSA-65
+      # (both Node >= 24.7.0): excluded on Node 22
+      - run: pnpm --filter "./tests/*" --filter "!auth-password-floor" --filter "!auth-crypto-ml-dsa-floor" test
         if: matrix.node == 22
-      - run: echo "auth-password-floor skipped on Node 22 (requires >= 24.7.0)"
+      - run: echo "auth-password-floor and auth-crypto-ml-dsa-floor skipped on Node 22 (require >= 24.7.0)"
         if: matrix.node == 22
 
   runtime-floor:
@@ -79,13 +80,16 @@ jobs:
         working-directory: tests/compat-nest11
       - run: node --test test.mjs
         working-directory: tests/compat-nest12
-      # auth-password needs crypto.argon2 (Node >= 24.7.0): its floor smoke runs on 24.7.0
+      # auth-password needs crypto.argon2 and ML-DSA-65 needs Node >= 24.7.0: their floor smokes run on 24.7.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.7.0
       - run: node --version
       - run: node --test test.mjs test.cjs
         working-directory: tests/auth-password-floor
+      # ML-DSA-65 (Node >= 24.7.0) over the built auth-crypto dist
+      - run: node --test test.mjs
+        working-directory: tests/auth-crypto-ml-dsa-floor
 
   audit:
     runs-on: ubuntu-latest

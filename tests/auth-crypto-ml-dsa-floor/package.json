@@ -1,0 +1,11 @@
+{
+  "name": "auth-crypto-ml-dsa-floor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "@mik3dev/auth-crypto": "workspace:*"
+  }
+}
