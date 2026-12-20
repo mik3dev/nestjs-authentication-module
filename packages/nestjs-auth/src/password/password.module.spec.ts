@@ -9,7 +9,7 @@ import { generateKek } from '@mik3dev/auth-envelope';
 import { argon2Supported } from '../__fixtures__/argon2';
 import { envelopeSupported } from '../__fixtures__/envelope';
 import { ENVELOPE, EnvelopeModule, type Envelope, type KekInput } from '../envelope';
-import { PasswordModule, PasswordService } from './index';
+import { PasswordModule, PasswordService, type PasswordHasher } from './index';
 
 const FAST = { memoryKiB: 19456, passes: 2 } as const;
 const PASSWORD = 'correct horse battery staple';
@@ -50,6 +50,21 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
     const hash = await service.hash(PASSWORD);
     expect(await service.verify(hash, PASSWORD)).toBe(true);
     await app.close();
+  });
+
+  it.each([
+    ['no argument', () => PasswordModule.register()],
+    ['undefined', () => PasswordModule.register(undefined)],
+  ])('register with %s boots with the defaults', async (_, make) => {
+    const app = await boot(make());
+    const service = app.get(PasswordService);
+    expect((await service.check(PASSWORD)).ok).toBe(true);
+    await app.close();
+  });
+
+  it('/password re-exports the PasswordHasher type (constructor signature)', () => {
+    const hasher: PasswordHasher = createPasswordHasher(FAST);
+    expect(new PasswordService(hasher, {})).toBeInstanceOf(PasswordService);
   });
 
   it('a feature module injects PasswordService without importing PasswordModule (global)', async () => {

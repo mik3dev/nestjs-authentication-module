@@ -5,7 +5,8 @@ import { Injectable, Module, type DynamicModule, type INestApplication } from '@
 import { ModuleRef, ModulesContainer } from '@nestjs/core';
 import { generateKek, type Envelope, type KekInput } from '@mik3dev/auth-envelope';
 import { envelopeSupported } from '../__fixtures__/envelope';
-import { ENVELOPE, EnvelopeModule, InjectEnvelope } from './index';
+import { EnvelopeError as PackageEnvelopeError } from '@mik3dev/auth-envelope';
+import { ENVELOPE, EnvelopeError, EnvelopeModule, InjectEnvelope } from './index';
 
 const CONTEXT = 'test:value';
 const aesKek = (id = 'k1'): KekInput => ({
@@ -29,6 +30,17 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     const sealed = await envelope.seal('secret', CONTEXT);
     expect((await envelope.open(sealed, CONTEXT)).toString('utf8')).toBe('secret');
     expect(Object.isFrozen(envelope)).toBe(true);
+    await app.close();
+  });
+
+  it('/envelope re-exports EnvelopeError (the open failure class)', async () => {
+    expect(EnvelopeError).toBe(PackageEnvelopeError);
+    const app = await boot(EnvelopeModule.register({ keks: [aesKek()] }));
+    const error = await app
+      .get<Envelope>(ENVELOPE)
+      .open('v1.garbage', CONTEXT)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(EnvelopeError);
     await app.close();
   });
 

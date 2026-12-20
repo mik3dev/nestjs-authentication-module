@@ -33,8 +33,11 @@ export class PasswordModule {
     assertSingleRegistration(modules, PasswordModule);
   }
 
-  /** Registers the module with static options (validated when the service is built at boot). */
-  static register(options: PasswordModuleOptions): DynamicModule {
+  /**
+   * Registers the module with static options (validated when the service is built at boot);
+   * no options (or `undefined`) means every default.
+   */
+  static register(options: PasswordModuleOptions = {}): DynamicModule {
     // Closure, not a container value: only the PasswordService is ever a provider.
     return PasswordModule.build(
       { provide: PasswordService, useFactory: () => buildPasswordService(options) },

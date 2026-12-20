@@ -9,6 +9,7 @@ export type {
   PassphraseGeneratorOptions,
   PasswordCheckResult,
   PasswordGeneratorOptions,
+  PasswordHasher,
   PasswordHasherOptions,
   PasswordPolicyOptions,
   PasswordProblem,
