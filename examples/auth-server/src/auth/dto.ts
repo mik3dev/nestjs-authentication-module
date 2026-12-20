@@ -1,7 +1,8 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, MaxLength } from 'class-validator';
 
-// Trims before validation so " A@X.com " is accepted (the repository then lowercases it). Strings only.
+// Trims only the copy that is validated, so " A@X.com " passes @IsEmail. The repository does the real
+// normalization (trim + lowercase). Strings only.
 const trim = ({ value }: { value: unknown }): unknown => (typeof value === 'string' ? value.trim() : value);
 
 export class CredentialsDto {

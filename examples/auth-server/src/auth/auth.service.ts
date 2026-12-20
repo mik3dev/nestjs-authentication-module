@@ -45,8 +45,13 @@ export class AuthService {
     // A ban can land between the check above and the issue: re-read, and take the session back.
     const current = await this.users.findById(user.id);
     if (current && !current.banned) return session;
-    await this.auth.revokeSession(session.refreshToken);
-    await this.auth.revokeAccessToken(claimsOf(session.accessToken));
+    // Try both even if the first fails; a store error wins over the 401 (the session may be live).
+    const revoked = await Promise.allSettled([
+      this.auth.revokeSession(session.refreshToken),
+      this.auth.revokeAccessToken(claimsOf(session.accessToken)),
+    ]);
+    const failed = revoked.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
     throw new UnauthorizedException();
   }
 }

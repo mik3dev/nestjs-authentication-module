@@ -118,6 +118,31 @@ describe('auth-server sessions', () => {
     });
   });
 
+  describe('ban racing a login, revoke failure', () => {
+    it('still revokes the access token when revokeSession fails, and surfaces the store error', async () => {
+      const email = newEmail();
+      expect((await signup(email)).status).toBe(201);
+      const user = (await users.findByEmail(email))!;
+      const auth = app.get(AuthenticationService);
+      const issue = auth.issueSession.bind(auth);
+      const spy = vi.spyOn(auth, 'issueSession').mockImplementation(async (...args) => {
+        const session = await issue(...args);
+        await users.setBanned(user.id, true);
+        return session;
+      });
+      const revokeSession = vi.spyOn(auth, 'revokeSession').mockRejectedValueOnce(new Error('store down'));
+      const revokeAccess = vi.spyOn(auth, 'revokeAccessToken');
+      const res = await login(email);
+      spy.mockRestore();
+      expect(revokeSession).toHaveBeenCalledTimes(1);
+      expect(revokeAccess).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('store down');
+      revokeSession.mockRestore();
+      revokeAccess.mockRestore();
+    });
+  });
+
   describe('login and /me', () => {
     it('issues a session whose access token works on /me, without the password hash', async () => {
       const { email, accessToken, refreshToken } = await newSession();

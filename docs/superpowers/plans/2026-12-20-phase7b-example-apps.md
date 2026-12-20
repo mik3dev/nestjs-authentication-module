@@ -22,7 +22,7 @@
 - Issuer `issuer: 'http://localhost:<port>'`-style value from config; `audience: 'example-api'`. Ed25519 keys.
 - `allowInsecureJwksUrl` only when config `devInsecureJwks === true` (env `DEV_INSECURE_JWKS=1`); README says why.
 - Login: throttled per IP, `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })`, JSON body limit `10kb`, password `@MaxLength(1024)`.
-- Cookie: name `access_token`, `httpOnly; Secure; SameSite=Strict; Path=/`; `fromCookie('access_token', { allowedOrigins: [config.webOrigin] })`.
+- Cookie: name `__Host-access_token`, `httpOnly; Secure; SameSite=Strict; Path=/`; `fromCookie('__Host-access_token', { allowedOrigins: [config.webOrigin] })`.
 - Examples must not import library internals or `AUTH_CLOCK`; short real TTLs for expiry tests.
 - Root `pnpm test` and the pre-commit hook keep their scope; example tests run via `pnpm test:examples` / `pnpm test:examples:pg`.
 - `pnpm lint` and `pnpm typecheck` cover the example packages too (eslint config / tsconfig include them).
@@ -114,7 +114,7 @@
 
 **Interfaces:**
 - Consumes: Task 4 `createApp`, Task 2 `SealedKeyStore.rotate`.
-- Produces routes: `GET /demo/admin` `@Roles('admin')`; `GET /demo/reports` `@Scopes('reports:read')`; `GET /demo/step-up` `@RequireAmr('otp')`; `GET /demo/public` `@Public()`; `POST /admin/keys/rotate` `@Roles('admin')` → 200 `{ active: kid, next: kid }`; `POST /admin/users/:id/ban` `@Roles('admin')` → 204; `POST /auth/login-cookie` → 204 + `Set-Cookie: access_token=...; HttpOnly; Secure; SameSite=Strict; Path=/` (body never contains the token); extractors `[fromBearerHeader, fromCookie('access_token', { allowedOrigins: [config.webOrigin] })]`.
+- Produces routes: `GET /demo/admin` `@Roles('admin')`; `GET /demo/reports` `@Scopes('reports:read')`; `GET /demo/step-up` `@RequireAmr('otp')`; `GET /demo/public` `@Public()`; `POST /admin/keys/rotate` `@Roles('admin')` → 200 `{ active: kid, next: kid }`; `POST /admin/users/:id/ban` `@Roles('admin')` → 204; `POST /auth/login-cookie` → 204 + `Set-Cookie: __Host-access_token=...; HttpOnly; Secure; SameSite=Strict; Path=/` (body never contains the token); extractors `[fromBearerHeader, fromCookie('__Host-access_token', { allowedOrigins: [config.webOrigin] })]`.
 - Seeding: `seedAdmin(config, users, passwords)` in `src/users/seed.ts` from env `ADMIN_EMAIL` / `ADMIN_PASSWORD` when both set (none in code).
 
 - [ ] **Step 1: Failing tests:** non-admin 403 on `/demo/admin` and `/admin/keys/rotate`; admin 200; scope missing 403, present 200; `/demo/step-up` 403 for a `pwd` login; `/demo/public` 200 without token; ban → the banned user's still-valid token 401 on `/me`; rotate → JWKS lists new active + next + retiring, a token issued before rotation still 200 on `/me`, a new login's token header `kid` equals the new active kid; cookie login → `/me` with cookie + `Origin: <webOrigin>` 200, with `Origin: https://evil.example` 401, without Origin on POST 401, GET with cookie and no Origin per library rule (assert what the library documents: safe method exempt → 200); cookie value never appears in a response body.
