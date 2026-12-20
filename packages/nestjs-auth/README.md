@@ -496,6 +496,8 @@ Sealing protects the key at rest (in env vars, config or a database), not in mem
 
 #### Sealed pepper
 
+Prefer `registerAsync` for peppers: `register()` keeps your options object (the pepper bytes) alive in a closure for the life of the app. It is never a DI provider, but the factory form lets the pepper come from your secret manager (or `ENVELOPE`) at boot instead of a module-level constant.
+
 Open the sealed pepper in the `registerAsync` factory and **return the opened buffer without zeroing it yourself**: a `finally { secret.fill(0) }` in the factory runs before the hasher copies it, and the app would hash with an all-zero pepper (`@mik3dev/auth-password` rejects an all-zero pepper, so boot fails instead). After the hasher copies them, the module zeroes every `Buffer` / `Uint8Array` pepper secret in the factory's result, also when boot fails, so never return a long-lived or cached buffer you still need. `register()` never mutates its input.
 
 ```ts
