@@ -1,5 +1,6 @@
 import type { BreachChecker } from './hibp';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
+import { readOwnOptions } from './own-options';
 
 export type PasswordProblem = 'too_short' | 'too_long' | 'contains_forbidden_word' | 'breached';
 
@@ -50,8 +51,7 @@ const codePoints = (s: string): number => Array.from(s).length;
 function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail();
-  if (!Reflect.ownKeys(input).every((k) => OPTION_KEYS.has(k))) return fail();
-  const o = input as Record<string, unknown>;
+  const o = readOwnOptions(input, OPTION_KEYS, fail);
   const minLength = intOption(o.minLength, 8, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
   if (maxLength > MAX_PASSWORD_BYTES) return fail();

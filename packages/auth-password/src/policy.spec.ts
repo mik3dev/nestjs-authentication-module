@@ -149,3 +149,29 @@ describe('checkPassword breachChecker', () => {
     ).rejects.toThrow('breach check failed');
   });
 });
+
+describe('checkPassword options are own properties only', () => {
+  it('ignores Object.prototype.minLength / maxLength pollution', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.minLength = 50;
+    proto.maxLength = 1; // invalid if it were read
+    try {
+      await expect(checkPassword('abcdefghij', {})).resolves.toEqual({ ok: true, problems: [] });
+      await expect(checkPassword('abcdefghij')).resolves.toEqual({ ok: true, problems: [] });
+    } finally {
+      delete proto.minLength;
+      delete proto.maxLength;
+    }
+  });
+
+  it('maps a throwing getter or ownKeys trap to the constant message', async () => {
+    const getter = {
+      get minLength(): number {
+        throw new Error('getter detail');
+      },
+    };
+    await expect(checkPassword('abcdefghij', getter)).rejects.toThrow(new Error(OPTIONS_ERROR));
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    await expect(checkPassword('abcdefghij', trap)).rejects.toThrow(new Error(OPTIONS_ERROR));
+  });
+});

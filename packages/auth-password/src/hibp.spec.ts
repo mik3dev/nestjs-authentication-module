@@ -247,3 +247,33 @@ describe('hibpBreachChecker generic failures', () => {
     expect(f).not.toHaveBeenCalled();
   });
 });
+
+describe('hibpBreachChecker options are own properties only', () => {
+  it('ignores Object.prototype.timeoutMs / minCount / failClosed pollution', async () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.timeoutMs = -1; // invalid if it were read
+    proto.minCount = 1000;
+    proto.failClosed = true;
+    try {
+      const hit = hibpBreachChecker({ fetch: fakeFetch(`${SUFFIX}:3\r\n`) as never });
+      await expect(hit.isBreached(PASSWORD)).resolves.toBe(true); // minCount stays 1
+      const down = hibpBreachChecker({ fetch: fakeFetch('', 503) as never });
+      await expect(down.isBreached(PASSWORD)).resolves.toBe(false); // still fail-open
+    } finally {
+      delete proto.timeoutMs;
+      delete proto.minCount;
+      delete proto.failClosed;
+    }
+  });
+
+  it('maps a throwing getter or ownKeys trap to the constant message', () => {
+    const getter = {
+      get timeoutMs(): number {
+        throw new Error('getter detail');
+      },
+    };
+    expect(() => hibpBreachChecker(getter)).toThrow(new Error(OPTIONS_ERROR));
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    expect(() => hibpBreachChecker(trap)).toThrow(new Error(OPTIONS_ERROR));
+  });
+});

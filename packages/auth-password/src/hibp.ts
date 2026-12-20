@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
+import { readOwnOptions } from './own-options';
 
 export interface BreachChecker {
   isBreached(password: string): Promise<boolean>;
@@ -89,8 +90,7 @@ function countFor(body: string, suffix: string): number {
 export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
   const o = (options === undefined ? {} : options) as unknown;
   if (typeof o !== 'object' || o === null || Array.isArray(o)) return fail();
-  if (!Reflect.ownKeys(o).every((k) => OPTION_KEYS.has(k))) return fail();
-  const raw = o as Record<string, unknown>;
+  const raw = readOwnOptions(o, OPTION_KEYS, fail);
   const timeoutMs = positiveInt(raw.timeoutMs, 2000);
   const minCount = positiveInt(raw.minCount, 1);
   if (raw.failClosed !== undefined && typeof raw.failClosed !== 'boolean') return fail();

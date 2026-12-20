@@ -53,6 +53,7 @@ Behaviour worth knowing:
 - **Rate limit login attempts before `verify`.** The argon2 queue is FIFO and never rejects, so a flood grows latency without bound.
 - `needsRehash` is also `true` when a stored salt is under 16 bytes or a tag under 32 bytes.
 - **Unknown option keys are rejected by every factory** (hasher, pepper entries, policy, HIBP, generators), even keys set to `undefined`. A typo such as `memoryKib` fails at boot instead of silently using the default.
+- **Options are read as own properties only**, in every factory and in pepper entries: a value on the prototype or a class getter counts as absent (so a hasher `peppers` set that way means no pepper). A throwing getter or Proxy trap fails with the factory's constant options error.
 - **Errors carry constant messages** (`invalid password hasher options`, `invalid password`, `breach check failed`) and never include the password, a pepper, a hash or an option value.
 
 ### Login flow

@@ -245,6 +245,14 @@ describe('options', () => {
     );
   });
 
+  it('maps a throwing ownKeys trap to the constant message', () => {
+    const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
+    expect(() => createPasswordHasher(trap)).toThrow(new Error('invalid password hasher options'));
+    expect(() => createPasswordHasher({ peppers: [trap as never] })).toThrow(
+      new Error('invalid password hasher options'),
+    );
+  });
+
   it('throws the Node error when crypto.argon2 is unavailable', () => {
     state.nodeMissing = true;
     expect(() => createPasswordHasher()).toThrow(
