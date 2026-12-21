@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPublish, checkReleasePr } from './check-workflows.mjs';
+import { checkDocs, checkPublish, checkReleasePr } from './check-workflows.mjs';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -281,3 +281,118 @@ badPub('a download path with ..', publishYml().replace('          path: ${{ runn
 test('checkPublish accepts a relative --publish-dir', () => {
   assert.deepEqual(checkPublish(publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir release' })), []);
 });
+
+// --- docs.yml ---
+
+const DEPLOY_IF = "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'";
+
+const docsYml = ({
+  on = 'on:\n  pull_request:\n  push:\n    branches: [main]',
+  buildPerms = '      contents: read',
+  deployPerms = '      pages: write\n      id-token: write',
+  deployIf = DEPLOY_IF,
+  env = '    environment: github-pages',
+  needs = '    needs: build',
+  buildSteps = '',
+  deploySteps = '',
+  top = 'permissions:\n  contents: read',
+} = {}) => `name: Docs
+
+${on}
+
+${top}
+
+concurrency:
+  group: docs-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+${buildPerms}
+    steps:
+${CO()}
+      - uses: pnpm/action-setup@${SHA} # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run docs
+      - uses: actions/upload-pages-artifact@${SHA} # v5.0.0
+        if: github.event_name == 'push'
+        with:
+          path: docs-site${buildSteps}
+  deploy:
+${needs}
+${deployIf}
+    runs-on: ubuntu-latest
+${env}
+    permissions:
+${deployPerms}
+    steps:
+      - uses: actions/deploy-pages@${SHA} # v5.0.1${deploySteps}
+`;
+
+test('checkDocs accepts a valid workflow', () => {
+  assert.deepEqual(checkDocs(docsYml()), []);
+});
+
+test('checkDocs ignores commented lines', () => {
+  assert.deepEqual(checkDocs(docsYml({ buildSteps: '\n      # - run: npm publish' })), []);
+});
+
+const badDocs = (name, text) => test(`checkDocs rejects ${name}`, () => assert.ok(checkDocs(text).length > 0, name));
+
+badDocs('a missing deploy if', docsYml({ deployIf: '' }));
+badDocs('a deploy if without the main ref', docsYml({ deployIf: "    if: github.event_name == 'push'" }));
+badDocs('a deploy if on another ref', docsYml({ deployIf: "    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'" }));
+badDocs('a deploy if that also allows pull requests', docsYml({ deployIf: "    if: github.event_name == 'push' || github.event_name == 'pull_request'" }));
+badDocs('a failure() deploy if', docsYml({ deployIf: '    if: always()' }));
+badDocs('a duplicate deploy if', docsYml({ deployIf: `${DEPLOY_IF}\n    if: always()` }));
+badDocs('a missing environment', docsYml({ env: '' }));
+badDocs('another environment', docsYml({ env: '    environment: prod' }));
+badDocs('an environment mapping', docsYml({ env: '    environment:\n      name: github-pages' }));
+badDocs('a missing needs', docsYml({ needs: '' }));
+badDocs('needs another job', docsYml({ needs: '    needs: deploy' }));
+badDocs('pages: write on the build job', docsYml({ buildPerms: '      contents: read\n      pages: write' }));
+badDocs('id-token on the build job', docsYml({ buildPerms: '      contents: read\n      id-token: write' }));
+badDocs('quoted id-token on the build job', docsYml({ buildPerms: '      contents: read\n      "id-token": write' }));
+badDocs('contents: write on the build job', docsYml({ buildPerms: '      contents: write' }));
+badDocs('an extra permission on the build job', docsYml({ buildPerms: '      contents: read\n      actions: write' }));
+badDocs('no permissions on the build job', docsYml({ buildPerms: '' }));
+badDocs('pages: write at top level', docsYml({ top: 'permissions:\n  contents: read\n  pages: write' }));
+badDocs('id-token at top level', docsYml({ top: 'permissions:\n  contents: read\n  id-token: write' }));
+badDocs('a missing top-level permissions block', docsYml({ top: '' }));
+badDocs('write-all permissions', docsYml({ top: 'permissions: write-all' }));
+badDocs('read-all permissions', docsYml({ top: 'permissions: read-all' }));
+badDocs('flow-style deploy permissions', docsYml({ deployPerms: '      pages: write\n      id-token: write' }).replace('    permissions:\n      pages: write\n      id-token: write', '    permissions: { pages: write, id-token: write }'));
+badDocs('contents: read on the deploy job', docsYml({ deployPerms: '      pages: write\n      id-token: write\n      contents: read' }));
+badDocs('no id-token on the deploy job', docsYml({ deployPerms: '      pages: write' }));
+badDocs('no pages on the deploy job', docsYml({ deployPerms: '      id-token: write' }));
+badDocs('contents: write on the deploy job', docsYml({ deployPerms: '      pages: write\n      id-token: write\n      contents: write' }));
+badDocs('pages: write moved into a comment-headed job', docsYml().replace('  deploy:', '  # deploy:\n  other:\n    permissions:\n      pages: write\n  deploy:'));
+badDocs('a pull_request_target trigger', docsYml({ on: 'on:\n  pull_request_target:\n  push:\n    branches: [main]' }));
+badDocs('a workflow_dispatch trigger', docsYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  workflow_dispatch:' }));
+badDocs('a push to another branch', docsYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [dev]' }));
+badDocs('a push to a tag', docsYml({ on: 'on:\n  pull_request:\n  push:\n    tags: [v*]' }));
+badDocs('a schedule trigger', docsYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "0 0 * * *"' }));
+badDocs('a missing pull_request trigger', docsYml({ on: 'on:\n  push:\n    branches: [main]' }));
+badDocs('a flow-style trigger', docsYml({ on: 'on: [pull_request, push]' }));
+badDocs('a duplicate on key', docsYml().replace('concurrency:', '"on":\n  workflow_dispatch:\n\nconcurrency:'));
+badDocs('an unpinned action', docsYml({ deploySteps: '' }).replace(`actions/deploy-pages@${SHA}`, 'actions/deploy-pages@v5'));
+badDocs('an unpinned upload action', docsYml().replace(`actions/upload-pages-artifact@${SHA}`, 'actions/upload-pages-artifact@v5'));
+badDocs('a flow-style uses', docsYml({ buildSteps: '\n      - { uses: actions/checkout@v4 }' }));
+badDocs('a folded uses value', docsYml({ buildSteps: '\n      - uses:\n          actions/checkout@v4' }));
+badDocs('a checkout without persist-credentials: false', docsYml().replace('        with:\n          persist-credentials: false', ''));
+badDocs('a checkout with persist-credentials: true', docsYml().replace('persist-credentials: false', 'persist-credentials: true'));
+for (const cmd of ['npm publish', 'pnpm publish', 'pnpm -r publish', 'changeset publish', 'pnpm release', 'pnpm run release', 'yarn npm publish']) {
+  badDocs(`command ${cmd}`, docsYml({ buildSteps: `\n      - run: ${cmd}` }));
+}
+for (const tok of ['NPM_TOKEN: x', 'NODE_AUTH_TOKEN: x', '_authToken=x', 'X: ${{ secrets.OTHER }}', 'secrets: inherit']) {
+  badDocs(`credential ${tok}`, docsYml({ buildSteps: `\n        env:\n          y: ${tok}` }));
+}
+badDocs('a run step in the deploy job', docsYml({ deploySteps: '\n      - run: echo hi' }));
+badDocs('another action in the deploy job', docsYml({ deploySteps: `\n      - uses: actions/checkout@${SHA} # v7.0.1` }));
+badDocs('a third job', docsYml() + `  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n`);
+badDocs('a missing deploy job', docsYml().replace(/ {2}deploy:[\s\S]*$/, ''));
+badDocs('a stray line under jobs', docsYml().replace('jobs:\n', 'jobs:\n junk: 1\n'));
+badDocs('a workflow-level env', docsYml().replace('concurrency:', 'env:\n  X: 1\n\nconcurrency:'));
+badDocs('a top-level defaults block', docsYml().replace('concurrency:', 'defaults:\n  run:\n    shell: bash\n\nconcurrency:'));

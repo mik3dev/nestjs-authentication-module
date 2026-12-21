@@ -391,11 +391,82 @@ export function checkPublish(text) {
   return out;
 }
 
+const DOCS_JOBS = ['build', 'deploy'];
+const DEPLOY_GUARDS = [
+  "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+  "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+];
+const DOCS_TRIGGERS = ['on:|pull_request:|push:|branches: [main]', 'on:|push:|branches: [main]|pull_request:'];
+const PAGES_KEY = /^\s*["']?pages["']?\s*:/;
+
+/** Violations for the `deploy` job of docs.yml: the only job with pages / id-token, deploy-pages only. */
+function checkDocsDeploy(job) {
+  const out = [];
+  out.push(...permissionsExactly(job, /^ {4}["']?permissions["']?\s*:\s*$/, ['pages: write', 'id-token: write'], 'deploy job'));
+  const needs = jobKeys(job, 'needs');
+  if (needs.length !== 1 || needs[0] !== 'needs: build') out.push('deploy job must have needs: build');
+  const guard = jobKeys(job, 'if');
+  if (guard.length !== 1 || !DEPLOY_GUARDS.includes(guard[0])) out.push(`deploy job must have ${DEPLOY_GUARDS[0]}`);
+  const env = jobKeys(job, 'environment');
+  if (env.length !== 1 || env[0] !== 'environment: github-pages') out.push('deploy job must have environment: github-pages');
+  const steps = parseSteps(job);
+  const deployPages = new RegExp(`^actions/deploy-pages${PIN}`);
+  if (!steps || steps.length !== 1 || steps[0].bad || !deployPages.test(steps[0].keys.get('uses') ?? '')) {
+    out.push('deploy job must have exactly one step: actions/deploy-pages (no run steps, no other actions)');
+  }
+  return out;
+}
+
+/** Violations for the `build` job of docs.yml: contents: read only, no pages / id-token / environment. */
+function checkDocsBuild(job) {
+  const out = permissionsExactly(job, /^ {4}["']?permissions["']?\s*:\s*$/, ['contents: read'], 'build job');
+  if (jobKeys(job, 'environment').length > 0) out.push('build job must not have an environment');
+  out.push(...checkoutsWithoutCredentials('build', job));
+  return out;
+}
+
+/** Violations for `.github/workflows/docs.yml` (empty = OK). */
+export function checkDocs(text) {
+  const lines = codeLines(text);
+  const out = [];
+  if (lines.filter((l) => /^["']?on["']?\s*:/.test(l)).length > 1) out.push('docs has a duplicate on: key');
+  out.push(...topLevelKeys(lines, 'docs'));
+  const on = triggerBlock(lines);
+  if (!on || !DOCS_TRIGGERS.includes(on.join('|'))) out.push('docs must trigger only on pull_request and push to branches: [main]');
+  out.push(...flowStyle(lines, ['branches: [main]']));
+  if (lines.some((l) => /\b(?:write|read)-all\b/.test(l))) out.push('docs must not use write-all / read-all');
+  if (lines.some((l) => PUBLISH_CMDS.some((re) => re.test(bare(l))))) out.push('docs must not run a publish or release command');
+  if (lines.some((l) => NPM_CREDENTIAL.test(l))) out.push('docs must not reference an npm credential');
+  if (lines.some((l) => OTHER_SECRET.test(l))) out.push('docs may only use secrets.GITHUB_TOKEN');
+  out.push(...permissionsExactly(lines, /^permissions:\s*$/, ['contents: read'], 'top-level'));
+  if (lines.filter((l) => /^\s*["']?permissions["']?\s*:/.test(l)).length !== 3) {
+    out.push('docs must have exactly three permissions blocks (top-level, build, deploy)');
+  }
+  if (lines.filter((l) => PAGES_KEY.test(l)).length !== 1 || lines.filter((l) => ID_TOKEN.test(l)).length !== 1) {
+    out.push('pages and id-token may appear only once each, in the deploy job');
+  }
+  out.push(...unpinnedUses(lines));
+  const { jobs, stray } = jobBlocks(lines);
+  for (const l of stray) out.push(`unrecognised line under jobs: ${l}`);
+  if ([...jobs.keys()].sort().join(',') !== [...DOCS_JOBS].sort().join(',') || [...jobs.values()].includes(null)) {
+    return [...out, `docs must have exactly the jobs ${DOCS_JOBS.join(', ')}`];
+  }
+  const build = jobs.get('build');
+  const deploy = jobs.get('deploy');
+  out.push(...checkDocsBuild(build), ...checkDocsDeploy(deploy), ...checkoutsWithoutCredentials('deploy', deploy));
+  if (build.some((l) => ID_TOKEN.test(l) || PAGES_KEY.test(l))) out.push('build job must not have pages or id-token');
+  if (!deploy.some((l) => ID_TOKEN.test(l)) || !deploy.some((l) => PAGES_KEY.test(l))) {
+    out.push('pages and id-token may appear only once each, in the deploy job');
+  }
+  return out;
+}
+
 function main() {
   const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
   const targets = [
     ['release-pr.yml', checkReleasePr],
     ['publish.yml', checkPublish],
+    ['docs.yml', checkDocs],
   ];
   let failed = false;
   for (const [file, check] of targets) {
