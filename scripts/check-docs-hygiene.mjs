@@ -2,7 +2,11 @@
 // Fails when tracked markdown contains an email address or secret-looking text.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/** The repo root (from this script's location), so the scan never depends on the cwd. */
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 const ALLOWED_EXACT = new Set(['noreply@anthropic.com', 'noreply@github.com']);
@@ -44,7 +48,7 @@ export function isScanned(file) {
 }
 
 function main() {
-  const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8' })
+  const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8', cwd: ROOT })
     .split('\0')
     .filter((f) => f && isScanned(f));
   if (files.length === 0) {
@@ -55,7 +59,7 @@ function main() {
   for (const file of files) {
     let content;
     try {
-      content = readFileSync(file, 'utf8');
+      content = readFileSync(join(ROOT, file), 'utf8');
     } catch {
       console.error(`${file}: unreadable`);
       bad++;

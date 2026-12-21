@@ -62,4 +62,37 @@ describe('extractSnippets', () => {
       assert.deepEqual(extractSnippets(`${fence}${info}\nx\n${fence}`), []);
     }
   });
+
+  it('throws on a ts fence indented 4+ spaces or a tab (it would be left unchecked)', () => {
+    for (const indent of ['    ', '      ', '\t', '  \t']) {
+      assert.throws(() => extractSnippets(`- item\n\n${indent}${fence}ts\n${indent}x();\n${indent}${fence}`), /indented ts fence/, JSON.stringify(indent));
+    }
+  });
+
+  it('still ignores other indented fences', () => {
+    assert.deepEqual(extractSnippets(`- item\n\n    ${fence}bash\n    pnpm x\n    ${fence}`), []);
+  });
+});
+
+describe('check-readme-snippets CLI', () => {
+  const run = async (...args) => {
+    const { spawnSync } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const script = fileURLToPath(new URL('./check-readme-snippets.mjs', import.meta.url));
+    return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+  };
+
+  it('prints a one-line usage without a file', async () => {
+    const r = await run();
+    assert.equal(r.status, 2);
+    assert.equal(r.stderr.trim(), 'usage: check-readme-snippets.mjs <markdown file>');
+  });
+
+  it('prints one line, no stack, for a missing file', async () => {
+    const r = await run('/nonexistent/README.md');
+    assert.equal(r.status, 1);
+    assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+    assert.match(r.stderr, /^check-readme-snippets: /);
+    assert.doesNotMatch(r.stderr, /\n\s+at /);
+  });
 });

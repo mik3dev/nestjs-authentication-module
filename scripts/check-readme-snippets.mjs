@@ -15,6 +15,9 @@ const SKIP = '<!-- snippet:skip -->';
 // exact TypeScript variants it cannot typecheck, or `ts` / `typescript` with attached attributes (`ts{1}`)
 const UNSUPPORTED_TS = /^(tsx|mts|cts|typescriptreact|(ts|typescript)[{:=].*)$/;
 const OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// a fence indented 4+ columns (e.g. inside a nested list item) is an indented code block to this parser: refuse
+// a ts one instead of leaving it unchecked
+const INDENTED_TS = /^(?: {4,}|[ ]{0,3}\t)[ \t]*(?:`{3,}|~{3,})\s*(?:ts|typescript)\b/i;
 
 /** @returns {{ lang: string, code: string }[]} the `ts` blocks, in order, minus skipped ones */
 export function extractSnippets(markdown) {
@@ -31,6 +34,7 @@ export function extractSnippets(markdown) {
         open.lines.push(line);
       }
     } else {
+      if (INDENTED_TS.test(line)) throw new Error(`indented ts fence (4+ spaces or a tab) is not checked: ${line.trim()}`);
       const match = OPEN.exec(line);
       if (match) {
         const info = match[2].trim();
@@ -67,6 +71,15 @@ function main(file) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (!process.argv[2]) throw new Error('usage: check-readme-snippets.mjs <markdown file>');
-  main(process.argv[2]);
+  if (!process.argv[2]) {
+    console.error('usage: check-readme-snippets.mjs <markdown file>');
+    process.exit(2);
+  }
+  try {
+    main(process.argv[2]);
+  } catch (err) {
+    // one line, no stack: the messages are constant or name the offending fence / file
+    console.error(`check-readme-snippets: ${err?.code === 'ENOENT' ? 'cannot read the markdown file' : err.message}`);
+    process.exit(1);
+  }
 }

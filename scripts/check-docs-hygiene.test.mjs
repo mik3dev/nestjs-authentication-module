@@ -81,3 +81,15 @@ test('findEmails handles Unicode local parts and domains', () => {
   assert.equal(findEmails('a@bücher.de').length, 1);
   assert.deepEqual(findEmails('josé@example.com'), []);
 });
+
+test('check-docs-hygiene scans from the repo root whatever the cwd', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const script = fileURLToPath(new URL('./check-docs-hygiene.mjs', import.meta.url));
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const fromRoot = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+  const fromSub = spawnSync(process.execPath, [script], { cwd: fileURLToPath(new URL('../docs', import.meta.url)), encoding: 'utf8' });
+  assert.equal(fromRoot.status, 0, fromRoot.stderr);
+  assert.equal(fromSub.status, 0, fromSub.stderr);
+  assert.equal(fromSub.stdout, fromRoot.stdout);
+});
