@@ -314,6 +314,10 @@ ${buildPerms}
     steps:
 ${CO()}
       - uses: pnpm/action-setup@${SHA} # v6.1.1
+      - uses: actions/setup-node@${SHA} # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run docs
       - uses: actions/upload-pages-artifact@${SHA} # v5.0.0
@@ -396,3 +400,51 @@ badDocs('a missing deploy job', docsYml().replace(/ {2}deploy:[\s\S]*$/, ''));
 badDocs('a stray line under jobs', docsYml().replace('jobs:\n', 'jobs:\n junk: 1\n'));
 badDocs('a workflow-level env', docsYml().replace('concurrency:', 'env:\n  X: 1\n\nconcurrency:'));
 badDocs('a top-level defaults block', docsYml().replace('concurrency:', 'defaults:\n  run:\n    shell: bash\n\nconcurrency:'));
+
+// step / job-key allowlists and runners
+const dm = (a, b) => docsYml().replace(a, b);
+badDocs('a build step with an extra run', dm('      - run: pnpm run docs', '      - run: pnpm run docs\n      - run: echo hi'));
+badDocs('a build step replaced by another command', dm('pnpm run docs', 'pnpm run docs && curl x'));
+badDocs('a build install without frozen-lockfile', dm('pnpm install --frozen-lockfile', 'pnpm install'));
+badDocs('a build step with an env block', dm('      - run: pnpm run docs', '      - run: pnpm run docs\n        env:\n          X: 1'));
+badDocs('a build step with shell', dm('      - run: pnpm run docs', '      - run: pnpm run docs\n        shell: bash'));
+badDocs('a missing setup-node', dm(`      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          cache: pnpm\n`, ''));
+badDocs('a setup-node with an extra input', dm('          cache: pnpm', '          cache: pnpm\n          registry-url: https://x'));
+badDocs('a pnpm setup with inputs', dm(`pnpm/action-setup@${SHA} # v6.1.1`, `pnpm/action-setup@${SHA} # v6.1.1\n        with:\n          run_install: true`));
+badDocs('an upload without an if', dm("        if: github.event_name == 'push'\n", ''));
+badDocs('an upload with an always() if', dm("if: github.event_name == 'push'", 'if: always()'));
+badDocs('an upload of another path', dm('path: docs-site', 'path: .'));
+badDocs('an upload with an extra input', dm('path: docs-site', 'path: docs-site\n          name: x'));
+badDocs('an upload before the docs build', dm('      - run: pnpm run docs\n', ''));
+badDocs('a third-party action in the build job', docsYml({ buildSteps: `\n      - uses: other/action@${SHA} # v1` }));
+badDocs('a deploy step with inputs', docsYml({ deploySteps: '\n        with:\n          token: x' }));
+badDocs('a deploy step with an if', docsYml({ deploySteps: '\n        if: always()' }));
+badDocs('a deploy step with an env block', docsYml({ deploySteps: '\n        env:\n          X: 1' }));
+for (const job of ['build', 'deploy']) {
+  const at = job === 'build' ? '  build:\n' : '  deploy:\n';
+  badDocs(`a container on the ${job} job`, dm(at, `${at}    container: node:24\n`));
+  badDocs(`services on the ${job} job`, dm(at, `${at}    services:\n      db:\n        image: x\n`));
+  badDocs(`env on the ${job} job`, dm(at, `${at}    env:\n      X: 1\n`));
+}
+badDocs('a self-hosted build runner', dm('  build:\n    runs-on: ubuntu-latest', '  build:\n    runs-on: self-hosted'));
+badDocs('a matrix build runner', dm('  build:\n    runs-on: ubuntu-latest', '  build:\n    runs-on: ${{ matrix.os }}'));
+badDocs('a non-ubuntu-latest deploy runner', docsYml().replace('    runs-on: ubuntu-latest\n    environment', '    runs-on: ubuntu-22.04\n    environment'));
+badDocs('a flow-style runs-on', dm('  build:\n    runs-on: ubuntu-latest', '  build:\n    runs-on: [ubuntu-latest]'));
+
+const runnerCases = [
+  ['a container', '    container: node:24\n'],
+  ['services', '    services:\n      db:\n        image: x\n'],
+  ['a self-hosted runner', null],
+];
+for (const [what, extra] of runnerCases) {
+  const mut = (yml, job, check) => {
+    const re = new RegExp(`(  ${job}:\\n(?:    .*\\n)*?)    runs-on: ubuntu-latest\\n`);
+    const withRunner = extra === null
+      ? yml.replace(re, '$1    runs-on: self-hosted\n')
+      : yml.replace(re, `$1    runs-on: ubuntu-latest\n${extra}`);
+    assert.notEqual(withRunner, yml, `${job} fixture`);
+    assert.ok(check(withRunner).length > 0, `${what} on ${job}`);
+  };
+  for (const job of ['gate', 'publish', 'tag']) test(`checkPublish rejects ${what} on the ${job} job`, () => mut(publishYml(), job, checkPublish));
+  test(`checkReleasePr rejects ${what} on the version job`, () => mut(releasePr(), 'version', checkReleasePr));
+}

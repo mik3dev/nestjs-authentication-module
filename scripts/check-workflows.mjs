@@ -162,6 +162,7 @@ export function checkReleasePr(text) {
     out.push('release-pr must have exactly two permissions blocks (top-level and version job)');
   }
   out.push(...unpinnedUses(lines));
+  for (const [name, job] of jobBlocks(lines).jobs) if (job) out.push(...runnerViolations(name, job));
   return out;
 }
 
@@ -310,36 +311,67 @@ function parseSteps(job) {
   return steps;
 }
 
-/** True when a parsed step is exactly the allowed step (an optional `name:` aside). */
+/**
+ * True when a parsed step is exactly the allowed step (an optional `name:` aside): a `run` matching
+ * `want.run`, or a `uses` matching `want.uses` with exactly the `want.with` inputs (none when absent)
+ * and an `if` only when `want.if` allows it.
+ */
 function stepAllowed(step, want) {
   if (step.bad) return false;
   const keys = [...step.keys.keys()].filter((k) => k !== 'name');
   if (want.run) return keys.length === 1 && keys[0] === 'run' && want.run.test(step.keys.get('run'));
-  if (keys.sort().join(',') !== 'uses,with' || step.keys.get('with') !== '' || !want.uses.test(step.keys.get('uses'))) return false;
-  const names = Object.keys(want.with);
+  const expected = ['uses', ...(want.with ? ['with'] : []), ...(want.if ? ['if'] : [])].sort().join(',');
+  if (keys.sort().join(',') !== expected || !want.uses.test(step.keys.get('uses'))) return false;
+  if (want.if && !want.if.test(step.keys.get('if'))) return false;
+  const names = Object.keys(want.with ?? {});
+  if (want.with && step.keys.get('with') !== '') return false;
   return step.with.size === names.length && names.every((k) => step.with.has(k) && want.with[k].test(step.with.get(k)));
+}
+
+/** Violations for a job that has `container:` / `services:` or a runner other than `ubuntu-latest`. */
+function runnerViolations(name, job) {
+  const out = [];
+  if (jobKeys(job, 'container').length > 0 || jobKeys(job, 'services').length > 0) {
+    out.push(`${name} job must not have container or services`);
+  }
+  if (jobKeys(job, 'runs-on').join() !== 'runs-on: ubuntu-latest') out.push(`${name} job must have runs-on: ubuntu-latest`);
+  return out;
+}
+
+/** Violations for job keys outside `allowed` or repeated (so no container, services, env, strategy...). */
+function jobKeyAllowlist(name, job, allowed) {
+  const out = [];
+  const seen = new Set();
+  for (const l of job.slice(1)) {
+    if (l.match(/^\s*/)[0].length !== 4) continue;
+    const m = strip(l).match(STEP_KEY);
+    if (!m || !allowed.includes(m[1])) out.push(`${name} job: key not allowed: ${l.trim()}`);
+    else if (seen.has(m[1])) out.push(`${name} job: duplicate key: ${m[1]}`);
+    else seen.add(m[1]);
+  }
+  return out;
+}
+
+/** Violations unless the job's steps are exactly `wanted`, in order. */
+function stepsExactly(name, job, wanted, description) {
+  const steps = parseSteps(job);
+  return !steps || steps.length !== wanted.length || steps.some((st, i) => !stepAllowed(st, wanted[i]))
+    ? [`${name} job steps must be exactly: ${description}`]
+    : [];
 }
 
 /** Violations unless the publish job is exactly the allowlisted keys and steps (no env, no other uses or run). */
 function publishJobAllowlist(job) {
-  const out = [];
-  const seen = new Set();
-  for (const l of job.slice(1)) {
-    const indent = l.match(/^\s*/)[0].length;
-    if (indent !== 4) continue;
-    const m = strip(l).match(STEP_KEY);
-    if (!m || !PUBLISH_JOB_KEYS.includes(m[1])) out.push(`publish job: key not allowed: ${l.trim()}`);
-    else if (seen.has(m[1])) out.push(`publish job: duplicate key: ${m[1]}`);
-    else seen.add(m[1]);
-  }
-  if (jobKeys(job, 'runs-on').join() !== 'runs-on: ubuntu-latest') out.push('publish job must have runs-on: ubuntu-latest');
-  const steps = parseSteps(job);
-  if (!steps || steps.length !== PUBLISH_STEPS.length || steps.some((s, i) => !stepAllowed(s, PUBLISH_STEPS[i]))) {
-    out.push(
-      'publish job steps must be exactly: checkout (persist-credentials: false), setup-node (node-version, package-manager-cache: false), ' +
+  const out = jobKeyAllowlist('publish', job, PUBLISH_JOB_KEYS);
+  out.push(
+    ...stepsExactly(
+      'publish',
+      job,
+      PUBLISH_STEPS,
+      'checkout (persist-credentials: false), setup-node (node-version, package-manager-cache: false), ' +
         'download-artifact (name, path), run npm --version, run node scripts/publish.mjs --publish-dir <dir>',
-    );
-  }
+    ),
+  );
   return out;
 }
 
@@ -354,7 +386,7 @@ function checkPublishJob(name, job) {
   const guarded = guard.length === 1 && MAIN_GUARDS.includes(guard[0]);
   if (name !== 'tag' ? !guarded : guard.length > 0 && !guarded) out.push(`${name} job must have ${MAIN_GUARDS[0]}`);
   if (want.artifact && !job.some((l) => bare(l).includes(`uses: ${want.artifact}`))) out.push(`${name} job must use ${want.artifact}`);
-  out.push(...checkoutsWithoutCredentials(name, job), ...releaseCommands(name, job));
+  out.push(...checkoutsWithoutCredentials(name, job), ...releaseCommands(name, job), ...runnerViolations(name, job));
   if (name === 'publish') out.push(...publishJobAllowlist(job));
   return out;
 }
@@ -399,9 +431,20 @@ const DEPLOY_GUARDS = [
 const DOCS_TRIGGERS = ['on:|pull_request:|push:|branches: [main]', 'on:|push:|branches: [main]|pull_request:'];
 const PAGES_KEY = /^\s*["']?pages["']?\s*:/;
 
+const DOCS_PUSH_IF = /^(?:github\.event_name == 'push'|github\.event_name == 'push' && github\.ref == 'refs\/heads\/main')$/;
+const DOCS_BUILD_STEPS = [
+  { uses: new RegExp(`^actions/checkout${PIN}`), with: { 'persist-credentials': /^false$/ } },
+  { uses: new RegExp(`^pnpm/action-setup${PIN}`) },
+  { uses: new RegExp(`^actions/setup-node${PIN}`), with: { 'node-version': /^\d+$/, cache: /^pnpm$/ } },
+  { run: /^pnpm install --frozen-lockfile$/ },
+  { run: /^pnpm run docs$/ },
+  { uses: new RegExp(`^actions/upload-pages-artifact${PIN}`), if: DOCS_PUSH_IF, with: { path: /^docs-site$/ } },
+];
+const DOCS_DEPLOY_STEPS = [{ uses: new RegExp(`^actions/deploy-pages${PIN}`) }];
+
 /** Violations for the `deploy` job of docs.yml: the only job with pages / id-token, deploy-pages only. */
 function checkDocsDeploy(job) {
-  const out = [];
+  const out = jobKeyAllowlist('deploy', job, ['name', 'needs', 'if', 'runs-on', 'environment', 'permissions', 'steps']);
   out.push(...permissionsExactly(job, /^ {4}["']?permissions["']?\s*:\s*$/, ['pages: write', 'id-token: write'], 'deploy job'));
   const needs = jobKeys(job, 'needs');
   if (needs.length !== 1 || needs[0] !== 'needs: build') out.push('deploy job must have needs: build');
@@ -409,19 +452,25 @@ function checkDocsDeploy(job) {
   if (guard.length !== 1 || !DEPLOY_GUARDS.includes(guard[0])) out.push(`deploy job must have ${DEPLOY_GUARDS[0]}`);
   const env = jobKeys(job, 'environment');
   if (env.length !== 1 || env[0] !== 'environment: github-pages') out.push('deploy job must have environment: github-pages');
-  const steps = parseSteps(job);
-  const deployPages = new RegExp(`^actions/deploy-pages${PIN}`);
-  if (!steps || steps.length !== 1 || steps[0].bad || !deployPages.test(steps[0].keys.get('uses') ?? '')) {
-    out.push('deploy job must have exactly one step: actions/deploy-pages (no run steps, no other actions)');
-  }
+  out.push(...runnerViolations('deploy', job));
+  out.push(...stepsExactly('deploy', job, DOCS_DEPLOY_STEPS, 'actions/deploy-pages only (no with, no run, no other action)'));
   return out;
 }
 
-/** Violations for the `build` job of docs.yml: contents: read only, no pages / id-token / environment. */
+/** Violations for the `build` job of docs.yml: contents: read only, exact steps, no pages / id-token / environment. */
 function checkDocsBuild(job) {
-  const out = permissionsExactly(job, /^ {4}["']?permissions["']?\s*:\s*$/, ['contents: read'], 'build job');
-  if (jobKeys(job, 'environment').length > 0) out.push('build job must not have an environment');
-  out.push(...checkoutsWithoutCredentials('build', job));
+  const out = jobKeyAllowlist('build', job, ['name', 'runs-on', 'permissions', 'steps']);
+  out.push(...permissionsExactly(job, /^ {4}["']?permissions["']?\s*:\s*$/, ['contents: read'], 'build job'));
+  out.push(...runnerViolations('build', job), ...checkoutsWithoutCredentials('build', job));
+  out.push(
+    ...stepsExactly(
+      'build',
+      job,
+      DOCS_BUILD_STEPS,
+      'checkout (persist-credentials: false), pnpm/action-setup, setup-node (node-version, cache: pnpm), ' +
+        'run pnpm install --frozen-lockfile, run pnpm run docs, upload-pages-artifact (if push only, path: docs-site)',
+    ),
+  );
   return out;
 }
 
