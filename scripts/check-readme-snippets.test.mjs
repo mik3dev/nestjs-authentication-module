@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { extractSnippets } from './check-readme-snippets.mjs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GENERATED_MARKER, extractSnippets, readmeFiles } from './check-readme-snippets.mjs';
 
 const fence = '```';
 
@@ -94,5 +97,149 @@ describe('check-readme-snippets CLI', () => {
     assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
     assert.match(r.stderr, /^check-readme-snippets: /);
     assert.doesNotMatch(r.stderr, /\n\s+at /);
+  });
+});
+
+describe('readmeFiles (README mode output)', () => {
+  it('is snippet-<n>.ts with the code and export {}, unchanged', () => {
+    assert.deepEqual(readmeFiles([{ lang: 'ts', code: 'a();\n' }, { lang: 'ts', code: 'b();\n' }]), [
+      { name: 'snippet-1.ts', content: 'a();\n\nexport {};\n' },
+      { name: 'snippet-2.ts', content: 'b();\n\nexport {};\n' },
+    ]);
+  });
+});
+
+describe('check-readme-snippets multi-file mode (--out)', () => {
+  const ts = code => `${fence}ts\n${code}\n${fence}\n`;
+  const run = async (cwd, ...args) => {
+    const { spawnSync } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const script = fileURLToPath(new URL('./check-readme-snippets.mjs', import.meta.url));
+    return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' });
+  };
+  const tree = files => {
+    const dir = mkdtempSync(join(tmpdir(), 'snippets-'));
+    for (const [rel, body] of Object.entries(files)) {
+      mkdirSync(join(dir, rel, '..'), { recursive: true });
+      writeFileSync(join(dir, rel), body);
+    }
+    return dir;
+  };
+  const outputs = dir => readdirSync(dir).sort();
+
+  it('writes distinct names per source file', async () => {
+    const dir = tree({ 'a/x.md': ts('a1();') + ts('a2();'), 'b/x.md': ts('b1();') });
+    try {
+      const r = await run(dir, '--out', 'out', 'a/x.md', 'b/x.md');
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(outputs(join(dir, 'out')), ['a-x-1.ts', 'a-x-2.ts', 'b-x-1.ts']);
+      const first = readFileSync(join(dir, 'out', 'a-x-1.ts'), 'utf8');
+      assert.ok(first.startsWith('a1();\n'), first);
+      assert.ok(first.endsWith(`${GENERATED_MARKER}\n`), first);
+      assert.match(readFileSync(join(dir, 'out', 'b-x-1.ts'), 'utf8'), /^b1\(\);/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('collects every .md under a directory argument, recursively', async () => {
+    const dir = tree({ 'skill/SKILL.md': ts('s();'), 'skill/references/r.md': ts('r();'), 'skill/notes.txt': ts('no();') });
+    try {
+      const r = await run(dir, '--out', 'out', 'skill');
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(outputs(join(dir, 'out')), ['skill-SKILL-1.ts', 'skill-references-r-1.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--allow-empty lets a file with zero ts blocks pass', async () => {
+    const dir = tree({ 'a.md': ts('a();'), 'empty.md': '# nothing\n' });
+    try {
+      const r = await run(dir, '--out', 'out', '--allow-empty', 'a.md', 'empty.md');
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(outputs(join(dir, 'out')), ['a-1.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('without --allow-empty a file with zero ts blocks still fails with no ts snippets found', async () => {
+    const dir = tree({ 'a.md': ts('a();'), 'empty.md': '# nothing\n' });
+    try {
+      const r = await run(dir, '--out', 'out', 'a.md', 'empty.md');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /^check-readme-snippets: no ts snippets found/);
+      assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('removes stale generated outputs and keeps other files in --out', async () => {
+    const dir = tree({ 'a.md': ts('a();'), 'out/gone-1.ts': `old();\n${GENERATED_MARKER}\n`, 'out/keep.ts': 'keep();\n', 'out/hand-1.ts': 'mine();\n' });
+    try {
+      const r = await run(dir, '--out', 'out', 'a.md');
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(outputs(join(dir, 'out')), ['a-1.ts', 'hand-1.ts', 'keep.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to overwrite a file it did not generate', async () => {
+    const dir = tree({ 'a.md': ts('a();'), 'out/a-1.ts': 'mine();\n' });
+    try {
+      const r = await run(dir, '--out', 'out', 'a.md');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /not generated/);
+      assert.equal(readFileSync(join(dir, 'out', 'a-1.ts'), 'utf8'), 'mine();\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on two sources that map to one output name', async () => {
+    const dir = tree({ 'a/b-c.md': ts('x();'), 'a-b/c.md': ts('y();') });
+    try {
+      const r = await run(dir, '--out', 'out', 'a/b-c.md', 'a-b/c.md');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /output name collision/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails, one line, on a missing path or a directory without markdown', async () => {
+    const dir = tree({ 'empty/x.txt': 'x' });
+    try {
+      for (const target of ['missing', 'missing.md', 'empty']) {
+        const r = await run(dir, '--out', 'out', '--allow-empty', target);
+        assert.equal(r.status, 1, target);
+        assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+        assert.doesNotMatch(r.stderr, /\n\s+at /);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('names the source file when a fence is broken', async () => {
+    const dir = tree({ 'bad.md': `${fence}ts\nx();\n` });
+    try {
+      const r = await run(dir, '--out', 'out', 'bad.md');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /bad\.md: unterminated code fence/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prints usage (exit 2) for --out without files, a bad flag, or several files without --out', async () => {
+    for (const args of [['--out', 'out'], ['--out'], ['--nope', 'a.md'], ['--allow-empty', 'a.md'], ['a.md', 'b.md']]) {
+      const r = await run(tmpdir(), ...args);
+      assert.equal(r.status, 2, args.join(' '));
+      assert.match(r.stderr, /^usage: /);
+    }
   });
 });
