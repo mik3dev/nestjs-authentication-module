@@ -1,0 +1,21 @@
+# Local Postgres for the examples. Usage:
+#   export POSTGRES_PASSWORD=$(openssl rand -hex 16)
+#   docker compose -f examples/docker-compose.yml up -d
+#   auth-server:  DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:${POSTGRES_PORT:-5432}/postgres
+#                 RESOURCE_API_DB_ROLE=resource_api RESOURCE_API_DB_PASSWORD=<random>  (its migration creates the role)
+#   resource-api: REVOCATION_DATABASE_URL=postgres://resource_api:<same random>@127.0.0.1:${POSTGRES_PORT:-5432}/postgres
+# resource-api never gets the superuser URL: its role can only SELECT revoked_jtis (see examples/README.md).
+# POSTGRES_PORT moves the host port if 5432 is taken. Listens on localhost only.
+services:
+  postgres:
+    # postgres:17, digest-pinned (multi-arch index); bump tag and digest together.
+    image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 2s
+      timeout: 3s
+      retries: 15

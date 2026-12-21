@@ -147,3 +147,8 @@ coverage/
 *.tgz
 .superpowers/
 packages/*/LICENSE
+
+# examples (dev secrets, never committed)
+examples/**/.env.local*
+# dev-secrets temp files (hold every secret if a write is interrupted)
+*.dev-secrets.tmp

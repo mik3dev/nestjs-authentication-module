@@ -1,0 +1,33 @@
+{
+  "name": "examples-e2e",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@mik3dev/auth-envelope": "workspace:*",
+    "@mik3dev/auth-password": "workspace:*",
+    "auth-server": "workspace:*",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "resource-api": "workspace:*"
+  },
+  "devDependencies": {
+    "@swc/core": "^1.16.30",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "socket.io-client": "^4.8.3",
+    "supertest": "^7.3.2",
+    "typescript": "^6.0.3",
+    "unplugin-swc": "^2.0.0",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

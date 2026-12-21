@@ -1,0 +1,69 @@
+{
+  "name": "auth-server",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "exports": {
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./dev-secrets": {
+      "types": "./dist/dev-secrets.d.ts",
+      "default": "./dist/dev-secrets.js"
+    },
+    "./create-app": {
+      "types": "./dist/create-app.d.ts",
+      "default": "./dist/create-app.js"
+    },
+    "./storage/pg-revocation": {
+      "types": "./dist/storage/pg-revocation.d.ts",
+      "default": "./dist/storage/pg-revocation.js"
+    },
+    "./users": {
+      "types": "./dist/users/users.repository.d.ts",
+      "default": "./dist/users/users.repository.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && cp src/storage/pg/schema.sql dist/storage/pg/schema.sql",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint src scripts",
+    "test": "vitest run",
+    "dev:secrets": "node --experimental-strip-types scripts/dev-secrets.ts",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@mik3dev/auth-envelope": "workspace:*",
+    "@mik3dev/auth-password": "workspace:*",
+    "@mik3dev/nestjs-auth": "workspace:*",
+    "@nestjs/common": "^12.0.0",
+    "@nestjs/core": "^12.0.0",
+    "@nestjs/platform-express": "^12.6.3",
+    "@nestjs/throttler": "^6.8.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.15.1",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "^12.6.3",
+    "@swc/core": "^1.16.30",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.3.2",
+    "typescript": "^6.0.3",
+    "unplugin-swc": "^2.0.0",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "dependenciesMeta": {
+    "@mik3dev/nestjs-auth": {
+      "injected": true
+    }
+  }
+}
