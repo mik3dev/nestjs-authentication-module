@@ -1,12 +1,18 @@
 #!/usr/bin/env node
-// Publishes the four packages of the fixed group to npm, in dependency order, through npm trusted
-// publishing (OIDC). Runs only from .github/workflows/publish.yml (`pnpm release`); locally use --dry-run.
-// Usage: node scripts/publish.mjs [--dry-run]
+// Release steps of .github/workflows/publish.yml (npm trusted publishing, OIDC). Node builtins only.
+// Usage:
+//   node scripts/publish.mjs --dry-run              plan only: guards + versions, no network, nothing packed
+//   node scripts/publish.mjs --pack-only <outdir>   gate job (no id-token): guards, pnpm pack x4, check the
+//                                                   packed manifests, write <outdir>/release-plan.json
+//   node scripts/publish.mjs --publish-dir <dir>    publish job (id-token, GitHub Actions only): verify the plan
+//                                                   and tarball hashes, `npm publish` each unpublished tarball
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findWorkspaceRanges, tarballManifest } from './check-pack.mjs';
 
 /** Dependency order of the fixed group: each package is published after the ones it depends on. */
 export const PUBLISH_ORDER = ['@mik3dev/auth-crypto', '@mik3dev/auth-password', '@mik3dev/auth-envelope', '@mik3dev/nestjs-auth'];
@@ -18,7 +24,11 @@ const PKG_DIRS = {
   '@mik3dev/nestjs-auth': 'packages/nestjs-auth',
 };
 const ALPHA_LINE = /^1\.0\.0-alpha\.\d+$/;
+/** Leaving pre mode (1.0.0) needs a different dist-tag: change it here then (docs/RELEASING.md). */
 const DIST_TAG = 'alpha';
+const NPM_FLOOR = [11, 5, 1];
+const PLAN_FILE = 'release-plan.json';
+const TARBALL_NAME = /^[A-Za-z0-9._-]+\.tgz$/;
 
 /** Changeset files not yet consumed by `changeset version` (consumed pre-mode ones live in `.changeset/pre/`). */
 export function pendingChangesets(files) {
@@ -41,6 +51,18 @@ export function planPublish(pkgs, published, { preMode = true } = {}) {
   return PUBLISH_ORDER.map((name) => ({ name, version })).filter((p) => !published(p.name, p.version));
 }
 
+/**
+ * The guards every mode runs: no pending changeset, `.changeset/pre.json` in pre mode (fails closed:
+ * leaving pre mode is not supported yet), the fixed-group version rules. Returns the full plan.
+ */
+export function releaseGuard({ changesetFiles, preState, pkgs }) {
+  const pending = pendingChangesets(changesetFiles);
+  if (pending.length > 0) throw new Error(`pending changesets (merge the Version Packages PR first): ${pending.join(', ')}`);
+  if (preState === null || preState === undefined) throw new Error('.changeset/pre.json is missing: leaving pre mode is not supported yet');
+  if (preState.mode !== 'pre') throw new Error('changesets is not in pre mode: leaving pre mode is not supported yet');
+  return planPublish(pkgs, () => false, { preMode: true });
+}
+
 /** Reads an `npm view <name>@<version> version` result: true = published, false = not (404 / empty), else throws. */
 export function parseViewResult({ status, stdout, stderr }, version) {
   const out = String(stdout ?? '').trim();
@@ -50,41 +72,101 @@ export function parseViewResult({ status, stdout, stderr }, version) {
   throw new Error('npm view failed');
 }
 
-/** `pnpm publish` arguments for one packed tarball (trusted publishing does the OIDC exchange). */
+/** `npm publish` arguments for one tarball (trusted publishing does the OIDC exchange). */
 export function publishArgs(tarball) {
-  return ['publish', tarball, '--access', 'public', '--tag', DIST_TAG, '--provenance', '--no-git-checks'];
+  return ['publish', tarball, '--provenance', '--access', 'public', '--tag', DIST_TAG];
 }
 
-/**
- * The release flow with every side effect injected. Returns the exit code.
- * deps: { dryRun, env, changesetFiles, preMode, pkgs, published(name, version), pack(name) -> tarball, publish(tarball), log }
- */
-export function runRelease({ dryRun, env, changesetFiles, preMode, pkgs, published, pack, publish, log }) {
-  const pending = pendingChangesets(changesetFiles);
-  if (pending.length > 0) {
-    log(`release: pending changesets (merge the Version Packages PR first): ${pending.join(', ')}`);
-    return 1;
+/** True when an `npm --version` output is at least 11.5.1 (npm's trusted publishing floor). */
+export function npmVersionOk(output) {
+  const m = String(output).trim().match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const v = m.slice(1).map(Number);
+  for (let i = 0; i < 3; i++) if (v[i] !== NPM_FLOOR[i]) return v[i] > NPM_FLOOR[i];
+  return true;
+}
+
+/** `{ mode }` for exactly one of --dry-run, --pack-only <dir>, --publish-dir <dir>; null otherwise. */
+export function parseArgs(args) {
+  if (args.length === 1 && args[0] === '--dry-run') return { mode: 'dry-run' };
+  if (args.length === 2 && ['--pack-only', '--publish-dir'].includes(args[0]) && !args[1].startsWith('--')) {
+    return { mode: args[0].slice(2), dir: args[1] };
   }
-  if (!dryRun && env.GITHUB_ACTIONS !== 'true') {
-    log('release: publishes only from the publish.yml workflow (use --dry-run locally)');
-    return 1;
-  }
-  let plan;
+  return null;
+}
+
+/** Plan only: guards and versions. No network (the published check is skipped), nothing packed or published. */
+export function runDryRun({ changesetFiles, preState, pkgs, log }) {
   try {
-    plan = planPublish(pkgs, dryRun ? () => false : published, { preMode });
+    const plan = releaseGuard({ changesetFiles, preState, pkgs });
+    log('release: dry run, published check skipped (no network); nothing is packed or published');
+    for (const p of plan) log(`release: would publish ${p.name}@${p.version} --tag ${DIST_TAG}`);
+    return 0;
   } catch (err) {
     log(`release: ${err.message}`);
     return 1;
   }
-  if (dryRun) {
-    log('release: dry run, published check skipped (no network); nothing is packed or published');
-    for (const p of plan) log(`release: would publish ${p.name}@${p.version} --tag ${DIST_TAG}`);
+}
+
+/**
+ * Gate job: packs the four in order and checks each packed manifest (name, version, no `workspace:` range),
+ * then writes the plan with each tarball's sha256. deps: pack(name) -> file in outdir, manifestOf(file), hash(file), writePlan(plan).
+ */
+export function runPackOnly({ changesetFiles, preState, pkgs, pack, manifestOf, hash, writePlan, log }) {
+  try {
+    const plan = releaseGuard({ changesetFiles, preState, pkgs }).map((p) => {
+      const file = pack(p.name);
+      const manifest = manifestOf(file);
+      if (manifest?.name !== p.name || manifest?.version !== p.version) throw new Error(`packed manifest does not match ${p.name}@${p.version}`);
+      const ws = findWorkspaceRanges(manifest);
+      if (ws.length > 0) throw new Error(`${p.name}: packed manifest still has workspace: ranges for: ${ws.join(', ')}`);
+      log(`release: packed ${p.name}@${p.version}`);
+      return { ...p, file, sha256: hash(file) };
+    });
+    writePlan(plan);
     return 0;
+  } catch (err) {
+    log(`release: ${err.message}`);
+    return 1;
   }
-  if (plan.length === 0) log('release: every package is already published');
-  for (const p of plan) {
+}
+
+/** Throws unless the downloaded plan is the guarded plan, in order, with safe file names and matching hashes. */
+function verifyPlan(plan, expected, hash) {
+  if (!Array.isArray(plan) || plan.length !== expected.length) throw new Error('release plan does not match the checkout');
+  plan.forEach((p, i) => {
+    if (p?.name !== expected[i].name || p?.version !== expected[i].version) throw new Error('release plan does not match the checkout');
+    if (typeof p.file !== 'string' || !TARBALL_NAME.test(p.file)) throw new Error('release plan has an invalid tarball name');
+    if (hash(p.file) !== p.sha256) throw new Error(`tarball hash mismatch for ${p.name}`);
+  });
+}
+
+/**
+ * Publish job: GitHub Actions only, npm >= 11.5.1, guards, plan + hashes verified, then `npm publish` each
+ * tarball not yet on the registry, in order, stopping on the first failure.
+ * deps: env, npmVersion, plan, hash(file), published(name, version), publish(file).
+ */
+export function runPublishDir({ env, npmVersion, changesetFiles, preState, pkgs, plan, hash, published, publish, log }) {
+  if (env.GITHUB_ACTIONS !== 'true') {
+    log('release: publishes only from the publish.yml workflow (use --dry-run locally)');
+    return 1;
+  }
+  if (!npmVersionOk(npmVersion)) {
+    log('release: npm >= 11.5.1 is required for trusted publishing');
+    return 1;
+  }
+  let todo;
+  try {
+    verifyPlan(plan, releaseGuard({ changesetFiles, preState, pkgs }), hash);
+    todo = plan.filter((p) => !published(p.name, p.version));
+  } catch (err) {
+    log(`release: ${err.message}`);
+    return 1;
+  }
+  if (todo.length === 0) log('release: every package is already published');
+  for (const p of todo) {
     try {
-      publish(pack(p.name));
+      publish(p.file);
       log(`release: published ${p.name}@${p.version}`);
     } catch (err) {
       log(`release: failed to publish ${p.name}@${p.version}: ${err.message}; stopping (a re-run skips what is published)`);
@@ -94,52 +176,85 @@ export function runRelease({ dryRun, env, changesetFiles, preMode, pkgs, publish
   return 0;
 }
 
+function sha256(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
 function isPublished(name, version) {
   const r = spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
   return parseViewResult(r, version);
 }
 
-function packer(root) {
+function packInto(root, outdir) {
   return (name) => {
-    const out = mkdtempSync(join(tmpdir(), 'release-'));
-    execFileSync('pnpm', ['pack', '--pack-destination', out], { cwd: join(root, PKG_DIRS[name]), stdio: 'inherit' });
-    const tgz = readdirSync(out).filter((f) => f.endsWith('.tgz'));
-    if (tgz.length !== 1) throw new Error('pnpm pack must produce one tarball');
-    return join(out, tgz[0]);
-  };
-}
-
-function publisher(root) {
-  return (tarball) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'release-'));
     try {
-      execFileSync('pnpm', publishArgs(tarball), { cwd: root, stdio: 'inherit' });
+      execFileSync('pnpm', ['pack', '--pack-destination', tmp], { cwd: join(root, PKG_DIRS[name]), stdio: 'inherit' });
+      const tgz = readdirSync(tmp).filter((f) => f.endsWith('.tgz'));
+      if (tgz.length !== 1 || !TARBALL_NAME.test(tgz[0])) throw new Error('pnpm pack must produce one tarball');
+      copyFileSync(join(tmp, tgz[0]), join(outdir, tgz[0]));
+      return tgz[0];
     } finally {
-      rmSync(dirname(tarball), { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true });
     }
   };
 }
 
-function main(argv) {
-  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-  const unknown = argv.slice(2).filter((a) => a !== '--dry-run');
-  if (unknown.length > 0) {
-    console.error('usage: publish.mjs [--dry-run]');
-    return 2;
-  }
+function readRepo(root) {
   const preFile = join(root, '.changeset', 'pre.json');
-  return runRelease({
-    dryRun: argv.includes('--dry-run'),
-    env: process.env,
+  return {
     changesetFiles: readdirSync(join(root, '.changeset')).map((f) => `.changeset/${f}`),
-    preMode: existsSync(preFile) && JSON.parse(readFileSync(preFile, 'utf8')).mode === 'pre',
+    preState: existsSync(preFile) ? JSON.parse(readFileSync(preFile, 'utf8')) : null,
     pkgs: Object.values(PKG_DIRS).map((dir) => {
       const { name, version } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
       return { name, version };
     }),
+  };
+}
+
+function main(argv) {
+  const args = parseArgs(argv.slice(2));
+  if (!args) {
+    console.error('usage: publish.mjs --dry-run | --pack-only <outdir> | --publish-dir <dir>');
+    return 2;
+  }
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const log = (m) => console.log(m);
+  const repo = readRepo(root);
+  if (args.mode === 'dry-run') return runDryRun({ ...repo, log });
+  if (args.mode === 'pack-only') {
+    mkdirSync(args.dir, { recursive: true });
+    if (readdirSync(args.dir).length > 0) {
+      log('release: --pack-only needs an empty output directory');
+      return 1;
+    }
+    return runPackOnly({
+      ...repo,
+      pack: packInto(root, args.dir),
+      manifestOf: (file) => tarballManifest(join(args.dir, file)),
+      hash: (file) => sha256(join(args.dir, file)),
+      writePlan: (plan) => writeFileSync(join(args.dir, PLAN_FILE), `${JSON.stringify(plan, null, 2)}\n`),
+      log,
+    });
+  }
+  const planPath = join(args.dir, PLAN_FILE);
+  let plan;
+  try {
+    plan = JSON.parse(readFileSync(planPath, 'utf8'));
+  } catch {
+    log(`release: cannot read ${basename(planPath)} in the publish directory`);
+    return 1;
+  }
+  const npm = spawnSync('npm', ['--version'], { encoding: 'utf8' });
+  return runPublishDir({
+    ...repo,
+    env: process.env,
+    npmVersion: npm.status === 0 ? npm.stdout : '',
+    plan,
+    hash: (file) => sha256(join(args.dir, file)),
     published: isPublished,
-    pack: packer(root),
-    publish: publisher(root),
-    log: (m) => console.log(m),
+    publish: (file) => execFileSync('npm', publishArgs(join(args.dir, file)), { stdio: 'inherit' }),
+    log,
   });
 }
 

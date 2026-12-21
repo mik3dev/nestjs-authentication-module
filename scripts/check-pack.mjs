@@ -3,7 +3,7 @@
 // has a `workspace:` range (pnpm rewrites them on pack; a leftover means a broken publish).
 // Usage: node scripts/check-pack.mjs <pkgDir>
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,11 @@ export function findWorkspaceRanges(manifest) {
   return found;
 }
 
+/** The package.json inside a packed tarball (`package/package.json`). */
+export function tarballManifest(tgz) {
+  return JSON.parse(execFileSync('tar', ['-xzOf', tgz, 'package/package.json'], { encoding: 'utf8' }));
+}
+
 function packedManifest(pkgDir) {
   const out = mkdtempSync(join(tmpdir(), 'check-pack-'));
   try {
@@ -32,10 +37,7 @@ function packedManifest(pkgDir) {
     });
     const tgz = readdirSync(out).find((f) => f.endsWith('.tgz'));
     if (!tgz) throw new Error('pnpm pack produced no tarball');
-    const json = execFileSync('tar', ['-xzOf', join(out, tgz), 'package/package.json'], {
-      encoding: 'utf8',
-    });
-    return JSON.parse(json);
+    return tarballManifest(join(out, tgz));
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

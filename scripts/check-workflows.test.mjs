@@ -65,7 +65,7 @@ test('checkReleasePr ignores commented lines', () => {
 const bad = (name, text) => test(`checkReleasePr rejects ${name}`, () => assert.ok(checkReleasePr(text).length > 0, name));
 const base = releasePr();
 
-bad('flow-style job permissions with id-token', base.replace(/    permissions:\n      contents: write\n      pull-requests: write/, '    permissions: { contents: write, pull-requests: write, id-token: write }'));
+bad('flow-style job permissions with id-token', base.replace(/ {4}permissions:\n {6}contents: write\n {6}pull-requests: write/, '    permissions: { contents: write, pull-requests: write, id-token: write }'));
 bad('flow-style top-level permissions with id-token', base.replace('permissions:\n  contents: read', 'permissions: { contents: read, id-token: write }'));
 bad('quoted id-token key', releasePr({ perms: '\n      "id-token": write' }));
 bad('flow-style with publish', base.replace('with:\n          version: pnpm version-packages', 'with: { version: pnpm version-packages, publish: pnpm release }'));
@@ -99,6 +99,8 @@ bad('uses value as a block scalar', base.replace(`      - uses: actions/checkout
 
 // --- publish.yml ---
 
+const CO = (indent = '      ') => `${indent}- uses: actions/checkout@${SHA} # v7.0.1\n${indent}  with:\n${indent}    persist-credentials: false`;
+
 const publishYml = ({
   on = 'on:\n  workflow_dispatch:',
   gateIf = "    if: github.ref == 'refs/heads/main'",
@@ -107,8 +109,12 @@ const publishYml = ({
   gatePerms = '      contents: read',
   pubPerms = '      contents: read\n      id-token: write',
   tagPerms = '      contents: write',
-  pubRun = '      - run: pnpm release',
+  gateCheckout = CO(),
+  pubCheckout = CO(),
+  pubRun = '      - run: node scripts/publish.mjs --publish-dir "$RUNNER_TEMP/release"',
+  pubNode = `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24`,
   gateExtra = '',
+  pubExtra = '',
   tagExtra = '',
 } = {}) => `name: Publish
 
@@ -128,11 +134,15 @@ ${gateIf}
     permissions:
 ${gatePerms}
     steps:
-      - uses: actions/checkout@${SHA} # v7.0.1
-        with:
-          persist-credentials: false
+${gateCheckout}
+      - run: pnpm install --frozen-lockfile
       - run: node scripts/publish.mjs --dry-run
       - run: pnpm test${gateExtra}
+      - run: node scripts/publish.mjs --pack-only "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@${SHA} # v7.0.2
+        with:
+          name: release-tarballs
+          path: \${{ runner.temp }}/release
 
   publish:
     needs: gate
@@ -142,9 +152,13 @@ ${env}
     permissions:
 ${pubPerms}
     steps:
-      - uses: actions/checkout@${SHA} # v7.0.1
+${pubCheckout}
+${pubNode}
+      - uses: actions/download-artifact@${SHA} # v8.0.2
         with:
-          persist-credentials: false
+          name: release-tarballs
+          path: \${{ runner.temp }}/release
+      - run: npm --version${pubExtra}
 ${pubRun}
 
   tag:
@@ -153,9 +167,7 @@ ${pubRun}
     permissions:
 ${tagPerms}
     steps:
-      - uses: actions/checkout@${SHA} # v7.0.1
-        with:
-          persist-credentials: false
+${CO()}
       - run: |
           if [[ -n "\${version}" ]]; then echo "{ok}"; fi
         env:
@@ -176,6 +188,7 @@ badPub('a flow-style trigger', publishYml({ on: 'on: [workflow_dispatch, push]' 
 badPub('a duplicate on key', publishYml({ on: 'on:\n  workflow_dispatch:\n\n"on":\n  push:' }));
 badPub('no environment on the publish job', publishYml({ env: '' }));
 badPub('another environment on the publish job', publishYml({ env: '    environment: prod' }));
+badPub('an environment mapping', publishYml({ env: '    environment:\n      name: npm-publish' }));
 badPub('id-token on the gate job', publishYml({ gatePerms: '      contents: read\n      id-token: write' }));
 badPub('id-token on the tag job', publishYml({ tagPerms: '      contents: write\n      id-token: write' }));
 badPub('id-token at top level', publishYml().replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n'));
@@ -185,21 +198,48 @@ badPub('an extra permission on the publish job', publishYml({ pubPerms: '      c
 badPub('no id-token on the publish job', publishYml({ pubPerms: '      contents: read' }));
 badPub('contents: write on the gate job', publishYml({ gatePerms: '      contents: write' }));
 badPub('pull-requests on the tag job', publishYml({ tagPerms: '      contents: write\n      pull-requests: write' }));
-badPub('write-all', publishYml({ pubPerms: '' }).replace('    permissions:\n\n    steps:', '    permissions: write-all\n    steps:'));
+badPub('write-all', publishYml().replace('    permissions:\n      contents: read\n      id-token: write', '    permissions: write-all'));
 badPub('flow-style permissions', publishYml().replace('    permissions:\n      contents: read\n      id-token: write', '    permissions: { contents: read, id-token: write }'));
+badPub('an anchored permissions block', publishYml().replace('    permissions:\n      contents: read\n    steps:', '    permissions: &p\n      contents: read\n    steps:'));
 for (const tok of ['NPM_TOKEN: x', 'NODE_AUTH_TOKEN: x', '//registry.npmjs.org/:_authToken=x', 'X: ${{ secrets.NPM }}', 'secrets: inherit']) {
   badPub(`credential ${tok}`, publishYml({ tagExtra: `\n          ${tok}` }));
 }
-badPub('an unpinned uses', publishYml().replace(`      - uses: actions/checkout@${SHA} # v7.0.1\n        with:\n          persist-credentials: false\n${'      - run: node'}`, '      - uses: actions/checkout@v7\n      - run: node'));
+badPub('an unpinned checkout', publishYml({ gateCheckout: '      - uses: actions/checkout@v7\n        with:\n          persist-credentials: false' }));
+badPub('an unpinned download-artifact', publishYml().replace(`actions/download-artifact@${SHA}`, 'actions/download-artifact@v8'));
+badPub('an unpinned upload-artifact', publishYml().replace(`actions/upload-artifact@${SHA}`, 'actions/upload-artifact@v7'));
+badPub('no upload-artifact in the gate job', publishYml().replace(`actions/upload-artifact@${SHA}`, `actions/cache@${SHA}`));
+badPub('no download-artifact in the publish job', publishYml().replace(`actions/download-artifact@${SHA}`, `actions/cache@${SHA}`));
 badPub('a folded uses', publishYml({ tagExtra: '\n      - uses:\n          actions/setup-node@v4' }));
 badPub('no main guard on the publish job', publishYml({ pubIf: '' }));
 badPub('another guard on the publish job', publishYml({ pubIf: "    if: github.ref_name != ''" }));
 badPub('no main guard on the gate job', publishYml({ gateIf: '' }));
-badPub('the release command outside the publish job', publishYml({ gateExtra: '\n      - run: pnpm release' }));
+badPub('the release command in the gate job', publishYml({ gateExtra: '\n      - run: pnpm release' }));
+badPub('--publish-dir in the gate job', publishYml({ gateExtra: '\n      - run: node scripts/publish.mjs --publish-dir x' }));
+badPub('publish.mjs without a safe flag in the gate job', publishYml({ gateExtra: '\n      - run: node scripts/publish.mjs' }));
+badPub('a ./ path variant in the gate job', publishYml({ gateExtra: '\n      - run: node ./scripts/publish.mjs --publish-dir x' }));
+badPub('a scripts/./ path variant in the gate job', publishYml({ gateExtra: '\n      - run: node scripts/./publish.mjs' }));
 badPub('a publish command in the tag job', publishYml({ tagExtra: '\n      - run: npm publish x.tgz' }));
-badPub('publish.mjs without --dry-run in the gate job', publishYml({ gateExtra: '\n      - run: node scripts/publish.mjs' }));
-badPub('no release command in the publish job', publishYml({ pubRun: '      - run: echo hi' }));
+badPub('publish.mjs in the tag job', publishYml({ tagExtra: '\n      - run: node scripts/publish.mjs --dry-run' }));
+badPub('a direct npm publish in the publish job', publishYml({ pubExtra: '\n      - run: npm publish x.tgz' }));
+badPub('no publish-dir run in the publish job', publishYml({ pubRun: '      - run: echo hi' }));
+badPub('pnpm install in the publish job', publishYml({ pubExtra: '\n      - run: pnpm install --frozen-lockfile' }));
+badPub('npm ci in the publish job', publishYml({ pubExtra: '\n      - run: npm ci' }));
+badPub('npm install in the publish job', publishYml({ pubExtra: '\n      - run: npm install -g npm@11' }));
+badPub('a build in the publish job', publishYml({ pubExtra: '\n      - run: pnpm build' }));
+badPub('pnpm/action-setup in the publish job', publishYml({ pubExtra: `\n      - uses: pnpm/action-setup@${SHA} # v6.1.1` }));
+badPub('a cache input in the publish job', publishYml({ pubNode: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          cache: pnpm` }));
+badPub('checkout without persist-credentials: false in the gate job', publishYml({ gateCheckout: `      - uses: actions/checkout@${SHA} # v7.0.1` }));
+badPub('checkout with persist-credentials: true in the publish job', publishYml({ pubCheckout: `      - uses: actions/checkout@${SHA} # v7.0.1\n        with:\n          persist-credentials: true` }));
 badPub('an extra job', publishYml({ tagExtra: '\n\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo' }));
+badPub('a job header with a trailing comment', publishYml({ tagExtra: '\n\n  evil: # x\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n    steps:\n      - run: npm publish x.tgz' }));
+badPub('an unrecognised line under jobs', publishYml({ tagExtra: '\n\n  "ev il":\n    runs-on: ubuntu-latest' }));
 badPub('a missing needs on the publish job', publishYml().replace('    needs: gate\n', ''));
 badPub('a missing needs on the tag job', publishYml().replace('    needs: publish\n', ''));
 badPub('a flow-style step', publishYml({ gateExtra: '\n      - { run: echo }' }));
+
+test('checkPublish: the hidden-job probe (publish perms moved into a commented header) is rejected', () => {
+  const text = publishYml({ pubPerms: '' })
+    .replace('    permissions:\n\n    steps:', '    steps:')
+    .replace('\n\n  tag:', '\n\n  evil: # x\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n    steps:\n      - run: npm publish x.tgz\n\n  tag:');
+  assert.ok(checkPublish(text).some((v) => /jobs|unrecognised|publish job/.test(v)));
+});

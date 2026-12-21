@@ -2,11 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PUBLISH_ORDER,
+  npmVersionOk,
+  parseArgs,
   parseViewResult,
   pendingChangesets,
   planPublish,
   publishArgs,
-  runRelease,
+  releaseGuard,
+  runDryRun,
+  runPackOnly,
+  runPublishDir,
 } from './publish.mjs';
 
 const at = (version, over = {}) => PUBLISH_ORDER.map((name) => ({ name, version: over[name] ?? version }));
@@ -71,93 +76,190 @@ test('parseViewResult: printed version = published, empty = not, E404 = not, oth
   assert.throws(() => parseViewResult({ status: 0, stdout: '9.9.9\n', stderr: '' }, '1.0.0-alpha.1'), /npm view failed/);
 });
 
-test('publishArgs publishes the tarball with provenance, public access and the alpha tag', () => {
-  assert.deepEqual(publishArgs('/t/x.tgz'), ['publish', '/t/x.tgz', '--access', 'public', '--tag', 'alpha', '--provenance', '--no-git-checks']);
+test('publishArgs: npm publish of the tarball with provenance, public access and the alpha tag', () => {
+  assert.deepEqual(publishArgs('/t/x.tgz'), ['publish', '/t/x.tgz', '--provenance', '--access', 'public', '--tag', 'alpha']);
 });
 
-/** Fake deps for runRelease: records pack / publish calls, never touches the network. */
-function fakes(over = {}) {
-  const calls = [];
+test('npmVersionOk needs npm >= 11.5.1', () => {
+  for (const v of ['11.5.1', '11.5.2', '11.6.0', '12.0.0', '11.10.0\n']) assert.equal(npmVersionOk(v), true, v);
+  for (const v of ['11.5.0', '11.4.9', '10.9.9', '9.0.0', '', 'x', '11.5']) assert.equal(npmVersionOk(v), false, v);
+});
+
+test('parseArgs accepts exactly one mode', () => {
+  assert.deepEqual(parseArgs(['--dry-run']), { mode: 'dry-run' });
+  assert.deepEqual(parseArgs(['--pack-only', '/o']), { mode: 'pack-only', dir: '/o' });
+  assert.deepEqual(parseArgs(['--publish-dir', '/d']), { mode: 'publish-dir', dir: '/d' });
+  for (const bad of [[], ['--pack-only'], ['--publish-dir'], ['--dry-run', '--pack-only', '/o'], ['--bogus'], ['--dry-run', 'x']]) {
+    assert.equal(parseArgs(bad), null, bad.join(' '));
+  }
+});
+
+const CLEAN = ['.changeset/README.md', '.changeset/config.json', '.changeset/pre.json'];
+const PRE = { mode: 'pre', tag: 'alpha' };
+const base = (over = {}) => ({ changesetFiles: CLEAN, preState: PRE, pkgs: at('1.0.0-alpha.1'), ...over });
+
+test('releaseGuard returns the full plan for a clean pre-mode tree', () => {
+  assert.deepEqual(releaseGuard(base()), at('1.0.0-alpha.1'));
+});
+
+test('releaseGuard refuses a pending changeset', () => {
+  assert.throws(() => releaseGuard(base({ changesetFiles: [...CLEAN, '.changeset/x.md'] })), /pending changesets/);
+});
+
+test('releaseGuard fails closed without .changeset/pre.json or outside pre mode', () => {
+  assert.throws(() => releaseGuard(base({ preState: null })), /pre\.json/);
+  assert.throws(() => releaseGuard(base({ preState: { mode: 'exit', tag: 'alpha' } })), /pre mode/);
+});
+
+test('releaseGuard refuses versions outside the group rules', () => {
+  assert.throws(() => releaseGuard(base({ pkgs: at('1.0.0-alpha.1', { '@mik3dev/nestjs-auth': '1.0.0-alpha.2' }) })), /versions differ/);
+});
+
+const logger = () => {
   const logs = [];
+  return { logs, log: (m) => logs.push(m) };
+};
+
+test('runDryRun plans only (no network, no side effects)', () => {
+  const { logs, log } = logger();
+  assert.equal(runDryRun({ ...base(), log }), 0);
+  assert.match(logs.join('\n'), /published check skipped/);
+  assert.equal(logs.filter((l) => /would publish/.test(l)).length, 4);
+});
+
+test('runDryRun refuses with a pending changeset', () => {
+  const { logs, log } = logger();
+  assert.equal(runDryRun({ ...base({ changesetFiles: ['.changeset/x.md'] }), log }), 1);
+  assert.match(logs.join('\n'), /pending changesets/);
+});
+
+/** pack-only fakes: tarballs are names, manifests and hashes derive from them. */
+function packFakes(over = {}) {
+  const calls = [];
+  const { logs, log } = logger();
   return {
     calls,
     logs,
     deps: {
-      dryRun: false,
-      env: { GITHUB_ACTIONS: 'true' },
-      changesetFiles: ['.changeset/README.md', '.changeset/config.json', '.changeset/pre.json'],
-      preMode: true,
-      pkgs: at('1.0.0-alpha.1'),
-      published: none,
+      ...base(),
       pack: (name) => {
         calls.push(['pack', name]);
-        return `/tmp/${name}.tgz`;
+        return `${name.replace('@mik3dev/', '')}.tgz`;
       },
-      publish: (tarball) => calls.push(['publish', tarball]),
-      log: (m) => logs.push(m),
+      manifestOf: (file) => ({ name: `@mik3dev/${file.replace('.tgz', '')}`, version: '1.0.0-alpha.1', dependencies: {} }),
+      hash: (file) => `sha-${file}`,
+      writePlan: (plan) => calls.push(['writePlan', plan]),
+      log,
       ...over,
     },
   };
 }
 
-test('runRelease refuses with a pending changeset and runs nothing', () => {
-  const { deps, calls, logs } = fakes({ changesetFiles: ['.changeset/x.md'] });
-  assert.equal(runRelease(deps), 1);
-  assert.deepEqual(calls, []);
-  assert.match(logs.join('\n'), /pending changesets/);
+test('runPackOnly packs the four in order and writes the plan with hashes', () => {
+  const { deps, calls } = packFakes();
+  assert.equal(runPackOnly(deps), 0);
+  assert.deepEqual(calls.slice(0, 4), PUBLISH_ORDER.map((n) => ['pack', n]));
+  const [, plan] = calls[4];
+  assert.deepEqual(plan.map((p) => p.name), PUBLISH_ORDER);
+  assert.deepEqual(plan[0], { name: '@mik3dev/auth-crypto', version: '1.0.0-alpha.1', file: 'auth-crypto.tgz', sha256: 'sha-auth-crypto.tgz' });
 });
 
-test('runRelease refuses a real publish outside GitHub Actions', () => {
-  const { deps, calls } = fakes({ env: {} });
-  assert.equal(runRelease(deps), 1);
+test('runPackOnly fails on a workspace: range in a packed manifest', () => {
+  const { deps, calls } = packFakes({
+    manifestOf: (file) => ({ name: `@mik3dev/${file.replace('.tgz', '')}`, version: '1.0.0-alpha.1', peerDependencies: { x: 'workspace:^' } }),
+  });
+  assert.equal(runPackOnly(deps), 1);
+  assert.equal(calls.some(([k]) => k === 'writePlan'), false);
+});
+
+test('runPackOnly fails when a packed manifest does not match the package', () => {
+  const { deps } = packFakes({ manifestOf: () => ({ name: '@mik3dev/auth-crypto', version: '9.9.9' }) });
+  assert.equal(runPackOnly(deps), 1);
+});
+
+test('runPackOnly refuses a pending changeset before packing', () => {
+  const { deps, calls } = packFakes({ changesetFiles: ['.changeset/x.md'] });
+  assert.equal(runPackOnly(deps), 1);
   assert.deepEqual(calls, []);
 });
 
-test('runRelease --dry-run plans only: no published check, no pack, no publish', () => {
-  let checked = false;
-  const { deps, calls, logs } = fakes({ dryRun: true, env: {}, published: () => (checked = true) });
-  assert.equal(runRelease(deps), 0);
-  assert.equal(checked, false);
-  assert.deepEqual(calls, []);
-  assert.match(logs.join('\n'), /published check skipped/);
+test('runPackOnly stops when pack throws', () => {
+  const { deps, calls } = packFakes({
+    pack: (name) => {
+      calls.push(['pack', name]);
+      throw new Error('boom');
+    },
+  });
+  assert.equal(runPackOnly(deps), 1);
+  assert.equal(calls.length, 1);
 });
 
-test('runRelease packs then publishes each planned package in order', () => {
-  const { deps, calls } = fakes();
-  assert.equal(runRelease(deps), 0);
-  assert.deepEqual(
+const goodPlan = () =>
+  PUBLISH_ORDER.map((name) => ({ name, version: '1.0.0-alpha.1', file: `${name.replace('@mik3dev/', '')}.tgz`, sha256: `sha-${name.replace('@mik3dev/', '')}.tgz` }));
+
+/** publish-dir fakes: records npm publish calls, never touches the network. */
+function pubFakes(over = {}) {
+  const calls = [];
+  const { logs, log } = logger();
+  return {
     calls,
-    PUBLISH_ORDER.flatMap((n) => [
-      ['pack', n],
-      ['publish', `/tmp/${n}.tgz`],
-    ]),
-  );
+    logs,
+    deps: {
+      ...base(),
+      env: { GITHUB_ACTIONS: 'true' },
+      npmVersion: '11.6.2',
+      plan: goodPlan(),
+      hash: (file) => `sha-${file}`,
+      published: none,
+      publish: (file) => calls.push(['publish', file]),
+      log,
+      ...over,
+    },
+  };
+}
+
+test('runPublishDir publishes each tarball in order', () => {
+  const { deps, calls } = pubFakes();
+  assert.equal(runPublishDir(deps), 0);
+  assert.deepEqual(calls, goodPlan().map((p) => ['publish', p.file]));
 });
 
-test('runRelease stops on the first failure', () => {
-  const { deps, calls } = fakes({
-    publish: (tarball) => {
-      calls.push(['publish', tarball]);
-      if (tarball.includes('auth-password')) throw new Error('boom');
+test('runPublishDir skips published versions', () => {
+  const { deps, calls } = pubFakes({ published: (name) => name === '@mik3dev/auth-crypto' });
+  assert.equal(runPublishDir(deps), 0);
+  assert.deepEqual(calls.map(([, f]) => f), ['auth-password.tgz', 'auth-envelope.tgz', 'nestjs-auth.tgz']);
+});
+
+test('runPublishDir stops on the first failure', () => {
+  const { deps, calls } = pubFakes({
+    publish: (file) => {
+      calls.push(['publish', file]);
+      if (file === 'auth-password.tgz') throw new Error('boom');
     },
   });
-  assert.equal(runRelease(deps), 1);
-  assert.deepEqual(calls.at(-1), ['publish', '/tmp/@mik3dev/auth-password.tgz']);
-  assert.equal(calls.filter(([k]) => k === 'pack').length, 2);
+  assert.equal(runPublishDir(deps), 1);
+  assert.deepEqual(calls.map(([, f]) => f), ['auth-crypto.tgz', 'auth-password.tgz']);
 });
 
-test('runRelease fails closed when the published check errors', () => {
-  const { deps, calls } = fakes({
-    published: () => {
-      throw new Error('npm view failed');
-    },
+const refuses = (name, over) =>
+  test(`runPublishDir refuses ${name} and publishes nothing`, () => {
+    const { deps, calls } = pubFakes(over);
+    assert.equal(runPublishDir(deps), 1);
+    assert.deepEqual(calls, []);
   });
-  assert.equal(runRelease(deps), 1);
-  assert.deepEqual(calls, []);
-});
 
-test('runRelease fails on an invalid plan (versions differ)', () => {
-  const { deps, calls } = fakes({ pkgs: at('1.0.0-alpha.1', { '@mik3dev/nestjs-auth': '1.0.0-alpha.2' }) });
-  assert.equal(runRelease(deps), 1);
-  assert.deepEqual(calls, []);
+refuses('outside GitHub Actions', { env: {} });
+refuses('npm older than 11.5.1', { npmVersion: '11.5.0' });
+refuses('a pending changeset', { changesetFiles: ['.changeset/x.md'] });
+refuses('a missing pre.json', { preState: null });
+refuses('a tarball whose hash changed', { hash: (f) => (f === 'nestjs-auth.tgz' ? 'other' : `sha-${f}`) });
+refuses('a plan out of order', { plan: [...goodPlan()].reverse() });
+refuses('a plan missing a package', { plan: goodPlan().slice(1) });
+refuses('a plan version that differs from the checkout', { plan: goodPlan().map((p) => ({ ...p, version: '1.0.0-alpha.2' })) });
+refuses('a plan file name with a path', { plan: goodPlan().map((p, i) => (i === 0 ? { ...p, file: '../x.tgz' } : p)) });
+refuses('a plan that is not an array', { plan: { a: 1 } });
+refuses('a failing published check', {
+  published: () => {
+    throw new Error('npm view failed');
+  },
 });

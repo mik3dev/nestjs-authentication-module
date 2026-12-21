@@ -135,7 +135,7 @@ export function checkReleasePr(text) {
   if (lines.some((l) => NPM_CREDENTIAL.test(l))) out.push('release-pr must not reference an npm credential');
   if (lines.some((l) => OTHER_SECRET.test(l))) out.push('release-pr may only use secrets.GITHUB_TOKEN');
   out.push(...permissionsExactly(lines, /^permissions:\s*$/, ['contents: read'], 'top-level'));
-  const job = lines.findIndex((l) => /^  version:\s*$/.test(l));
+  const job = lines.findIndex((l) => /^ {2}version:\s*$/.test(l));
   if (job === -1) out.push('release-pr must have a version job');
   else {
     out.push(
@@ -156,30 +156,45 @@ export function checkReleasePr(text) {
 
 const PUBLISH_JOBS = ['gate', 'publish', 'tag'];
 const MAIN_GUARDS = ["if: github.ref == 'refs/heads/main'", "if: ${{ github.ref == 'refs/heads/main' }}"];
-const RELEASE_CMDS = [...PUBLISH_CMDS, /scripts\/publish\.mjs(?![^#]*--dry-run)/];
+const PUBLISH_SCRIPT = /publish\.mjs/;
+const GATE_SCRIPT = /^\s*-\s+run:\s+node scripts\/publish\.mjs --(?:dry-run|pack-only)(?:\s|$)/;
+const PUBLISH_DIR_RUN = /^\s*-\s+run:\s+node scripts\/publish\.mjs --publish-dir\s+\S/;
+const INSTALL_OR_BUILD = [
+  /\b(?:pnpm|npm|yarn|bun)\s+(?:i|install|ci|add)\b/,
+  /\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?build\b/,
+  /\bpnpm\s+-r\b/,
+  /\bnpx\b|\bpnpx\b|\bpnpm\s+(?:dlx|exec)\b/,
+  /pnpm\/action-setup@/,
+];
 const ID_TOKEN = /["']?id-token["']?\s*:/;
 const PUBLISH_EXPECT = {
-  gate: { perms: ['contents: read'], needs: null },
-  publish: { perms: ['contents: read', 'id-token: write'], needs: 'needs: gate' },
-  tag: { perms: ['contents: write'], needs: 'needs: publish' },
+  gate: { perms: ['contents: read'], needs: null, artifact: 'actions/upload-artifact@' },
+  publish: { perms: ['contents: read', 'id-token: write'], needs: 'needs: gate', artifact: 'actions/download-artifact@' },
+  tag: { perms: ['contents: write'], needs: 'needs: publish', artifact: null },
 };
 
-/** Job blocks under the top-level `jobs:` key: name -> its lines (header first), null if the name repeats. */
+/**
+ * Job blocks under the top-level `jobs:` key: name -> its lines (header first), null if the name repeats.
+ * Any line under `jobs:` indented less than 4 that is not a job header is returned in `stray`.
+ */
 function jobBlocks(lines) {
   const jobs = new Map();
-  const start = lines.findIndex((l) => /^["']?jobs["']?\s*:\s*$/.test(l));
-  if (start === -1) return jobs;
+  const stray = [];
+  const start = lines.findIndex((l) => /^["']?jobs["']?\s*:\s*$/.test(bare(l)));
+  if (start === -1) return { jobs, stray };
   let current = null;
   for (const l of lines.slice(start + 1)) {
     if (l.trim() === '') continue;
     if (!/^\s/.test(l)) break;
-    const header = l.match(/^ {2}["']?([A-Za-z_][\w-]*)["']?\s*:\s*$/);
+    const header = bare(l).match(/^ {2}["']?([A-Za-z_][\w-]*)["']?\s*:\s*$/);
     if (header) {
       current = header[1];
       jobs.set(current, jobs.has(current) ? null : [l]);
+    } else if (l.match(/^\s*/)[0].length < 4) {
+      stray.push(l.trim());
     } else if (current && jobs.get(current)) jobs.get(current).push(l);
   }
-  return jobs;
+  return { jobs, stray };
 }
 
 /** The job's direct `key:` lines (4-space indent, quoted or not), trimmed, without a trailing comment. */
@@ -188,7 +203,46 @@ function jobKeys(job, key) {
   return job.filter((l) => re.test(l)).map((l) => l.trim().replace(/\s+#.*$/, '').replace(/^["']?(\w[\w-]*)["']?\s*:/, '$1:'));
 }
 
-/** Violations of one publish.yml job: exact permissions, needs, the main guard and who may release. */
+/** Violations unless every `actions/checkout` step of the job sets `persist-credentials: false`. */
+function checkoutsWithoutCredentials(name, job) {
+  const out = [];
+  job.forEach((l, i) => {
+    if (!/uses["']?\s*:\s*["']?actions\/checkout@/.test(bare(l))) return;
+    const dash = l.indexOf('-');
+    const step = [];
+    for (const next of job.slice(i + 1)) {
+      if (next.trim() === '') continue;
+      if (next.match(/^\s*/)[0].length <= dash) break;
+      step.push(bare(next).trim());
+    }
+    if (!step.includes('persist-credentials: false')) out.push(`${name} job: checkout must set persist-credentials: false`);
+  });
+  return out;
+}
+
+/** Violations for which `publish.mjs` mode / publish commands a job may run. */
+function releaseCommands(name, job) {
+  // `environment: npm-publish` reads like `npm ... publish`: job keys are not commands.
+  const code = job.filter((l) => !/^ {4}["']?environment["']?\s*:/.test(l)).map(bare);
+  const out = [];
+  if (name === 'publish') {
+    if (code.filter((l) => PUBLISH_DIR_RUN.test(l)).length !== 1) out.push('publish job must run node scripts/publish.mjs --publish-dir <dir> once');
+    if (code.some((l) => !PUBLISH_DIR_RUN.test(l) && (PUBLISH_SCRIPT.test(l) || PUBLISH_CMDS.some((re) => re.test(l))))) {
+      out.push('publish job may publish only through node scripts/publish.mjs --publish-dir');
+    }
+    if (code.some((l) => INSTALL_OR_BUILD.some((re) => re.test(l)))) out.push('publish job must not install, build or set up pnpm');
+    if (code.some((l) => /^\s*["']?cache["']?\s*:/.test(l))) out.push('publish job must not use a cache');
+  } else if (name === 'gate') {
+    if (code.some((l) => PUBLISH_CMDS.some((re) => re.test(l)) || (PUBLISH_SCRIPT.test(l) && !GATE_SCRIPT.test(l)))) {
+      out.push('gate job may run publish.mjs only with --dry-run or --pack-only, and no publish or release command');
+    }
+  } else if (code.some((l) => PUBLISH_SCRIPT.test(l) || PUBLISH_CMDS.some((re) => re.test(l)))) {
+    out.push(`${name} job must not run a publish or release command`);
+  }
+  return out;
+}
+
+/** Violations of one publish.yml job: exact permissions, needs, the main guard, checkouts, artifacts, commands. */
 function checkPublishJob(name, job) {
   const out = [];
   const want = PUBLISH_EXPECT[name];
@@ -198,11 +252,8 @@ function checkPublishJob(name, job) {
   const guard = jobKeys(job, 'if');
   const guarded = guard.length === 1 && MAIN_GUARDS.includes(guard[0]);
   if (name !== 'tag' ? !guarded : guard.length > 0 && !guarded) out.push(`${name} job must have ${MAIN_GUARDS[0]}`);
-  if (name === 'publish') {
-    if (!job.some((l) => /^\s*-\s+run:\s+pnpm release\s*$/.test(bare(l)))) out.push('publish job must run pnpm release');
-  } else if (job.some((l) => RELEASE_CMDS.some((re) => re.test(bare(l))))) {
-    out.push(`${name} job must not run a publish or release command`);
-  }
+  if (want.artifact && !job.some((l) => bare(l).includes(`uses: ${want.artifact}`))) out.push(`${name} job must use ${want.artifact}`);
+  out.push(...checkoutsWithoutCredentials(name, job), ...releaseCommands(name, job));
   return out;
 }
 
@@ -222,7 +273,8 @@ export function checkPublish(text) {
     out.push('publish must have exactly four permissions blocks (top-level, gate, publish, tag)');
   }
   out.push(...unpinnedUses(lines));
-  const jobs = jobBlocks(lines);
+  const { jobs, stray } = jobBlocks(lines);
+  for (const l of stray) out.push(`unrecognised line under jobs: ${l}`);
   const names = [...jobs.keys()].sort().join(',');
   if (names !== [...PUBLISH_JOBS].sort().join(',') || [...jobs.values()].includes(null)) {
     return [...out, `publish must have exactly the jobs ${PUBLISH_JOBS.join(', ')}`];

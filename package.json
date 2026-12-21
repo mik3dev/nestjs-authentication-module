@@ -12,7 +12,7 @@
     "test": "pnpm -r --if-present --filter \"./packages/*\" test",
     "test:scripts": "node --test \"scripts/*.test.mjs\"",
     "test:compat": "pnpm --filter \"./tests/*\" test",
-    "lint": "pnpm -r --if-present lint",
+    "lint": "pnpm -r --if-present lint && eslint scripts",
     "typecheck": "pnpm -r --if-present typecheck",
     "format": "prettier --write \"packages/*/src/**/*.ts\"",
     "prepare": "husky",
