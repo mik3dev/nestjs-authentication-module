@@ -18,9 +18,13 @@
     "prepare": "husky",
     "test:examples": "pnpm build && env -u DATABASE_URL -u REVOCATION_DATABASE_URL -u RESOURCE_API_DB_ROLE -u RESOURCE_API_DB_PASSWORD pnpm run test:examples:run",
     "test:examples:pg": "node -e \"if(!process.env.DATABASE_URL){console.error('test:examples:pg needs DATABASE_URL (see examples/docker-compose.yml)');process.exit(1)}\" && pnpm build && pnpm run test:examples:run",
-    "test:examples:run": "pnpm --filter \"./examples/*\" --if-present check-types && pnpm --filter \"./examples/*\" --if-present test"
+    "test:examples:run": "pnpm --filter \"./examples/*\" --if-present check-types && pnpm --filter \"./examples/*\" --if-present test",
+    "changeset": "changeset",
+    "version-packages": "changeset version && pnpm install --lockfile-only",
+    "release": "node scripts/publish.mjs"
   },
   "devDependencies": {
+    "@changesets/cli": "3.2.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
     "eslint": "^10.16.0",
