@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const MESSAGE =
   'this PR changes a published package; add a changeset (pnpm changeset) or an empty one (pnpm changeset --empty)';
 const RELEASE_BRANCH_PREFIX = 'changeset-release/';
+const RELEASE_AUTHOR = 'github-actions[bot]';
 const EXEMPT_AUTHORS = new Set(['renovate[bot]']);
 // Published surface: a package's source and manifest.
 const PUBLISHED = /^packages\/[^/]+\/(src\/|package\.json$)/;
@@ -14,7 +15,7 @@ const NOT_PUBLISHED = /(\.spec\.|\.test\.|\/__fixtures__\/)/;
 
 /** Whether the PR must carry a changeset, with a short reason. */
 export function needsChangeset({ files, branch, author }) {
-  if (branch.startsWith(RELEASE_BRANCH_PREFIX)) {
+  if (branch.startsWith(RELEASE_BRANCH_PREFIX) && author === RELEASE_AUTHOR) {
     return { required: false, reason: 'release branch' };
   }
   if (EXEMPT_AUTHORS.has(author)) return { required: false, reason: 'exempt author' };
@@ -56,7 +57,7 @@ function main(argv) {
   let changed;
   let added;
   try {
-    changed = changedFiles('AMR', args.base, args.head);
+    changed = changedFiles('ADMR', args.base, args.head);
     added = changedFiles('A', args.base, args.head);
   } catch {
     console.error('check-changeset: could not diff the PR');
