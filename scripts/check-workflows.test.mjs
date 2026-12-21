@@ -280,7 +280,7 @@ for (const [name, block] of [
   badPub(name, publishYml().replace('\njobs:\n', `\n${block}\n\njobs:\n`));
   bad(name, base.replace('\njobs:\n', `\n${block}\n\njobs:\n`));
 }
-badPub('a self-hosted publish runner', publishYml().replace('  publish:\n    needs: gate', '  publish:\n    needs: gate').replace(/( {2}publish:\n(?: {4}.*\n)*?) {4}runs-on: ubuntu-latest/, '$1    runs-on: self-hosted'));
+badPub('a self-hosted publish runner', publishYml().replace(/( {2}publish:\n(?: {4}.*\n)*?) {4}runs-on: ubuntu-latest/, '$1    runs-on: self-hosted'));
 badPub('another publish runner', publishYml().replace(/( {2}publish:\n(?: {4}.*\n)*?) {4}runs-on: ubuntu-latest/, '$1    runs-on: ubuntu-22.04'));
 badPub('a duplicate steps key in the publish job', publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir "$RUNNER_TEMP/release"\n    steps:\n      - run: echo' }));
 for (const dir of ['/tmp/release', '../release', 'a/../../b', '"$RUNNER_TEMP/../x"', '"${RUNNER_TEMP}/a/../.."']) {
