@@ -34,37 +34,52 @@ Owner runbook for `@mik3dev/auth-crypto`, `@mik3dev/auth-password`, `@mik3dev/au
 
 Trusted publishing can only be configured on a package that exists, so the first version is published manually from current `main` (never by Changesets). No provenance on this one: every package has `publishConfig.provenance: true`, which fails outside CI, so the manual command passes `--provenance=false`.
 
+Run each part below separately. (a) and (c) are subshells, so `set -e` never kills your interactive shell; the arrays work in bash and zsh. Set `OUT` once, in the shell you use for all three parts, to a directory you keep until the publish is done.
+
+(a) Build, pack, inspect (from the repo root):
+
 ```bash
-set -euo pipefail
-git switch main && git pull --ff-only
-pnpm install --frozen-lockfile && pnpm build
-out="$(mktemp -d)"
-pkgs="auth-crypto auth-password auth-envelope nestjs-auth"   # PUBLISH_ORDER
-for d in $pkgs; do
-  node scripts/check-pack.mjs packages/$d                    # packs with real (not workspace:) ranges
-  (cd packages/$d && pnpm pack --pack-destination "$out")
-  # inspect the exact tarball that will be published: must print 0
-  tar -xzOf "$out/mik3dev-$d-1.0.0-alpha.0.tgz" package/package.json | grep -c 'workspace:' || true
-done
-# dry run on one tarball first
-npm publish "$out/mik3dev-auth-crypto-1.0.0-alpha.0.tgz" --dry-run --provenance=false --tag alpha --access public
-npm login            # 2FA; interactive, by you
-# set -e stops at the first failure, so a package never publishes without its dependencies
-for d in $pkgs; do
-  npm publish "$out/mik3dev-$d-1.0.0-alpha.0.tgz" --provenance=false --access public --tag alpha
-done
-npm logout
-for d in $pkgs; do npm view "@mik3dev/$d" dist-tags; done
+export OUT="$(mktemp -d)"; echo "tarballs: $OUT"
+(
+  set -euo pipefail
+  git switch main && git pull --ff-only
+  pnpm install --frozen-lockfile && pnpm build
+  pkgs=(auth-crypto auth-password auth-envelope nestjs-auth)   # PUBLISH_ORDER
+  for d in "${pkgs[@]}"; do
+    node scripts/check-pack.mjs "packages/$d"                  # packs with real (not workspace:) ranges
+    (cd "packages/$d" && pnpm pack --pack-destination "$OUT")
+    # the exact tarball that will be published must have no workspace: range
+    n="$(tar -xzOf "$OUT/mik3dev-$d-1.0.0-alpha.0.tgz" package/package.json | grep -c 'workspace:' || true)"
+    [ "$n" = 0 ] || { echo "workspace: range left in $d" >&2; exit 1; }
+  done
+)
 ```
 
-Resume after a partial manual publish: `npm view @mik3dev/<pkg>@1.0.0-alpha.0 version` prints the version when it is already on npm; skip those packages (keep the order) and publish the rest. Do not republish a version.
+(b) Log in, interactive, on its own: `npm login` (2FA).
+
+(c) Dry run on one tarball, then publish in order (stops at the first failure, so a package never publishes without its dependencies):
+
+```bash
+(
+  set -euo pipefail
+  pkgs=(auth-crypto auth-password auth-envelope nestjs-auth)
+  npm publish "$OUT/mik3dev-auth-crypto-1.0.0-alpha.0.tgz" --dry-run --provenance=false --tag alpha --access public
+  for d in "${pkgs[@]}"; do
+    npm publish "$OUT/mik3dev-$d-1.0.0-alpha.0.tgz" --provenance=false --access public --tag alpha
+  done
+  for d in "${pkgs[@]}"; do npm view "@mik3dev/$d" dist-tags; done
+)
+npm logout
+```
+
+Resume after a partial manual publish: `npm view @mik3dev/<pkg>@1.0.0-alpha.0 version` prints the version when it is already on npm; skip those packages (keep the order) and publish the rest from the tarballs still in `$OUT` (if the shell is gone, re-run part (a) first). Do not republish a version.
 
 Notes: use `pnpm pack` (it rewrites `workspace:` ranges; plain `npm pack` does not). Every publish uses `--tag alpha`, but npm may still set `latest` on a package's first publish: check with `npm view <pkg> dist-tags`. If `latest` exists, it points at this provenance-less alpha.0; after step 3 move it to the newest workflow-published alpha for all four packages (`npm dist-tag add @mik3dev/<pkg>@<version> latest`) and repeat after each alpha release until you leave pre mode (steps 6 and 7).
 
 ## 3. Trusted publishers, then the first workflow publish (within 2 days)
 
 1. Before creating trusted publishers, merge the "Version Packages" PR (it brings `1.0.0-alpha.1`; its checks do not run, see below), pull `main` and run `pnpm release` (dry run: guards + versions). This protects the 2-day window: fix any failure first.
-2. Then, for each of the four packages, either on npmjs.com (Settings > Trusted Publisher > GitHub Actions: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`, allowed actions include **publish**) or with the CLI, run by you interactively (needs a recent npm, >= 11.15.0, account 2FA and an existing package):
+2. Then, for each of the four packages, either on npmjs.com (Settings > Trusted Publisher > GitHub Actions: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`, allowed actions include **publish**) or with the CLI, run by you interactively (needs a recent npm that has `npm trust`, check `npm help trust`, account 2FA and an existing package):
    `npm trust github @mik3dev/<pkg> --repo mik3dev/nestjs-authentication-module --file publish.yml --env npm-publish --allow-publish`
    Without `--allow-publish`, newer configs are stage-only and the workflow's `npm publish` is refused. Check the flags with `npm help trust`.
 3. The config expires if no publish succeeds within 2 days: continue immediately.
