@@ -14,7 +14,7 @@ Status: **alpha** (`1.0.0-alpha.N`, published under the `alpha` dist-tag). The A
 | [`@mik3dev/nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) | NestJS modules (issuer, resource server), guards, decorators, JWKS; `/envelope` and `/password` subpaths | `>=22.12.0` |
 | [`@mik3dev/auth-crypto`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-crypto) | Framework-agnostic JWT signing and verification, key stores, remote JWKS (the only package that touches `jose`) | `>=22.12.0` |
 | [`@mik3dev/auth-password`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-password) | Native argon2id hashing with pepper, length policy, HIBP check, generators; no runtime dependencies | `>=24.7.0` |
-| [`@mik3dev/auth-envelope`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope) | Envelope encryption (AES-256-GCM, AES-KW or X-Wing post-quantum KEK) for secrets at rest; no runtime dependencies | `>=24.7.0` |
+| [`@mik3dev/auth-envelope`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope) | Envelope encryption (AES-256-GCM, AES-KW or X-Wing post-quantum KEK) for secrets at rest; no runtime dependencies. Needs OpenSSL `>=3.5` (ML-KEM), even for AES-KW | `>=24.7.0` |
 
 ## Highlights
 
@@ -24,7 +24,7 @@ Status: **alpha** (`1.0.0-alpha.N`, published under the `alpha` dist-tag). The A
 - Access-token revocation by `jti` with a pluggable store.
 - Routes are closed by default: a global guard plus `@Public`, `@Roles`, `@Scopes`, `@RequireAmr` and `@CurrentUser` over HTTP, GraphQL and socket.io.
 - Cookie token source with CSRF protection.
-- argon2id passwords with a versioned pepper, plus envelope encryption with X-Wing KEKs.
+- argon2id passwords with a versioned pepper, plus envelope encryption with X-Wing KEKs. X-Wing gives confidentiality only: a holder of the `publicKey` can seal values the secret key opens as genuine, so keep the public key restricted and put a version in the context ([security model](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope#security-model)).
 
 ## Compatibility
 
@@ -32,7 +32,9 @@ Status: **alpha** (`1.0.0-alpha.N`, published under the `alpha` dist-tag). The A
 |---|---|
 | NestJS | `^11.0.0 \|\| ^12.0.0` (Nest 11 on CommonJS, Nest 12 on ESM; both tested against the built packages) |
 | Node, `nestjs-auth` and `auth-crypto` | `>=22.12.0` |
-| Node, `auth-password`, `auth-envelope`, ML-DSA-65 | `>=24.7.0` (ML-DSA-65 and X-Wing also need OpenSSL `>=3.5`) |
+| Node, `auth-password` | `>=24.7.0` |
+| Node, `auth-envelope` | `>=24.7.0` with OpenSSL `>=3.5` (ML-KEM; the whole package, not only X-Wing) |
+| ML-DSA-65 signing (opt-in, `nestjs-auth` / `auth-crypto`) | Node `>=24.7.0` with OpenSSL `>=3.5` |
 
 ## Install
 
@@ -92,16 +94,17 @@ For development and tests the issuer can generate its own keys in memory (lost o
 import { Module } from '@nestjs/common';
 import { AuthenticationModule, MemoryKeyStore } from '@mik3dev/nestjs-auth';
 
-const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 });
-
 @Module({
   imports: [
-    AuthenticationModule.register({
-      keyStore,
-      issuer: 'https://auth.example.com',
-      audience: 'orders-api',
-      accessTokenExpiresIn: '15m',
-      refreshTokenExpiresIn: '7d',
+    AuthenticationModule.registerAsync({
+      // an async factory works in CommonJS (Nest 11) and ESM (Nest 12) alike
+      useFactory: async () => ({
+        keyStore: await MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 }),
+        issuer: 'https://auth.example.com',
+        audience: 'orders-api',
+        accessTokenExpiresIn: '15m',
+        refreshTokenExpiresIn: '7d',
+      }),
     }),
   ],
 })
@@ -147,7 +150,9 @@ export class OrdersController {
 export class OrdersModule {}
 ```
 
-Both modules are global and must be registered once per application. The [`@mik3dev/nestjs-auth` README](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) covers sessions, key rotation, revocation, cookies and CSRF, `validateUser`, the `/envelope` and `/password` subpaths, and the validation rules.
+The refresh-token store defaults to `MemoryRefreshTokenStore`, which is single-process (the issuer warns at boot): production needs a persistent `refreshTokenStore`, plus a `revocationStore` if you want to revoke access tokens before `exp`.
+
+Both modules are global and must be registered once per application. Registering the issuer and the resource-server module in the same app with the global guard on fails at `app.init()`: set `globalGuard: false` on one of them, or protect client-token routes with `@UseClientAuth()`. The [`@mik3dev/nestjs-auth` README](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) covers sessions, key rotation, revocation, cookies and CSRF, `validateUser`, the `/envelope` and `/password` subpaths, and the validation rules.
 
 ## Learn more
 
@@ -159,7 +164,7 @@ Both modules are global and must be registered once per application. The [`@mik3
 
 ## Migrating from `nestjs-authentication-module`
 
-The old `nestjs-authentication-module` package is deprecated: unmaintained and insecure (pre-revamp). `@mik3dev/nestjs-auth` is a rewrite with no API compatibility, so do not port code call by call. Start from the quick start above, then move your user lookup and password checks to the new modules.
+The old `nestjs-authentication-module` package is unmaintained and insecure (pre-revamp), and will be marked deprecated on npm. `@mik3dev/nestjs-auth` is a rewrite with no API compatibility, so do not port code call by call. Start from the quick start above, then move your user lookup and password checks to the new modules.
 
 ## Development
 

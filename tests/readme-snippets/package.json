@@ -1,6 +1,7 @@
 {
   "name": "readme-snippets",
   "private": true,
+  "//": "Pins Nest 12 (ESM). Nest 11 (CJS) is covered by tests/compat-nest11 and compat-modules-nest11.",
   "type": "module",
   "scripts": {
     "test": "node ../../scripts/check-readme-snippets.mjs ../../README.md && tsc --noEmit -p ."
