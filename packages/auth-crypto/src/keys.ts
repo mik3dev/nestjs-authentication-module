@@ -69,7 +69,7 @@ export interface ManagedKey {
   readonly status: KeyStatus;
   /** Key used to verify signatures. */
   readonly publicKey: KeyObject;
-  /** Key used to sign. Absent for a verify-only key; a `retiring` key never keeps it. */
+  /** Key used to sign. Absent for a verify-only key. A key store drops it when a key becomes `retiring`. */
   readonly privateKey?: KeyObject;
   /** Public JWK of this key, as published in the JWKS. */
   readonly publicJwk: PublicJwk;

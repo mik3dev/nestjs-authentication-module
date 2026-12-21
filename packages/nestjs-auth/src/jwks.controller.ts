@@ -22,7 +22,7 @@ export class JwksController {
   @Get('jwks.json')
   @Header('Cache-Control', 'public, max-age=300')
   async getJwks(): Promise<{
-    /** The public JWK of every key that verifies: next, active and retiring. */
+    /** The public JWK of every published key (next, active, retiring). */
     keys: PublicJwk[];
   }> {
     try {

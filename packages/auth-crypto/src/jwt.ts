@@ -76,8 +76,9 @@ function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
 /**
  * Signs a JWT with the key's own algorithm and sets `kid` in the header.
  *
- * The registered claims (`iss`, `aud`, `exp`, `iat`, `jti`) are set from `options` and always win
- * over the same names in `claims`. Throws `KeyError` when the key has no private key.
+ * `iss`, `aud`, `exp` and `iat` are set from `options` and always win over the same names in
+ * `claims`; `jti` does too, but only when `options.jwtId` is set (otherwise a `jti` in `claims`
+ * is kept). Throws `KeyError` when the key has no private key.
  */
 export async function signJwt(
   key: ManagedKey,
@@ -170,7 +171,8 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
  * Verifies a JWT and returns its claims.
  *
  * Checks the header algorithm against `options.algorithms` and the resolved key's own algorithm,
- * then the signature, `iss`, `aud`, time claims and, when set, `typ`. Any failure throws
+ * then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
+ * required. Any failure throws
  * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors.
  */
 export async function verifyJwt(

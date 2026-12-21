@@ -12,7 +12,7 @@ Post-quantum: ML-DSA-65 access-token signing is opt-in (Node >= 24.7); see [`@mi
 
 Runnable example apps (issuer, resource server, end-to-end suite, optional Postgres): [`examples/`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples).
 
-Status: **alpha** — see the [design spec](docs/specs/2026-12-13-revamp-design.md) for goals, phases and roadmap.
+Status: **alpha** — see the [design spec](https://github.com/mik3dev/nestjs-authentication-module/blob/main/docs/specs/2026-12-13-revamp-design.md) for goals, phases and roadmap.
 
 ## Development
 
@@ -27,4 +27,4 @@ pnpm build && pnpm test:compat
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/mik3dev/nestjs-authentication-module/blob/main/LICENSE)
