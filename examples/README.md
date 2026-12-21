@@ -44,25 +44,38 @@ JWKS_URL=http://localhost:3000/.well-known/jwks.json DEV_INSECURE_JWKS=1 \
 
 Without `DATABASE_URL` everything (users, refresh tokens, revoked access tokens) lives in memory and is lost on restart. With it, auth-server owns the schema, and resource-api reads only the denylist through its own **least-privilege role**:
 
-```bash
-export POSTGRES_PASSWORD=$(openssl rand -hex 16)   # required: the compose file has no default
-# export POSTGRES_PORT=55432                       # optional, default 5432 (host side; bound to 127.0.0.1)
-docker compose -f examples/docker-compose.yml up -d --wait
-export RESOURCE_API_DB_PASSWORD=$(openssl rand -hex 16)
+Generate the two passwords once and keep them (for example in a git-ignored, mode 0600 env file you `source`); never paste them into docs or commit them:
 
-# shell 1: auth-server (owner). Its migration creates role resource_api and grants it SELECT on revoked_jtis only
+```bash
+# once
+export POSTGRES_PASSWORD=$(openssl rand -hex 16)          # required: the compose file has no default
+export RESOURCE_API_DB_PASSWORD=$(openssl rand -hex 16)   # the reader role's password
+# export POSTGRES_PORT=55432                              # optional, default 5432 (host side; bound to 127.0.0.1)
+docker compose -f examples/docker-compose.yml up -d --wait
+```
+
+Shell 1, auth-server (owner). Its migration creates role `resource_api` and grants it `SELECT` on `revoked_jtis` only. Needs `POSTGRES_PASSWORD`, `RESOURCE_API_DB_PASSWORD` (and `POSTGRES_PORT` if you moved it) exported in this shell:
+
+```bash
 DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:${POSTGRES_PORT:-5432}/postgres \
 RESOURCE_API_DB_ROLE=resource_api RESOURCE_API_DB_PASSWORD=$RESOURCE_API_DB_PASSWORD \
   pnpm --filter auth-server start
+```
 
-# shell 2: resource-api (reader). Start it after auth-server has migrated
+Shell 2, resource-api (reader), after auth-server has migrated. A new shell has none of the variables above: export `RESOURCE_API_DB_PASSWORD` (the same value as shell 1) and `POSTGRES_PORT` (if moved) again first, or `source` the same env file. It never needs `POSTGRES_PASSWORD`:
+
+```bash
 REVOCATION_DATABASE_URL=postgres://resource_api:$RESOURCE_API_DB_PASSWORD@127.0.0.1:${POSTGRES_PORT:-5432}/postgres \
 ISSUER=http://localhost:3000 AUDIENCE=example-api \
 JWKS_URL=http://localhost:3000/.well-known/jwks.json DEV_INSECURE_JWKS=1 \
   pnpm --filter resource-api start
 ```
 
-**Never give resource-api the issuer's `DATABASE_URL`** (it refuses that variable). With write access to `refresh_tokens` or `users`, a compromised resource server could plant a refresh token for the admin and have the issuer mint a genuine admin token: every resource server would be as powerful as the issuer. The reader role has `USAGE` on the schema and `SELECT` on `revoked_jtis`, nothing else (no insert, update, delete or DDL), and is never a superuser (the migration refuses one). resource-api does not migrate: it checks it can read `revoked_jtis` at boot and otherwise fails closed (`revocation store unavailable`). Without `RESOURCE_API_DB_PASSWORD` the issuer only grants an existing role (create it out of band; that also lets the issuer's own role run without `CREATEROLE`). An existing role keeps its password. The superuser `postgres` in the issuer URL above is dev-only too: in production the issuer connects as a non-superuser owner of its tables.
+With an empty `RESOURCE_API_DB_PASSWORD` the URL has no password and resource-api fails closed (`revocation store unavailable`).
+
+**Never give resource-api the issuer's `DATABASE_URL`** (it refuses that variable). With write access to `refresh_tokens` or `users`, a compromised resource server could plant a refresh token for the admin and have the issuer mint a genuine admin token: every resource server would be as powerful as the issuer. The reader role has `USAGE` on the schema and `SELECT` on `revoked_jtis`, nothing else (no insert, update, delete or DDL). The migration refuses a role with any further power, created by it or out of band: superuser, `CREATEROLE`, `CREATEDB`, `BYPASSRLS`, `REPLICATION`, membership in any role, or the issuer's own role (constant `invalid resource-api role`). resource-api does not migrate: it checks it can read `revoked_jtis` at boot and otherwise fails closed (`revocation store unavailable`).
+
+The password never reaches Postgres in clear: the migration computes a SCRAM-SHA-256 verifier itself and sends `CREATE ROLE ... PASSWORD 'SCRAM-SHA-256$4096:...'`, so a server log or `pg_stat_statements` sees only the salted verifier. Creating the role is cluster-wide while the migration lock is per database: if another issuer creates it at the same moment, the loser carries on to the checks. **Out of band (recommended in production)**: create the role yourself (`CREATE ROLE resource_api LOGIN` + psql `\password resource_api`, which also sends a verifier) and set only `RESOURCE_API_DB_ROLE`; the issuer then only checks and grants it, and its own role needs no `CREATEROLE`. An existing role keeps its password. The superuser `postgres` in the issuer URL above is dev-only too: in production the issuer connects as a non-superuser owner of its tables.
 
 The schema ([`auth-server/src/storage/pg/schema.sql`](auth-server/src/storage/pg/schema.sql)) is applied at boot by auth-server and is idempotent (`CREATE TABLE IF NOT EXISTS`). Time columns are `double precision` epoch milliseconds. Nothing prunes old rows: the pruning statements are in `schema.sql` (run them from cron / `pg_cron`; read its caveat on revoked-family rows first). Stop with `docker compose -f examples/docker-compose.yml down -v`.
 

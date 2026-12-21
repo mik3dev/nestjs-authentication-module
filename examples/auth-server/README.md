@@ -38,7 +38,7 @@ Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets 
 | `ROTATE_MIN_INTERVAL_SEC` | `900` | minimum time between two `POST /admin/keys/rotate` (429 inside it) |
 | `HIBP` | off | `1` enables the Pwned Passwords check on signup (fail-open) |
 | `DATABASE_URL` | unset = memory | Postgres (owner of the schema; migrated at boot) |
-| `RESOURCE_API_DB_ROLE` / `RESOURCE_API_DB_PASSWORD` | unset | with `DATABASE_URL`: the migration grants this role `SELECT` on `revoked_jtis` only (creates it with the password when missing; never a superuser). resource-api connects as it |
+| `RESOURCE_API_DB_ROLE` / `RESOURCE_API_DB_PASSWORD` | unset | with `DATABASE_URL`: the migration grants this role `SELECT` on `revoked_jtis` only (creates it when missing, sending only a SCRAM-SHA-256 verifier of the password; refuses a role with superuser / CREATEROLE / CREATEDB / BYPASSRLS / REPLICATION or any membership). Without the password the role must exist (created out of band). resource-api connects as it |
 | `ADMIN_EMAIL` + `ADMIN_PASSWORD` | unset | both or neither; creates an admin at boot if absent (the password must pass the policy) |
 
 ## Walkthrough
