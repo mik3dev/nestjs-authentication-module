@@ -38,7 +38,7 @@ JWKS_URL=http://localhost:3000/.well-known/jwks.json DEV_INSECURE_JWKS=1 \
 
 `.env.local` is read by `auth-server` only (`resource-api` reads the shell env). Then follow the walkthrough in [auth-server/README.md](auth-server/README.md#walkthrough) and [resource-api/README.md](resource-api/README.md#walkthrough).
 
-> **`.env.local` is dev-only.** It holds the KEK **next to** the values it seals (signing keys, password pepper), so it protects nothing if the file leaks. It is git-ignored (`examples/**/.env.local*`, and the writer's temp files `*.dev-secrets.tmp`); a custom path passed to `dev:secrets` must be git-ignored by you. In production the KEK comes from a secret manager / KMS and the sealed values from config.
+> **`.env.local` is dev-only.** It holds the KEK **next to** the values it seals (signing keys, password pepper), so it protects nothing if the file leaks. It is git-ignored (`examples/**/.env.local*`, and the writer's temp files `*.dev-secrets.tmp`); a custom path passed to `dev:secrets` must be git-ignored by you. If `dev:secrets` is killed mid-write (Ctrl-C, crash), a `.<name>.<hex>.dev-secrets.tmp` file (mode 0600, git-ignored) holding every secret can stay next to the target: delete it. In production the KEK comes from a secret manager / KMS and the sealed values from config.
 
 ## Run it on Postgres
 

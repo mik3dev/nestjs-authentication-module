@@ -139,4 +139,31 @@ describe.skipIf(!process.env.DATABASE_URL)('flows (Postgres)', () => {
       await empty.drop();
     }
   });
+
+  it('resource-api refuses to boot (constant error) as a role that exists but lacks SELECT on revoked_jtis', async () => {
+    const reader = new Pool({ connectionString: stack.revocationUrl });
+    const schema = (await reader.query('SELECT current_schema() AS s').finally(() => reader.end())).rows[0].s as string;
+    const role = { name: `e2e_nogrant_${randomBytes(4).toString('hex')}`, password: randomBytes(18).toString('base64url') };
+    const admin = new Pool({ connectionString: process.env.DATABASE_URL });
+    try {
+      // USAGE on the schema (so the table is visible) but no SELECT grant on revoked_jtis.
+      await admin.query(`CREATE ROLE "${role.name}" LOGIN PASSWORD '${role.password}'`);
+      await admin.query(`GRANT USAGE ON SCHEMA "${schema}" TO "${role.name}"`);
+      const url = new URL(stack.revocationUrl as string);
+      url.username = role.name;
+      url.password = role.password;
+      const config = loadResourceApiConfig({
+        ISSUER: stack.issuerUrl,
+        AUDIENCE: stack.config.audience,
+        JWKS_URL: `${stack.issuerUrl}/.well-known/jwks.json`,
+        DEV_INSECURE_JWKS: '1',
+        REVOCATION_DATABASE_URL: url.toString(),
+      });
+      await expect(createApi(config, { logger: false })).rejects.toThrow(/^revocation store unavailable$/);
+    } finally {
+      await admin.query(`REVOKE ALL ON SCHEMA "${schema}" FROM "${role.name}"`).catch(() => undefined);
+      await admin.query(`DROP ROLE IF EXISTS "${role.name}"`);
+      await admin.end();
+    }
+  });
 });
