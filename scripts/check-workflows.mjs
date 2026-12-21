@@ -116,11 +116,22 @@ function triggerBlock(lines) {
   return block;
 }
 
+const TOP_LEVEL_KEYS = ['name', 'on', 'permissions', 'concurrency', 'jobs'];
+
+/** Violations for top-level keys outside name / on / permissions / concurrency / jobs (`env` and `defaults` reach every job). */
+function topLevelKeys(lines, label) {
+  return lines
+    .filter((l) => l.trim() !== '' && !/^\s/.test(l))
+    .filter((l) => !TOP_LEVEL_KEYS.includes(bare(l).match(/^["']?([\w-]+)["']?\s*:/)?.[1]))
+    .map((l) => `${label}: top-level key not allowed: ${l.trim()}`);
+}
+
 /** Violations for `.github/workflows/release-pr.yml` (empty = OK). */
 export function checkReleasePr(text) {
   const lines = codeLines(text);
   const out = [];
   if (lines.filter((l) => /^["']?on["']?\s*:/.test(l)).length > 1) out.push('release-pr has a duplicate on: key');
+  out.push(...topLevelKeys(lines, 'release-pr'));
   const on = triggerBlock(lines);
   if (!on || on.join('|') !== 'on:|push:|branches: [main]') {
     out.push('release-pr must trigger only on push to branches: [main]');
@@ -230,6 +241,20 @@ function releaseCommands(name, job) {
 }
 
 const PIN = '@[0-9a-f]{40}$';
+
+/** A relative path without `..` segments (no absolute path, no escape from its base). */
+const safeRelative = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('/') && !p.split('/').includes('..');
+
+/** A `{ test }` matcher: `re` must match and its captured path must be a safe relative path. */
+function rooted(re) {
+  return {
+    test(value) {
+      const m = re.exec(value);
+      return m !== null && safeRelative(m.slice(1).find((g) => g !== undefined) ?? '');
+    },
+  };
+}
+
 /** The publish (id-token) job, exactly: these job keys and these five steps in this order, nothing else. */
 const PUBLISH_JOB_KEYS = ['name', 'needs', 'if', 'runs-on', 'environment', 'permissions', 'steps'];
 const PUBLISH_STEPS = [
@@ -240,10 +265,10 @@ const PUBLISH_STEPS = [
   },
   {
     uses: new RegExp(`^actions/download-artifact${PIN}`),
-    with: { name: /^[\w.-]+$/, path: /^(?:\$\{\{ runner\.temp \}\}\/)?[\w./-]+$/ },
+    with: { name: /^[\w.-]+$/, path: rooted(/^(?:\$\{\{ runner\.temp \}\}\/)?(.+)$/) },
   },
   { run: /^npm --version$/ },
-  { run: /^node scripts\/publish\.mjs --publish-dir (?:"\$(?:RUNNER_TEMP|\{RUNNER_TEMP\})\/[\w./-]+"|[\w./-]+)$/ },
+  { run: rooted(/^node scripts\/publish\.mjs --publish-dir (?:"\$(?:RUNNER_TEMP|\{RUNNER_TEMP\})\/([^"]+)"|(.+))$/) },
 ];
 const STEP_KEY = /^["']?([\w-]+)["']?\s*:(?:\s+(.*))?$/;
 
@@ -298,12 +323,16 @@ function stepAllowed(step, want) {
 /** Violations unless the publish job is exactly the allowlisted keys and steps (no env, no other uses or run). */
 function publishJobAllowlist(job) {
   const out = [];
+  const seen = new Set();
   for (const l of job.slice(1)) {
     const indent = l.match(/^\s*/)[0].length;
     if (indent !== 4) continue;
     const m = strip(l).match(STEP_KEY);
     if (!m || !PUBLISH_JOB_KEYS.includes(m[1])) out.push(`publish job: key not allowed: ${l.trim()}`);
+    else if (seen.has(m[1])) out.push(`publish job: duplicate key: ${m[1]}`);
+    else seen.add(m[1]);
   }
+  if (jobKeys(job, 'runs-on').join() !== 'runs-on: ubuntu-latest') out.push('publish job must have runs-on: ubuntu-latest');
   const steps = parseSteps(job);
   if (!steps || steps.length !== PUBLISH_STEPS.length || steps.some((s, i) => !stepAllowed(s, PUBLISH_STEPS[i]))) {
     out.push(
@@ -335,6 +364,7 @@ export function checkPublish(text) {
   const lines = codeLines(text);
   const out = [];
   if (lines.filter((l) => /^["']?on["']?\s*:/.test(l)).length > 1) out.push('publish has a duplicate on: key');
+  out.push(...topLevelKeys(lines, 'publish'));
   const on = triggerBlock(lines);
   if (!on || on.join('|') !== 'on:|workflow_dispatch:') out.push('publish must trigger only on workflow_dispatch');
   out.push(...flowStyle(lines));

@@ -259,3 +259,25 @@ test('checkPublish: the hidden-job probe (publish perms moved into a commented h
     .replace('\n\n  tag:', '\n\n  evil: # x\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n    steps:\n      - run: npm publish x.tgz\n\n  tag:');
   assert.ok(checkPublish(text).some((v) => /jobs|unrecognised|publish job/.test(v)));
 });
+
+// --- top-level allowlist, runner, duplicate steps, publish-dir paths ---
+
+for (const [name, block] of [
+  ['workflow-level env', 'env:\n  NODE_OPTIONS: --require ./x.js'],
+  ['workflow-level defaults', 'defaults:\n  run:\n    working-directory: x'],
+  ['workflow-level defaults shell', 'defaults:\n  run:\n    shell: bash -e {0}'],
+  ['an unknown top-level key', 'run-name: x'],
+]) {
+  badPub(name, publishYml().replace('\njobs:\n', `\n${block}\n\njobs:\n`));
+  bad(name, base.replace('\njobs:\n', `\n${block}\n\njobs:\n`));
+}
+badPub('a self-hosted publish runner', publishYml().replace('  publish:\n    needs: gate', '  publish:\n    needs: gate').replace(/( {2}publish:\n(?: {4}.*\n)*?) {4}runs-on: ubuntu-latest/, '$1    runs-on: self-hosted'));
+badPub('another publish runner', publishYml().replace(/( {2}publish:\n(?: {4}.*\n)*?) {4}runs-on: ubuntu-latest/, '$1    runs-on: ubuntu-22.04'));
+badPub('a duplicate steps key in the publish job', publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir "$RUNNER_TEMP/release"\n    steps:\n      - run: echo' }));
+for (const dir of ['/tmp/release', '../release', 'a/../../b', '"$RUNNER_TEMP/../x"', '"${RUNNER_TEMP}/a/../.."']) {
+  badPub(`--publish-dir ${dir}`, publishYml({ pubRun: `      - run: node scripts/publish.mjs --publish-dir ${dir}` }));
+}
+badPub('a download path with ..', publishYml().replace('          path: ${{ runner.temp }}/release\n      - run: npm', '          path: ${{ runner.temp }}/../x\n      - run: npm'));
+test('checkPublish accepts a relative --publish-dir', () => {
+  assert.deepEqual(checkPublish(publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir release' })), []);
+});

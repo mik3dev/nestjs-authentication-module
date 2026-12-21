@@ -270,3 +270,21 @@ test('the repository has no project .npmrc', async () => {
   const { existsSync } = await import('node:fs');
   assert.equal(existsSync(new URL('../.npmrc', import.meta.url)), false);
 });
+
+test('projectNpmrc: a dangling .npmrc symlink counts as present', async () => {
+  const { mkdtempSync, symlinkSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { projectNpmrc } = await import('./publish.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'npmrc-'));
+  try {
+    assert.equal(projectNpmrc(dir), false);
+    symlinkSync(join(dir, 'missing'), join(dir, '.npmrc'));
+    assert.equal(projectNpmrc(dir), true);
+    rmSync(join(dir, '.npmrc'));
+    writeFileSync(join(dir, '.npmrc'), '');
+    assert.equal(projectNpmrc(dir), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

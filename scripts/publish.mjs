@@ -8,7 +8,7 @@
 //                                                   and tarball hashes, `npm publish` each unpublished tarball
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -180,6 +180,17 @@ export function runPublishDir({ env, npmrc, npmVersion, changesetFiles, preState
   return 0;
 }
 
+/** True when `<root>/.npmrc` exists in any form (lstat: a dangling symlink counts). */
+export function projectNpmrc(root) {
+  try {
+    lstatSync(join(root, '.npmrc'));
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
 function sha256(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
@@ -253,7 +264,7 @@ function main(argv) {
   return runPublishDir({
     ...repo,
     env: process.env,
-    npmrc: existsSync(join(root, '.npmrc')),
+    npmrc: projectNpmrc(root),
     npmVersion: npm.status === 0 ? npm.stdout : '',
     plan,
     hash: (file) => sha256(join(args.dir, file)),
