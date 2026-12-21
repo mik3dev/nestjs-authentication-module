@@ -44,7 +44,13 @@ export interface JwsHeaderLike {
   kid?: string;
 }
 
-/** Finds the verification key for a token header; it rejects when no key matches. */
+/**
+ * Finds the verification key for a token header; it rejects when no key matches.
+ *
+ * The built-in resolvers (`localKeyResolver`, `keyStoreResolver`, `RemoteJwks`) only return a key for the `alg`
+ * it was imported for. A custom resolver must enforce that binding itself: reject a header `alg` its key was not
+ * imported for, since `verifyJwt` only checks the header against `options.algorithms`.
+ */
 export type KeyResolver = (header: JwsHeaderLike) => Promise<KeyObject>;
 
 /** Options for `verifyJwt`. */
@@ -170,8 +176,8 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
 /**
  * Verifies a JWT and returns its claims.
  *
- * Checks the header algorithm against `options.algorithms` and the resolved key's own algorithm,
- * then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
+ * Checks the header algorithm against `options.algorithms` (the built-in resolvers also bind it to the
+ * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
  * required. Any failure throws
  * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors.
  */

@@ -6,28 +6,41 @@ Owner runbook for `@mik3dev/auth-crypto`, `@mik3dev/auth-password`, `@mik3dev/au
 
 ## How the workflows fit
 
-- `release-pr.yml` (push to `main`): the Changesets action opens or updates the "Version Packages" PR (versions + CHANGELOGs). It never publishes.
+- `release-pr.yml` (push to `main`): the Changesets action opens or updates the "Version Packages" PR (versions + CHANGELOGs). It never publishes. It skips the PR when every pending changeset is empty.
 - `publish.yml` (`workflow_dispatch`, `main` only), three jobs:
-  1. `gate` (no `id-token`): `pnpm install`, `node scripts/publish.mjs --dry-run`, lint, typecheck, test, test:scripts, `check-workflows`, build, `check:package` x4, test:compat, audit, then `node scripts/publish.mjs --pack-only`. It uploads the four tarballs and `release-plan.json` as the `release-tarballs` artifact (**retention 1 day**: a publish re-run after 24 h needs a full re-run of the workflow, not just the failed job).
-  2. `publish` (environment `npm-publish`, `id-token: write`): no install, no build, no cache. It downloads the artifact, verifies the plan against the checkout and each tarball's sha256, asserts npm >= 11.5.1 (Node 24's bundled npm), and runs `npm publish <tgz> --provenance --access public --tag alpha` per tarball in `PUBLISH_ORDER` (auth-crypto, auth-password, auth-envelope, nestjs-auth). Versions already on npm are skipped. It refuses to run outside GitHub Actions or with a project `.npmrc`.
-  3. `tag` (`contents: write`): creates the `v<version>` tag and a GitHub (pre)release whose body is the four packages' CHANGELOG sections of that version (each under a `## <package>` heading, publish order, dependency-only sections included), unless the tag exists.
+  1. `gate` (no `id-token`, no dependency cache): `pnpm install`, `node scripts/publish.mjs --dry-run`, lint, typecheck, test, test:scripts, `check-workflows`, `check-docs-hygiene`, build, `check:package` x4, test:compat, audit, then `node scripts/publish.mjs --pack-only` (it also refuses a packed `publishConfig` other than `access: public` + `provenance: true`, or a publish lifecycle script). It uploads the four tarballs and `release-plan.json` as the `release-tarballs` artifact (**retention 1 day**: approve the `npm-publish` run within 24 h; after that the publish job cannot download the artifact and you need a new run of the workflow, not just a re-run of the failed job).
+  2. `publish` (environment `npm-publish`, `id-token: write`): no install, no build, no cache. It downloads the artifact, verifies the plan against the checkout and each tarball's sha256, asserts npm >= 11.5.1 (Node 24's bundled npm), and runs `npm publish <tgz> --provenance --access public --tag alpha --registry=https://registry.npmjs.org/ --@mik3dev:registry=https://registry.npmjs.org/ --ignore-scripts` per tarball in `PUBLISH_ORDER` (auth-crypto, auth-password, auth-envelope, nestjs-auth). A version already on npm is skipped only when its `dist.integrity` is this run's tarball (sha512); other bytes there fail the job before anything is published. It refuses to run outside GitHub Actions, with a project `.npmrc` or with an `npm_config_*registry` variable pointing elsewhere.
+  3. `tag` (`contents: write`): creates the `v<version>` tag and a GitHub (pre)release whose body is the four packages' CHANGELOG sections of that version (each under a `## <package>` heading, publish order, dependency-only sections included). An existing tag must point at the published commit (`GITHUB_SHA`, annotated tags dereferenced), else the job fails; if it does and its release exists, the job skips.
 - `docs.yml`: TypeDoc build on every PR; deploy to Pages on push to `main`. `codeql.yml`: CodeQL on PR, `main` and weekly.
+- `ci.yml` job `version-pr`: on a `changeset-release/*` PR by `github-actions[bot]` from this repo, runs the **base** revision's `scripts/check-version-pr.mjs` (the PR cannot rewrite it; no copy on the base fails closed). It fails unless the PR only changes package versions and internal ranges, CHANGELOGs, consumed changesets (deleted, copied under `.changeset/pre/`), `pre.json` bookkeeping and fixed-group lockfile importer lines.
 
 ### The real fences
 
-`workflow_dispatch` runs the workflow file of the ref you choose, so the `if: github.ref == 'refs/heads/main'` checks in the file are not a security boundary (a branch can edit them). What protects publishing:
+`workflow_dispatch` runs the workflow file of the ref you choose, so the `if: github.ref == 'refs/heads/main'` checks in the file are not a security boundary (a branch can edit them). The publish trust root is **whatever is on `main`**: a commit that reaches `main` is built by the gate and published with valid provenance. What protects publishing:
 
-1. The `npm-publish` environment: deployment branches = `main` only, plus a required reviewer (you).
-2. The npm trusted-publisher binding on each package: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`.
-3. Trusted publishing must allow direct **publish** (npm "Allowed actions"), not only stage publish; otherwise `npm publish` from the workflow is refused.
-4. A trusted-publisher config expires if no publish succeeds with it within 2 days of creating it (see step 3).
+1. The `main` branch ruleset (section 1): every change lands through a reviewed PR, no force push or deletion, and nothing (GitHub Actions or another integration included) bypasses it. Without it, any `contents: write` token (the release-pr job's, or a compromised dependency running in it) could push to `main`, and GitHub does not run CI on pushes made by `GITHUB_TOKEN`.
+2. The `v*` tag ruleset (section 1): only the publish workflow's `tag` job creates release tags; tags are never updated or deleted.
+3. The `npm-publish` environment: deployment branches = `main` only, a required reviewer (you), "Allow administrators to bypass configured protection rules" **off**.
+4. Your review before approving a publish run (section 6): the approval screen shows the run, not the diff.
+5. The npm trusted-publisher binding on each package: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`.
+6. Trusted publishing must allow direct **publish** (npm "Allowed actions"), not only stage publish; otherwise `npm publish` from the workflow is refused.
+7. A trusted-publisher config expires if no publish succeeds with it within 2 days of creating it (see step 3).
+
+Not fences:
+
+- `scripts/check-workflows.mjs` is a regression lint: a modified `publish.yml` on `main` can drop the step that runs it. It catches mistakes, not an attacker who can already change `main`.
+- The sha256 hashes in `release-plan.json` travel in the same artifact as the tarballs: they detect corruption between the jobs, not tampering by the gate. What protects the publish job is that it runs no dependency code (no install, no build, no cache).
 
 ## 1. Repo settings (GitHub)
 
-- Settings > Environments: create `npm-publish`; required reviewer = you; deployment branches = **selected branches: `main` only**.
+Mandatory **before the first workflow publish** (section 3):
+
+- Settings > Rules > Rulesets: a **branch ruleset on `main`** (enforcement active): require a pull request before merging with **1 approving review** and **review from Code Owners** (add a `.github/CODEOWNERS` that names you, so a `github-actions[bot]` approval never counts), require the status checks of `ci.yml`, `docs.yml` and `codeql.yml` to pass, block force pushes, restrict deletions. Bypass list: empty, or, with a single maintainer who cannot approve their own PRs, only the Repository admin role in "pull requests only" mode (you merge your own reviewed PR; direct pushes stay blocked). Never put GitHub Actions or another integration on it.
+- A **tag ruleset on `v*`** (enforcement active): restrict creations, updates and deletions; bypass list = the GitHub Actions integration only, so the publish workflow's `tag` job can create the tag. A ruleset cannot scope that bypass to one workflow: any workflow with `contents: write` (today only `release-pr.yml`, whose steps are allowlisted by `check-workflows`) could create a `v*` tag. The `tag` job fails on a tag that does not point at the published commit, so a pre-created tag cannot pass as the release.
+- Settings > Environments: create `npm-publish`; required reviewer = you; deployment branches = **selected branches: `main` only**; "Allow administrators to bypass configured protection rules" **off**. "Prevent self-review" cannot be on with a single maintainer (you are the only reviewer and you start the run): leave it off and do the approver review in section 6 deliberately; turn it on once a second maintainer can approve.
 - Settings > Pages: source **GitHub Actions**. Check the auto-created `github-pages` environment allows `main` (deployment branch rule). Site: <https://mik3dev.github.io/nestjs-authentication-module/>.
 - Settings > Code security: enable **private vulnerability reporting** (SECURITY.md links to it) and **code scanning** with CodeQL **default setup OFF** (the repo has its own `codeql.yml`; both on would conflict).
-- Settings > Actions > General: enable **Allow GitHub Actions to create and approve pull requests** (needed by `release-pr.yml`).
+- Settings > Actions > General: enable **Allow GitHub Actions to create and approve pull requests** (needed by `release-pr.yml` to open the PR). The checkbox also lets `GITHUB_TOKEN` approve PRs: the `main` ruleset's required review must be one an Actions approval cannot satisfy (CODEOWNERS review by you), so a bot approval never counts.
 - Install the **Renovate** GitHub App on the repo. Once, outside the repo (heavy install, deliberately not a dependency): `npx --yes --package renovate -- renovate-config-validator --strict renovate.json`, run with a copy of `renovate.json` from a directory outside the repo.
 
 ## 2. First publish by hand: `1.0.0-alpha.0`
@@ -78,12 +91,12 @@ Notes: use `pnpm pack` (it rewrites `workspace:` ranges; plain `npm pack` does n
 
 ## 3. Trusted publishers, then the first workflow publish (within 2 days)
 
-1. Before creating trusted publishers, merge the "Version Packages" PR (it brings `1.0.0-alpha.1`; its checks do not run, see below), pull `main` and run `pnpm release` (dry run: guards + versions). This protects the 2-day window: fix any failure first.
+1. Before creating trusted publishers, check that the section 1 rulesets are active, then close and reopen the "Version Packages" PR (it brings `1.0.0-alpha.1`) so CI runs on it (`version-pr` included), review and merge it, pull `main` and run `pnpm release` (dry run: guards + versions). This protects the 2-day window: fix any failure first.
 2. Then, for each of the four packages, either on npmjs.com (Settings > Trusted Publisher > GitHub Actions: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`, allowed actions include **publish**) or with the CLI, run by you interactively (needs a recent npm that has `npm trust`, check `npm help trust`, account 2FA and an existing package):
    `npm trust github @mik3dev/<pkg> --repo mik3dev/nestjs-authentication-module --file publish.yml --env npm-publish --allow-publish`
    Without `--allow-publish`, newer configs are stage-only and the workflow's `npm publish` is refused. Check the flags with `npm help trust`.
 3. The config expires if no publish succeeds within 2 days: continue immediately.
-4. Actions > Publish > Run workflow, branch `main`. Approve the `npm-publish` environment when asked. Check the run: gate green, publish, tag.
+4. Actions > Publish > Run workflow, branch `main`. Before approving the `npm-publish` environment (within 24 h), do the approver check of section 6. Check the run: gate green, publish, tag.
 5. Verify on npmjs.com: provenance badge on each package at `1.0.0-alpha.1`, dist-tag `alpha`. If `latest` is set (step 2 notes), move it to `1.0.0-alpha.1` for all four packages.
 
 ## 4. Restrict token publishing
@@ -104,20 +117,20 @@ The `view` must print the message.
 ## 6. Regular release
 
 1. Land changes with a changeset each (`pnpm changeset`; CI's changeset check enforces it).
-2. `release-pr.yml` keeps the "Version Packages" PR current. Review it (all four packages on one `1.0.0-alpha.N`), merge it.
-3. Actions > Publish > Run workflow from `main`, approve `npm-publish`.
-   An empty changeset (`pnpm changeset --empty`, used by PRs with no release impact) is still a pending `.changeset/*.md`: if one lands after the last release, `release-pr.yml` opens a "Version Packages" PR that bumps nothing (it only moves the consumed file under `.changeset/pre/`), and `publish.yml` refuses ("pending changesets") until you merge it. Merge that PR, then publish. Verified with `changeset version` in pre mode: no version or CHANGELOG change.
+2. `release-pr.yml` keeps the "Version Packages" PR current. Before merging it: **close and reopen it** (mandatory: the PR is pushed with `GITHUB_TOKEN`, so CI, the `version-pr` shape check included, runs only after a reopen), wait for green checks, review it (all four packages on one `1.0.0-alpha.N`, only versions / CHANGELOGs / `.changeset/`), merge it.
+3. Actions > Publish > Run workflow from `main`. Approver check before approving `npm-publish` (within 24 h, the artifact retention): note the run's commit (`<sha>`), then `git fetch --tags && git log --oneline v<previous>..<sha>` must show only the PRs you merged since the last release, and `git diff v<previous>..<sha>` must hold nothing you did not review. Then approve.
+   An empty changeset (`pnpm changeset --empty`, used by PRs with no release impact) has no release in its front matter. `release-pr.yml` opens no PR for it alone (the action skips "all changesets are empty") and `publish.mjs` does not count it as pending, so it does not block a publish; it stays in `.changeset/` until the next Version Packages PR consumes it with the real changesets. A changeset whose front matter cannot be parsed strictly counts as pending (fail closed).
 4. Check provenance and the dist-tag on npmjs.com, the `v<version>` tag and the GitHub prerelease. If `latest` exists, move it to this version for all four packages (`npm dist-tag add @mik3dev/<pkg>@<version> latest`).
 
-### Version Packages PR has no CI
+### Version Packages PR has no CI until reopened
 
-`release-pr.yml` uses the default `GITHUB_TOKEN`, so GitHub does not trigger `pull_request` workflows on that PR (owner decision: no PAT, no GitHub App). It only changes versions and CHANGELOGs, and `publish.yml` runs the full gate before publishing. If you want checks on it (or add required checks to `main` later): close and reopen the PR.
+`release-pr.yml` uses the default `GITHUB_TOKEN`, so GitHub does not trigger `pull_request` workflows on that PR (owner decision: no PAT, no GitHub App). The `main` ruleset's required checks then block the merge until you close and reopen it (step 6.2), which runs the full CI and the `version-pr` check. `publish.yml` runs the full gate again before publishing.
 
 ### Partial publish failure
 
-If `publish` fails midway (network, one package rejected), already-published versions stay. Re-run `publish.yml` (Run workflow again): it skips versions already on npm and publishes the rest. After 24 h the artifact is gone, so a re-run of only the failed job fails; start a new run.
+If `publish` fails midway (network, one package rejected), already-published versions stay. Re-run `publish.yml` (Run workflow again): it skips versions already on npm (when their registry integrity matches the new run's tarball) and publishes the rest. After 24 h the artifact is gone, so a re-run of only the failed job fails; start a new run. `pnpm pack` is reproducible from the same commit and toolchain; if a new run's tarball differs from what is on npm ("different contents"), do not force it: compare `npm view <pkg>@<version> dist.integrity` and the unpacked contents by hand and find out why before going further.
 
-`publish.mjs` rechecks the registry (`npm view <pkg>@<version> version --prefer-online`) after any publish error and treats a version that is now there as published, so a publish that landed but errored client-side (timeout) is not a failure. If a re-run still stops on a conflict (E403 / EPUBLISHCONFLICT, "cannot publish over the previously published versions"), the registry read may be lagging: wait a minute and re-run.
+`publish.mjs` rechecks the registry (`npm view <pkg>@<version> version --prefer-online`, then its `dist.integrity`) after any publish error and treats a version that is now there with this tarball's bytes as published, so a publish that landed but errored client-side (timeout) is not a failure. If a re-run still stops on a conflict (E403 / EPUBLISHCONFLICT, "cannot publish over the previously published versions"), the registry read may be lagging: wait a minute and re-run.
 
 ## 7. Leaving pre mode (`1.0.0`)
 

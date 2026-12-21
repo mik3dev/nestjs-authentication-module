@@ -42,9 +42,9 @@ Coverage thresholds are 80% on every metric. Library changes need a `pnpm build`
 Releases are driven by [Changesets](https://github.com/changesets/changesets); the four packages are versioned together.
 
 - Run `pnpm changeset` and commit the generated file when a PR changes published behavior.
-- CI requires a changeset when a PR changes `packages/*/src/**` or `packages/*/package.json` (specs, tests and fixtures excluded). README-only, docs-only, test-only and `examples/` PRs need none.
-- The check only looks at those paths. A change that alters the published output in another way (for example the tsdown config, `NOTICE`, or a package `README` that ships in the tarball) needs a changeset added by hand.
-- `pnpm changeset --empty` records that a PR intentionally has no release impact. It is still a pending changeset file: the next "Version Packages" PR bumps nothing but moves the file, and publishing refuses until that PR is merged (see `docs/RELEASING.md` §6).
+- CI requires a changeset only when a PR changes `packages/*/src/**` or `packages/*/package.json` (specs, tests and fixtures excluded). Every other path passes the check: docs, tests, `examples/`, and also files that ship in the tarball, such as a package `README.md`, `NOTICE` or the tsdown config.
+- When such a change alters what users get (a package README, `NOTICE`, the build output), add a changeset by hand (`pnpm changeset`) so the next release carries it; the check will not ask for one.
+- `pnpm changeset --empty` records that a PR intentionally has no release impact. An empty changeset releases nothing: no "Version Packages" PR is opened for it alone and it does not block publishing; the next Version Packages PR consumes it with the real changesets (see `docs/RELEASING.md` §6).
 - The release PR and Renovate PRs are exempt from the check. Renovate does not bump Node floors or peer ranges. When a Renovate PR changes a runtime dependency, the maintainer adds a changeset.
 - Nothing is published by merging. Publishing is a manual, gated workflow run by the maintainer.
 
