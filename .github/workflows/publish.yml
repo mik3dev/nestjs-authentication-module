@@ -70,8 +70,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # No registry-url (it would write an .npmrc auth line) and no cache (package-manager-cache defaults on
-      # when package.json has packageManager).
+      # No registry-url (it would write an .npmrc auth line). package-manager-cache: false is defense in
+      # depth: setup-node only auto-caches when packageManager is npm (here pnpm), and no cache may run here.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -112,7 +112,11 @@ jobs:
             echo "could not check tag ${tag}: ${out}" >&2
             exit 1
           fi
-          node scripts/release-notes.mjs packages/nestjs-auth/CHANGELOG.md "${version}" > "${RUNNER_TEMP}/notes.md"
+          # Release body: the four CHANGELOG sections of this version under `## <package>` headings (publish order),
+          # written file to file by the script, never through the shell.
+          node scripts/release-notes.mjs "${version}" "${RUNNER_TEMP}/notes.md" \
+            packages/auth-crypto/CHANGELOG.md packages/auth-password/CHANGELOG.md \
+            packages/auth-envelope/CHANGELOG.md packages/nestjs-auth/CHANGELOG.md
           prerelease=()
           if [[ "${version}" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "${tag}" --target "${GITHUB_SHA}" --title "${tag}" --notes-file "${RUNNER_TEMP}/notes.md" "${prerelease[@]}"

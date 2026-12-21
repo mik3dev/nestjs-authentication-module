@@ -44,7 +44,7 @@ Releases are driven by [Changesets](https://github.com/changesets/changesets); t
 - Run `pnpm changeset` and commit the generated file when a PR changes published behavior.
 - CI requires a changeset when a PR changes `packages/*/src/**` or `packages/*/package.json` (specs, tests and fixtures excluded). README-only, docs-only, test-only and `examples/` PRs need none.
 - The check only looks at those paths. A change that alters the published output in another way (for example the tsdown config, `NOTICE`, or a package `README` that ships in the tarball) needs a changeset added by hand.
-- `pnpm changeset --empty` records that a PR intentionally has no release impact.
+- `pnpm changeset --empty` records that a PR intentionally has no release impact. It is still a pending changeset file: the next "Version Packages" PR bumps nothing but moves the file, and publishing refuses until that PR is merged (see `docs/RELEASING.md` §6).
 - The release PR and Renovate PRs are exempt from the check. Renovate does not bump Node floors or peer ranges. When a Renovate PR changes a runtime dependency, the maintainer adds a changeset.
 - Nothing is published by merging. Publishing is a manual, gated workflow run by the maintainer.
 

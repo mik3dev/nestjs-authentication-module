@@ -10,7 +10,7 @@ Owner runbook for `@mik3dev/auth-crypto`, `@mik3dev/auth-password`, `@mik3dev/au
 - `publish.yml` (`workflow_dispatch`, `main` only), three jobs:
   1. `gate` (no `id-token`): `pnpm install`, `node scripts/publish.mjs --dry-run`, lint, typecheck, test, test:scripts, `check-workflows`, build, `check:package` x4, test:compat, audit, then `node scripts/publish.mjs --pack-only`. It uploads the four tarballs and `release-plan.json` as the `release-tarballs` artifact (**retention 1 day**: a publish re-run after 24 h needs a full re-run of the workflow, not just the failed job).
   2. `publish` (environment `npm-publish`, `id-token: write`): no install, no build, no cache. It downloads the artifact, verifies the plan against the checkout and each tarball's sha256, asserts npm >= 11.5.1 (Node 24's bundled npm), and runs `npm publish <tgz> --provenance --access public --tag alpha` per tarball in `PUBLISH_ORDER` (auth-crypto, auth-password, auth-envelope, nestjs-auth). Versions already on npm are skipped. It refuses to run outside GitHub Actions or with a project `.npmrc`.
-  3. `tag` (`contents: write`): creates the `v<version>` tag and a GitHub (pre)release from the CHANGELOG, unless the tag exists.
+  3. `tag` (`contents: write`): creates the `v<version>` tag and a GitHub (pre)release whose body is the four packages' CHANGELOG sections of that version (each under a `## <package>` heading, publish order, dependency-only sections included), unless the tag exists.
 - `docs.yml`: TypeDoc build on every PR; deploy to Pages on push to `main`. `codeql.yml`: CodeQL on PR, `main` and weekly.
 
 ### The real fences
@@ -106,6 +106,7 @@ The `view` must print the message.
 1. Land changes with a changeset each (`pnpm changeset`; CI's changeset check enforces it).
 2. `release-pr.yml` keeps the "Version Packages" PR current. Review it (all four packages on one `1.0.0-alpha.N`), merge it.
 3. Actions > Publish > Run workflow from `main`, approve `npm-publish`.
+   An empty changeset (`pnpm changeset --empty`, used by PRs with no release impact) is still a pending `.changeset/*.md`: if one lands after the last release, `release-pr.yml` opens a "Version Packages" PR that bumps nothing (it only moves the consumed file under `.changeset/pre/`), and `publish.yml` refuses ("pending changesets") until you merge it. Merge that PR, then publish. Verified with `changeset version` in pre mode: no version or CHANGELOG change.
 4. Check provenance and the dist-tag on npmjs.com, the `v<version>` tag and the GitHub prerelease. If `latest` exists, move it to this version for all four packages (`npm dist-tag add @mik3dev/<pkg>@<version> latest`).
 
 ### Version Packages PR has no CI
@@ -115,6 +116,8 @@ The `view` must print the message.
 ### Partial publish failure
 
 If `publish` fails midway (network, one package rejected), already-published versions stay. Re-run `publish.yml` (Run workflow again): it skips versions already on npm and publishes the rest. After 24 h the artifact is gone, so a re-run of only the failed job fails; start a new run.
+
+`publish.mjs` rechecks the registry (`npm view <pkg>@<version> version --prefer-online`) after any publish error and treats a version that is now there as published, so a publish that landed but errored client-side (timeout) is not a failure. If a re-run still stops on a conflict (E403 / EPUBLISHCONFLICT, "cannot publish over the previously published versions"), the registry read may be lagging: wait a minute and re-run.
 
 ## 7. Leaving pre mode (`1.0.0`)
 
