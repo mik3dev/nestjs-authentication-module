@@ -112,7 +112,7 @@ const publishYml = ({
   gateCheckout = CO(),
   pubCheckout = CO(),
   pubRun = '      - run: node scripts/publish.mjs --publish-dir "$RUNNER_TEMP/release"',
-  pubNode = `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24`,
+  pubNode = `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          package-manager-cache: false`,
   gateExtra = '',
   pubExtra = '',
   tagExtra = '',
@@ -227,7 +227,23 @@ badPub('npm ci in the publish job', publishYml({ pubExtra: '\n      - run: npm c
 badPub('npm install in the publish job', publishYml({ pubExtra: '\n      - run: npm install -g npm@11' }));
 badPub('a build in the publish job', publishYml({ pubExtra: '\n      - run: pnpm build' }));
 badPub('pnpm/action-setup in the publish job', publishYml({ pubExtra: `\n      - uses: pnpm/action-setup@${SHA} # v6.1.1` }));
-badPub('a cache input in the publish job', publishYml({ pubNode: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          cache: pnpm` }));
+badPub('a cache input in the publish job', publishYml({ pubNode: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          package-manager-cache: false\n          cache: pnpm` }));
+badPub('package-manager-cache: true in the publish job', publishYml({ pubNode: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          package-manager-cache: true` }));
+badPub('no package-manager-cache in the publish job', publishYml({ pubNode: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24` }));
+badPub('registry-url on setup-node in the publish job', publishYml({ pubNode: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          package-manager-cache: false\n          registry-url: https://registry.npmjs.org` }));
+badPub('a third-party uses in the publish job', publishYml({ pubExtra: `\n      - uses: someone/action@${SHA} # v1` }));
+badPub('a local uses in the publish job', publishYml({ pubExtra: '\n      - uses: ./.github/actions/x' }));
+badPub('job-level env in the publish job', publishYml({ env: '    environment: npm-publish\n    env:\n      NODE_OPTIONS: --require ./x.js' }));
+badPub('step env NODE_OPTIONS in the publish job', publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir "$RUNNER_TEMP/release"\n        env:\n          NODE_OPTIONS: --require ./x.js' }));
+badPub('step env npm_config_registry in the publish job', publishYml({ pubExtra: '\n        env:\n          npm_config_registry: https://evil.example' }));
+badPub('node -e in the publish job', publishYml({ pubExtra: '\n      - run: node -e "1"' }));
+badPub('a block-scalar run in the publish job', publishYml({ pubExtra: '\n      - run: |\n          echo hi' }));
+badPub('run-id on download-artifact', publishYml().replace('          name: release-tarballs\n          path: ${{ runner.temp }}/release\n      - run: npm', '          name: release-tarballs\n          path: ${{ runner.temp }}/release\n          run-id: 1\n      - run: npm'));
+badPub('github-token on download-artifact', publishYml().replace('          name: release-tarballs\n          path: ${{ runner.temp }}/release\n      - run: npm', '          name: release-tarballs\n          path: ${{ runner.temp }}/release\n          github-token: ${{ github.token }}\n      - run: npm'));
+badPub('an extra checkout input in the publish job', publishYml({ pubCheckout: `      - uses: actions/checkout@${SHA} # v7.0.1\n        with:\n          persist-credentials: false\n          ref: other` }));
+badPub('a step-level if in the publish job', publishYml({ pubExtra: "\n        if: always()" }));
+badPub('a working-directory in the publish job', publishYml({ pubExtra: '\n        working-directory: x' }));
+badPub('a services block in the publish job', publishYml({ env: '    environment: npm-publish\n    services:\n      x:\n        image: y' }));
 badPub('checkout without persist-credentials: false in the gate job', publishYml({ gateCheckout: `      - uses: actions/checkout@${SHA} # v7.0.1` }));
 badPub('checkout with persist-credentials: true in the publish job', publishYml({ pubCheckout: `      - uses: actions/checkout@${SHA} # v7.0.1\n        with:\n          persist-credentials: true` }));
 badPub('an extra job', publishYml({ tagExtra: '\n\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo' }));

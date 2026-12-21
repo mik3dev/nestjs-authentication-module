@@ -263,3 +263,10 @@ refuses('a failing published check', {
     throw new Error('npm view failed');
   },
 });
+
+refuses('a project .npmrc in the checkout', { npmrc: true });
+
+test('the repository has no project .npmrc', async () => {
+  const { existsSync } = await import('node:fs');
+  assert.equal(existsSync(new URL('../.npmrc', import.meta.url)), false);
+});

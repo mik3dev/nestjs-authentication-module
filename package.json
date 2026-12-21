@@ -21,7 +21,7 @@
     "test:examples:run": "pnpm --filter \"./examples/*\" --if-present check-types && pnpm --filter \"./examples/*\" --if-present test",
     "changeset": "changeset",
     "version-packages": "changeset version && pnpm install --lockfile-only",
-    "release": "node scripts/publish.mjs"
+    "release": "node scripts/publish.mjs --dry-run"
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0",

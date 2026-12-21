@@ -144,11 +144,15 @@ function verifyPlan(plan, expected, hash) {
 /**
  * Publish job: GitHub Actions only, npm >= 11.5.1, guards, plan + hashes verified, then `npm publish` each
  * tarball not yet on the registry, in order, stopping on the first failure.
- * deps: env, npmVersion, plan, hash(file), published(name, version), publish(file).
+ * deps: env, npmrc (a project .npmrc exists), npmVersion, plan, hash(file), published(name, version), publish(file).
  */
-export function runPublishDir({ env, npmVersion, changesetFiles, preState, pkgs, plan, hash, published, publish, log }) {
+export function runPublishDir({ env, npmrc, npmVersion, changesetFiles, preState, pkgs, plan, hash, published, publish, log }) {
   if (env.GITHUB_ACTIONS !== 'true') {
     log('release: publishes only from the publish.yml workflow (use --dry-run locally)');
+    return 1;
+  }
+  if (npmrc) {
+    log('release: refusing a project .npmrc (it could redirect the registry or carry credentials)');
     return 1;
   }
   if (!npmVersionOk(npmVersion)) {
@@ -249,6 +253,7 @@ function main(argv) {
   return runPublishDir({
     ...repo,
     env: process.env,
+    npmrc: existsSync(join(root, '.npmrc')),
     npmVersion: npm.status === 0 ? npm.stdout : '',
     plan,
     hash: (file) => sha256(join(args.dir, file)),

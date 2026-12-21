@@ -158,14 +158,6 @@ const PUBLISH_JOBS = ['gate', 'publish', 'tag'];
 const MAIN_GUARDS = ["if: github.ref == 'refs/heads/main'", "if: ${{ github.ref == 'refs/heads/main' }}"];
 const PUBLISH_SCRIPT = /publish\.mjs/;
 const GATE_SCRIPT = /^\s*-\s+run:\s+node scripts\/publish\.mjs --(?:dry-run|pack-only)(?:\s|$)/;
-const PUBLISH_DIR_RUN = /^\s*-\s+run:\s+node scripts\/publish\.mjs --publish-dir\s+\S/;
-const INSTALL_OR_BUILD = [
-  /\b(?:pnpm|npm|yarn|bun)\s+(?:i|install|ci|add)\b/,
-  /\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?build\b/,
-  /\bpnpm\s+-r\b/,
-  /\bnpx\b|\bpnpx\b|\bpnpm\s+(?:dlx|exec)\b/,
-  /pnpm\/action-setup@/,
-];
 const ID_TOKEN = /["']?id-token["']?\s*:/;
 const PUBLISH_EXPECT = {
   gate: { perms: ['contents: read'], needs: null, artifact: 'actions/upload-artifact@' },
@@ -226,18 +218,98 @@ function releaseCommands(name, job) {
   const code = job.filter((l) => !/^ {4}["']?environment["']?\s*:/.test(l)).map(bare);
   const out = [];
   if (name === 'publish') {
-    if (code.filter((l) => PUBLISH_DIR_RUN.test(l)).length !== 1) out.push('publish job must run node scripts/publish.mjs --publish-dir <dir> once');
-    if (code.some((l) => !PUBLISH_DIR_RUN.test(l) && (PUBLISH_SCRIPT.test(l) || PUBLISH_CMDS.some((re) => re.test(l))))) {
-      out.push('publish job may publish only through node scripts/publish.mjs --publish-dir');
-    }
-    if (code.some((l) => INSTALL_OR_BUILD.some((re) => re.test(l)))) out.push('publish job must not install, build or set up pnpm');
-    if (code.some((l) => /^\s*["']?cache["']?\s*:/.test(l))) out.push('publish job must not use a cache');
+    // Covered by the exact step allowlist (publishJobAllowlist).
   } else if (name === 'gate') {
     if (code.some((l) => PUBLISH_CMDS.some((re) => re.test(l)) || (PUBLISH_SCRIPT.test(l) && !GATE_SCRIPT.test(l)))) {
       out.push('gate job may run publish.mjs only with --dry-run or --pack-only, and no publish or release command');
     }
   } else if (code.some((l) => PUBLISH_SCRIPT.test(l) || PUBLISH_CMDS.some((re) => re.test(l)))) {
     out.push(`${name} job must not run a publish or release command`);
+  }
+  return out;
+}
+
+const PIN = '@[0-9a-f]{40}$';
+/** The publish (id-token) job, exactly: these job keys and these five steps in this order, nothing else. */
+const PUBLISH_JOB_KEYS = ['name', 'needs', 'if', 'runs-on', 'environment', 'permissions', 'steps'];
+const PUBLISH_STEPS = [
+  { uses: new RegExp(`^actions/checkout${PIN}`), with: { 'persist-credentials': /^false$/ } },
+  {
+    uses: new RegExp(`^actions/setup-node${PIN}`),
+    with: { 'node-version': /^\d+(?:\.\d+){0,2}$/, 'package-manager-cache': /^false$/ },
+  },
+  {
+    uses: new RegExp(`^actions/download-artifact${PIN}`),
+    with: { name: /^[\w.-]+$/, path: /^(?:\$\{\{ runner\.temp \}\}\/)?[\w./-]+$/ },
+  },
+  { run: /^npm --version$/ },
+  { run: /^node scripts\/publish\.mjs --publish-dir (?:"\$(?:RUNNER_TEMP|\{RUNNER_TEMP\})\/[\w./-]+"|[\w./-]+)$/ },
+];
+const STEP_KEY = /^["']?([\w-]+)["']?\s*:(?:\s+(.*))?$/;
+
+/** A line's text without its indentation and trailing comment. */
+const strip = (l) => l.trim().replace(/\s+#.*$/, '');
+
+/** Steps of a job as `{ keys: Map, with: Map, bad }`; `bad` marks anything the allowlist cannot read. */
+function parseSteps(job) {
+  const start = job.findIndex((l) => /^ {4}["']?steps["']?\s*:\s*$/.test(l));
+  if (start === -1) return null;
+  const steps = [];
+  let lastKey = null;
+  for (const l of job.slice(start + 1)) {
+    if (l.trim() === '') continue;
+    const indent = l.match(/^\s*/)[0].length;
+    if (indent <= 4) break;
+    let text = strip(l);
+    let depth = indent;
+    if (indent === 6 && text.startsWith('- ')) {
+      steps.push({ keys: new Map(), with: new Map(), bad: false });
+      text = text.slice(2).trim();
+      depth = 8;
+    }
+    const step = steps.at(-1);
+    const m = text.match(STEP_KEY);
+    if (!step || !m) {
+      if (step) step.bad = true;
+      else steps.push({ keys: new Map(), with: new Map(), bad: true });
+      continue;
+    }
+    const [, key, value = ''] = m;
+    if (depth === 8 && !step.keys.has(key)) {
+      step.keys.set(key, value.trim());
+      lastKey = key;
+    } else if (depth === 10 && lastKey === 'with' && step.keys.get('with') === '' && !step.with.has(key)) {
+      step.with.set(key, value.trim());
+    } else step.bad = true;
+  }
+  return steps;
+}
+
+/** True when a parsed step is exactly the allowed step (an optional `name:` aside). */
+function stepAllowed(step, want) {
+  if (step.bad) return false;
+  const keys = [...step.keys.keys()].filter((k) => k !== 'name');
+  if (want.run) return keys.length === 1 && keys[0] === 'run' && want.run.test(step.keys.get('run'));
+  if (keys.sort().join(',') !== 'uses,with' || step.keys.get('with') !== '' || !want.uses.test(step.keys.get('uses'))) return false;
+  const names = Object.keys(want.with);
+  return step.with.size === names.length && names.every((k) => step.with.has(k) && want.with[k].test(step.with.get(k)));
+}
+
+/** Violations unless the publish job is exactly the allowlisted keys and steps (no env, no other uses or run). */
+function publishJobAllowlist(job) {
+  const out = [];
+  for (const l of job.slice(1)) {
+    const indent = l.match(/^\s*/)[0].length;
+    if (indent !== 4) continue;
+    const m = strip(l).match(STEP_KEY);
+    if (!m || !PUBLISH_JOB_KEYS.includes(m[1])) out.push(`publish job: key not allowed: ${l.trim()}`);
+  }
+  const steps = parseSteps(job);
+  if (!steps || steps.length !== PUBLISH_STEPS.length || steps.some((s, i) => !stepAllowed(s, PUBLISH_STEPS[i]))) {
+    out.push(
+      'publish job steps must be exactly: checkout (persist-credentials: false), setup-node (node-version, package-manager-cache: false), ' +
+        'download-artifact (name, path), run npm --version, run node scripts/publish.mjs --publish-dir <dir>',
+    );
   }
   return out;
 }
@@ -254,6 +326,7 @@ function checkPublishJob(name, job) {
   if (name !== 'tag' ? !guarded : guard.length > 0 && !guarded) out.push(`${name} job must have ${MAIN_GUARDS[0]}`);
   if (want.artifact && !job.some((l) => bare(l).includes(`uses: ${want.artifact}`))) out.push(`${name} job must use ${want.artifact}`);
   out.push(...checkoutsWithoutCredentials(name, job), ...releaseCommands(name, job));
+  if (name === 'publish') out.push(...publishJobAllowlist(job));
   return out;
 }
 
