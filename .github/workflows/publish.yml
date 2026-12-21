@@ -102,14 +102,27 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      # gh creates the tag through the API at the published commit; skipped when the tag already exists.
+      # gh creates the tag through the API at the published commit. An existing tag must point at GITHUB_SHA
+      # (an annotated tag is dereferenced once), else the job fails; with its release present the job skips.
+      # scripts/publish-tag.test.mjs runs this step against a stub gh.
       - run: |
           set -euo pipefail
           version="$(node -p "require('./packages/nestjs-auth/package.json').version")"
           tag="v${version}"
-          if out="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" 2>&1)"; then
-            echo "tag ${tag} already exists, skipping"
-            exit 0
+          if out="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq '.object.type + " " + .object.sha' 2>&1)"; then
+            read -r type sha <<< "${out}"
+            if [[ "${type}" == "tag" ]]; then
+              read -r type sha <<< "$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"
+            fi
+            if [[ "${type}" != "commit" || "${sha}" != "${GITHUB_SHA}" ]]; then
+              echo "tag ${tag} already exists and does not point at ${GITHUB_SHA}: check it by hand" >&2
+              exit 1
+            fi
+            if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+              echo "tag ${tag} and its release already exist at ${GITHUB_SHA}, skipping"
+              exit 0
+            fi
+            echo "tag ${tag} exists at ${GITHUB_SHA} without a release: creating the release"
           elif ! grep -q "HTTP 404" <<< "${out}"; then
             echo "could not check tag ${tag}: ${out}" >&2
             exit 1
