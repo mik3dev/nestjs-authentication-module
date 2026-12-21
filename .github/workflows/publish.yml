@@ -84,7 +84,7 @@ jobs:
           path: ${{ runner.temp }}/release
       # publish.mjs also refuses npm < 11.5.1 (trusted publishing floor) before publishing.
       - run: npm --version
-      # Verifies the plan and hashes, then npm publish <tgz> --provenance --access public --tag alpha
+      # Verifies the plan and hashes, then npm publish <tgz> --provenance --access public --tag latest
       # in dependency order, skipping versions already on npm; stops on the first failure.
       - run: node scripts/publish.mjs --publish-dir "${RUNNER_TEMP}/release"
 
