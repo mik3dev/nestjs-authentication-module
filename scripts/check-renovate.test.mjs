@@ -79,3 +79,22 @@ test('renovate.json devDependencies group never includes major', () => {
   assert.ok(Array.isArray(rule.matchUpdateTypes));
   assert.ok(!rule.matchUpdateTypes.includes('major'));
 });
+
+test('renovate.json keeps @types/node on the Node 24 major (no types for runtimes we do not run)', () => {
+  const rule = rules.find((r) => r.matchPackageNames?.includes('@types/node'));
+  assert.ok(rule, '@types/node rule');
+  assert.equal(rule.allowedVersions, '<25');
+});
+
+test('renovate.json holds TypeScript below 7 (decorator metadata, swc and TypeDoc need a deliberate upgrade)', () => {
+  const rule = rules.find((r) => r.matchPackageNames?.includes('typescript'));
+  assert.ok(rule, 'typescript rule');
+  assert.equal(rule.allowedVersions, '<7');
+});
+
+test('renovate.json needs dashboard approval for docker majors (postgres in examples and CI)', () => {
+  const rule = rules.find((r) => r.matchDatasources?.includes('docker'));
+  assert.ok(rule, 'docker rule');
+  assert.deepEqual(rule.matchUpdateTypes, ['major']);
+  assert.equal(rule.dependencyDashboardApproval, true);
+});

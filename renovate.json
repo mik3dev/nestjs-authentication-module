@@ -29,6 +29,22 @@
     {
       "matchManagers": ["github-actions"],
       "pinDigests": true
+    },
+    {
+      "description": "Types for the Node 24 dev runtime only (floor 22.12): newer types would allow APIs our runtimes lack.",
+      "matchPackageNames": ["@types/node"],
+      "allowedVersions": "<25"
+    },
+    {
+      "description": "TypeScript 7 (native compiler) needs a deliberate upgrade: decorator metadata, unplugin-swc, TypeDoc.",
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<7"
+    },
+    {
+      "description": "Docker majors (postgres for the examples and CI) wait for approval in the Dependency Dashboard.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
     }
   ]
 }
