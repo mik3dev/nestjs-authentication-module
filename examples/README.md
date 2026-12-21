@@ -69,11 +69,11 @@ The schema ([`auth-server/src/storage/pg/schema.sql`](auth-server/src/storage/pg
 ## Tests
 
 ```bash
-pnpm test:examples                                      # build, type-check, unit tests, e2e in memory
+pnpm test:examples                                      # build, type-check, unit tests, e2e in memory (always: it unsets DATABASE_URL & co.)
 DATABASE_URL=... pnpm test:examples:pg                  # the same against Postgres (fails without DATABASE_URL)
 ```
 
-Not part of `pnpm test` / the pre-commit hook (needs a build, slow). CI runs both (Node 24.7.0 floor; the Postgres job uses a service container with a throwaway password).
+`DATABASE_URL` is the issuer's (owner, here the superuser) URL; the pg specs create a random least-privilege reader role per run for resource-api and drop it afterwards. Not part of `pnpm test` / the pre-commit hook (needs a build, slow). CI runs both on Node 24 (tsdown, used by `pnpm build`, needs >= 24.11; the 24.7.0 runtime floor is covered by the `runtime-floor` job for the libraries); the Postgres job uses a digest-pinned service container with a throwaway password.
 
 What the e2e covers (both apps real): sign → verify through the JWKS; one key rotation with old and new tokens accepted without a refetch; refresh rotation and reuse detection (family revoked); a refresh token used as an access token → 401; `alg: none` and HS256-with-the-public-key tokens → 401; signup policy; wrong password / unknown user (same 401); throttled login (429); rehash on login; `@Roles` / `@Scopes` / `@RequireAmr` 403; banned user 401; logout / logout-all revoke; cookie flow with CSRF accept / reject; socket.io (see below); expired access token → 401.
 

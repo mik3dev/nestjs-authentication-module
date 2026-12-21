@@ -114,7 +114,8 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.7.0
+          # tsdown (pnpm build) needs ^24.11.0; the runtime floor 24.7.0 is the runtime-floor job's.
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:examples
@@ -125,7 +126,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        # Digest-pinned (multi-arch index of postgres:17), like the SHA-pinned actions.
+        image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
         env:
           # Throwaway: a CI-only container on the job network, never reachable outside it.
           POSTGRES_PASSWORD: postgres
@@ -147,7 +149,8 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.7.0
+          # tsdown (pnpm build) needs ^24.11.0; the runtime floor 24.7.0 is the runtime-floor job's.
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:examples:pg
