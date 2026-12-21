@@ -28,38 +28,48 @@ Owner runbook for `@mik3dev/auth-crypto`, `@mik3dev/auth-password`, `@mik3dev/au
 - Settings > Pages: source **GitHub Actions**. Check the auto-created `github-pages` environment allows `main` (deployment branch rule). Site: <https://mik3dev.github.io/nestjs-authentication-module/>.
 - Settings > Code security: enable **private vulnerability reporting** (SECURITY.md links to it) and **code scanning** with CodeQL **default setup OFF** (the repo has its own `codeql.yml`; both on would conflict).
 - Settings > Actions > General: enable **Allow GitHub Actions to create and approve pull requests** (needed by `release-pr.yml`).
-- Install the **Renovate** GitHub App on the repo. Once, outside the repo (heavy install, deliberately not a dependency): `npx --package renovate renovate-config-validator renovate.json` run from a checkout.
+- Install the **Renovate** GitHub App on the repo. Once, outside the repo (heavy install, deliberately not a dependency): `npx --yes --package renovate -- renovate-config-validator --strict renovate.json`, run with a copy of `renovate.json` from a directory outside the repo.
 
 ## 2. First publish by hand: `1.0.0-alpha.0`
 
-Trusted publishing can only be configured on a package that exists, so the first version is published manually from current `main` (never by Changesets). No provenance on this one.
+Trusted publishing can only be configured on a package that exists, so the first version is published manually from current `main` (never by Changesets). No provenance on this one: every package has `publishConfig.provenance: true`, which fails outside CI, so the manual command passes `--provenance=false`.
 
 ```bash
+set -euo pipefail
 git switch main && git pull --ff-only
 pnpm install --frozen-lockfile && pnpm build
-# check each package packs with real (not workspace:) ranges
-for d in auth-crypto auth-password auth-envelope nestjs-auth; do node scripts/check-pack.mjs packages/$d; done
-npm login            # 2FA; interactive, by you
-# pack and publish in PUBLISH_ORDER (auth-crypto, auth-password, auth-envelope, nestjs-auth)
-for d in auth-crypto auth-password auth-envelope nestjs-auth; do
-  (cd packages/$d && pnpm pack --pack-destination /tmp/release-alpha0)
+out="$(mktemp -d)"
+pkgs="auth-crypto auth-password auth-envelope nestjs-auth"   # PUBLISH_ORDER
+for d in $pkgs; do
+  node scripts/check-pack.mjs packages/$d                    # packs with real (not workspace:) ranges
+  (cd packages/$d && pnpm pack --pack-destination "$out")
+  # inspect the exact tarball that will be published: must print 0
+  tar -xzOf "$out/mik3dev-$d-1.0.0-alpha.0.tgz" package/package.json | grep -c 'workspace:' || true
 done
-for f in auth-crypto auth-password auth-envelope nestjs-auth; do
-  npm publish /tmp/release-alpha0/mik3dev-$f-1.0.0-alpha.0.tgz --access public --tag alpha
+# dry run on one tarball first
+npm publish "$out/mik3dev-auth-crypto-1.0.0-alpha.0.tgz" --dry-run --provenance=false --tag alpha --access public
+npm login            # 2FA; interactive, by you
+# set -e stops at the first failure, so a package never publishes without its dependencies
+for d in $pkgs; do
+  npm publish "$out/mik3dev-$d-1.0.0-alpha.0.tgz" --provenance=false --access public --tag alpha
 done
 npm logout
-npm view @mik3dev/nestjs-auth dist-tags   # and the other three
+for d in $pkgs; do npm view "@mik3dev/$d" dist-tags; done
 ```
 
-Notes: use `pnpm pack` (it rewrites `workspace:` ranges; plain `npm pack` does not). Every publish uses `--tag alpha`; on a package's very first publish npm also points `latest` at it, which is expected (moving `latest` is part of step 7).
+Resume after a partial manual publish: `npm view @mik3dev/<pkg>@1.0.0-alpha.0 version` prints the version when it is already on npm; skip those packages (keep the order) and publish the rest. Do not republish a version.
+
+Notes: use `pnpm pack` (it rewrites `workspace:` ranges; plain `npm pack` does not). Every publish uses `--tag alpha`, but npm may still set `latest` on a package's first publish: check with `npm view <pkg> dist-tags`. If `latest` exists, it points at this provenance-less alpha.0; after step 3 move it to the newest workflow-published alpha for all four packages (`npm dist-tag add @mik3dev/<pkg>@<version> latest`) and repeat after each alpha release until you leave pre mode (steps 6 and 7).
 
 ## 3. Trusted publishers, then the first workflow publish (within 2 days)
 
-1. On npmjs.com, for each of the four packages: Settings > Trusted Publisher > GitHub Actions: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`, allowed actions include **publish** (not only stage publish). (`npm trust` can do the same from the CLI; run it yourself, interactively.)
-2. The config expires if no publish succeeds within 2 days: continue immediately.
-3. Merge the "Version Packages" PR (it brings `1.0.0-alpha.1`). Its checks do not run, see "Version Packages PR" below.
+1. Before creating trusted publishers, merge the "Version Packages" PR (it brings `1.0.0-alpha.1`; its checks do not run, see below), pull `main` and run `pnpm release` (dry run: guards + versions). This protects the 2-day window: fix any failure first.
+2. Then, for each of the four packages, either on npmjs.com (Settings > Trusted Publisher > GitHub Actions: repository `mik3dev/nestjs-authentication-module`, workflow `publish.yml`, environment `npm-publish`, allowed actions include **publish**) or with the CLI, run by you interactively (needs a recent npm, >= 11.15.0, account 2FA and an existing package):
+   `npm trust github @mik3dev/<pkg> --repo mik3dev/nestjs-authentication-module --file publish.yml --env npm-publish --allow-publish`
+   Without `--allow-publish`, newer configs are stage-only and the workflow's `npm publish` is refused. Check the flags with `npm help trust`.
+3. The config expires if no publish succeeds within 2 days: continue immediately.
 4. Actions > Publish > Run workflow, branch `main`. Approve the `npm-publish` environment when asked. Check the run: gate green, publish, tag.
-5. Verify on npmjs.com: provenance badge on each package at `1.0.0-alpha.1`, dist-tag `alpha`.
+5. Verify on npmjs.com: provenance badge on each package at `1.0.0-alpha.1`, dist-tag `alpha`. If `latest` is set (step 2 notes), move it to `1.0.0-alpha.1` for all four packages.
 
 ## 4. Restrict token publishing
 
@@ -81,7 +91,7 @@ The `view` must print the message.
 1. Land changes with a changeset each (`pnpm changeset`; CI's changeset check enforces it).
 2. `release-pr.yml` keeps the "Version Packages" PR current. Review it (all four packages on one `1.0.0-alpha.N`), merge it.
 3. Actions > Publish > Run workflow from `main`, approve `npm-publish`.
-4. Check provenance and the dist-tag on npmjs.com, the `v<version>` tag and the GitHub prerelease.
+4. Check provenance and the dist-tag on npmjs.com, the `v<version>` tag and the GitHub prerelease. If `latest` exists, move it to this version for all four packages (`npm dist-tag add @mik3dev/<pkg>@<version> latest`).
 
 ### Version Packages PR has no CI
 
@@ -96,6 +106,6 @@ If `publish` fails midway (network, one package rejected), already-published ver
 When you decide to go stable:
 
 1. `pnpm changeset pre exit`, commit; the next Version Packages PR produces `1.0.0`.
-2. In `scripts/publish.mjs`: change `DIST_TAG` from `alpha` (to `latest`, or drop `--tag`), and update whatever pins `alpha`: the publish-args assertions in `scripts/publish.test.mjs` and the alpha checks in `scripts/check-workflows.mjs` (and its test). `publish.mjs` fails closed outside pre mode until you do (the `1.0.0-alpha.N` and `pre.json` guards), so adjust those guards in the same change.
+2. In `scripts/publish.mjs`: change `DIST_TAG` from `alpha` (to `latest`, or drop `--tag`), and update whatever pins `alpha`: the `publishArgs` assertion in `scripts/publish.test.mjs` (`check-workflows` pins none). `publish.mjs` fails closed outside pre mode (the `pre.json` and `1.0.0-alpha.N` version-line guards), so adjust those guards in the same change.
 3. Merge the Version Packages PR, run `publish.yml`.
 4. Move `latest` deliberately if needed: `npm dist-tag add @mik3dev/<pkg>@1.0.0 latest` for each package (run by you), and update the README install lines from `@alpha`.
