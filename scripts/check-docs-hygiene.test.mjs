@@ -60,3 +60,24 @@ test('isScanned covers root, docs, package and example markdown only', () => {
 test('findEmails ignores package@version and user@ip text', () => {
   assert.deepEqual(findEmails('pnpm@12.29.0 and postgres://u:p@127.0.0.1:5432/db'), []);
 });
+
+test('isScanned covers changelogs, changesets and any .md case', () => {
+  for (const f of ['packages/auth-crypto/CHANGELOG.md', '.changeset/v1-revamp.md', 'NOTICE.MD', 'docs/A.Md']) {
+    assert.equal(isScanned(f), true, f);
+  }
+  assert.equal(isScanned('packages/auth-crypto/src/CHANGELOG.md'), false);
+});
+
+test('findSecrets flags JWT shape, PGP block and long npm tokens', () => {
+  const seg = 'A1b2C3d4E5f6';
+  assert.ok(findSecrets(['eyJ' + seg, 'eyJ' + seg, seg + seg].join('.')).length > 0);
+  assert.ok(findSecrets('-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----').length > 0);
+  assert.ok(findSecrets('npm_' + 'a'.repeat(40)).length > 0);
+  assert.deepEqual(findSecrets('eyJ' + seg + '.eyJ...'), []);
+});
+
+test('findEmails handles Unicode local parts and domains', () => {
+  assert.equal(findEmails('josé@correo.es').length, 1);
+  assert.equal(findEmails('a@bücher.de').length, 1);
+  assert.deepEqual(findEmails('josé@example.com'), []);
+});

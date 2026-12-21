@@ -24,6 +24,8 @@ pnpm --filter @mik3dev/auth-crypto check:package   # publint + attw + dist impor
                                                     # @mik3dev/nestjs-auth, @mik3dev/auth-password, @mik3dev/auth-envelope
 pnpm test:compat                            # real Nest 11 (CJS) and Nest 12 (ESM) apps; build first
 pnpm test:examples                          # example apps and e2e in memory (builds first)
+pnpm test:examples:pg                       # same against Postgres; needs DATABASE_URL (see examples/docker-compose.yml)
+pnpm audit --prod --audit-level high        # blocking in CI
 pnpm run docs                               # TypeDoc API site, zero warnings required
 ```
 

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g;
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 const ALLOWED_EXACT = new Set(['noreply@anthropic.com', 'noreply@github.com']);
 
 /** Email-like strings that are not example placeholders or known noreply trailers. */
@@ -16,8 +16,9 @@ export function findEmails(text) {
 }
 
 const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\bnpm_[A-Za-z0-9]{36}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/,
+  /\bnpm_[A-Za-z0-9]{36,}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
   /\bgh[pousr]_[A-Za-z0-9]{36,}\b/,
   /\bgithub_pat_[A-Za-z0-9_]{22,}\b/,
   /\b(?:refresh|token)\w*\W{0,4}[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/i,
@@ -35,19 +36,32 @@ export function findSecrets(text) {
 /** True for tracked markdown the hygiene scan covers. */
 export function isScanned(file) {
   if (file.includes('node_modules/')) return false;
-  if (/^[^/]+\.md$/.test(file)) return true;
-  if (/^docs\/.+\.md$/.test(file)) return true;
-  if (/^packages\/[^/]+\/README\.md$/.test(file)) return true;
-  return /^examples\/(?:.+\/)?README\.md$/.test(file);
+  if (/^[^/]+\.md$/i.test(file)) return true;
+  if (/^docs\/.+\.md$/i.test(file)) return true;
+  if (/^\.changeset\/[^/]+\.md$/i.test(file)) return true;
+  if (/^packages\/[^/]+\/(?:README|CHANGELOG)\.md$/i.test(file)) return true;
+  return /^examples\/(?:.+\/)?README\.md$/i.test(file);
 }
 
 function main() {
   const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8' })
     .split('\0')
     .filter((f) => f && isScanned(f));
+  if (files.length === 0) {
+    console.error('docs hygiene: no files scanned');
+    process.exit(1);
+  }
   let bad = 0;
   for (const file of files) {
-    const lines = readFileSync(file, 'utf8').split('\n');
+    let content;
+    try {
+      content = readFileSync(file, 'utf8');
+    } catch {
+      console.error(`${file}: unreadable`);
+      bad++;
+      continue;
+    }
+    const lines = content.split('\n');
     lines.forEach((line, i) => {
       // Never echo the matched text: it may be personal or secret.
       if (findEmails(line).length > 0) {
