@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkDocs, checkPublish, checkReleasePr } from './check-workflows.mjs';
+import { checkCodeql, checkDocs, checkPublish, checkReleasePr } from './check-workflows.mjs';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -447,4 +447,92 @@ for (const [what, extra] of runnerCases) {
   };
   for (const job of ['gate', 'publish', 'tag']) test(`checkPublish rejects ${what} on the ${job} job`, () => mut(publishYml(), job, checkPublish));
   test(`checkReleasePr rejects ${what} on the version job`, () => mut(releasePr(), 'version', checkReleasePr));
+}
+
+// ---- codeql.yml ----
+const CRON = '    - cron: "17 3 * * 1"';
+const codeqlYml = ({
+  on = `on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n${CRON}`,
+  top = 'permissions:\n  contents: read',
+  perms = '      contents: read\n      security-events: write',
+  steps = '',
+  keys = '',
+  init = `      - uses: github/codeql-action/init@${SHA} # v4.39.6\n        with:\n          languages: javascript-typescript\n          build-mode: none`,
+  analyze = `      - uses: github/codeql-action/analyze@${SHA} # v4.39.6`,
+} = {}) => `name: CodeQL
+
+${on}
+
+${top}
+
+concurrency:
+  group: codeql-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest${keys}
+    permissions:
+${perms}
+    steps:
+${CO()}
+${init}
+${analyze}${steps}
+`;
+
+test('checkCodeql accepts a valid workflow', () => {
+  assert.deepEqual(checkCodeql(codeqlYml()), []);
+});
+
+test('checkCodeql accepts the triggers in another order and ignores comments', () => {
+  const on = `on:\n  schedule:\n    # weekly\n${CRON}\n  push:\n    branches: [main]\n  pull_request:`;
+  assert.deepEqual(checkCodeql(codeqlYml({ on, steps: '\n      # - run: npm publish' })), []);
+});
+
+const badCq = (name, text) => test(`checkCodeql rejects ${name}`, () => assert.ok(checkCodeql(text).length > 0, name));
+
+badCq('a missing schedule', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]' }));
+badCq('a schedule without a cron', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:' }));
+badCq('an empty cron', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n    - cron: ""' }));
+badCq('two crons', codeqlYml({ on: `on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n${CRON}\n${CRON}` }));
+badCq('a missing pull_request', codeqlYml({ on: `on:\n  push:\n    branches: [main]\n  schedule:\n${CRON}` }));
+badCq('a missing push', codeqlYml({ on: `on:\n  pull_request:\n  schedule:\n${CRON}` }));
+badCq('a push to another branch', codeqlYml({ on: `on:\n  pull_request:\n  push:\n    branches: [dev]\n  schedule:\n${CRON}` }));
+badCq('a pull_request_target trigger', codeqlYml({ on: `on:\n  pull_request_target:\n  push:\n    branches: [main]\n  schedule:\n${CRON}` }));
+badCq('a workflow_dispatch trigger', codeqlYml({ on: `on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n${CRON}\n  workflow_dispatch:` }));
+badCq('a duplicate on key', codeqlYml().replace('\njobs:', '\non:\n  push:\n\njobs:'));
+badCq('flow-style permissions', codeqlYml().replace('    permissions:\n      contents: read\n      security-events: write', '    permissions: { contents: read, security-events: write }'));
+badCq('security-events at top level', codeqlYml({ top: 'permissions:\n  contents: read\n  security-events: write' }));
+badCq('a missing top-level permissions block', codeqlYml({ top: '' }));
+badCq('write-all permissions', codeqlYml({ top: 'permissions: write-all' }));
+badCq('read-all permissions', codeqlYml({ top: 'permissions: read-all' }));
+badCq('no security-events on analyze', codeqlYml({ perms: '      contents: read' }));
+badCq('security-events: read on analyze', codeqlYml({ perms: '      contents: read\n      security-events: read' }));
+badCq('contents: write on analyze', codeqlYml({ perms: '      contents: write\n      security-events: write' }));
+badCq('an extra permission on analyze', codeqlYml({ perms: '      contents: read\n      security-events: write\n      actions: read' }));
+badCq('id-token on analyze', codeqlYml({ perms: '      contents: read\n      security-events: write\n      id-token: write' }));
+badCq('quoted security-events outside analyze', codeqlYml({ top: 'permissions:\n  contents: read\n  "security-events": write' }));
+badCq('a second job with security-events', codeqlYml() + '  other:\n    runs-on: ubuntu-latest\n    permissions:\n      security-events: write\n    steps:\n      - run: echo hi\n');
+badCq('an unpinned init', codeqlYml({ init: '      - uses: github/codeql-action/init@v4\n        with:\n          languages: javascript-typescript\n          build-mode: none' }));
+badCq('an unpinned analyze', codeqlYml({ analyze: '      - uses: github/codeql-action/analyze@v4' }));
+badCq('a folded uses', codeqlYml({ analyze: '      - uses: >-\n          github/codeql-action/analyze@v4' }));
+badCq('another language', codeqlYml({ init: `      - uses: github/codeql-action/init@${SHA} # v4.39.6\n        with:\n          languages: python\n          build-mode: none` }));
+badCq('an extra language', codeqlYml({ init: `      - uses: github/codeql-action/init@${SHA} # v4.39.6\n        with:\n          languages: javascript-typescript, python\n          build-mode: none` }));
+badCq('build-mode autobuild', codeqlYml({ init: `      - uses: github/codeql-action/init@${SHA} # v4.39.6\n        with:\n          languages: javascript-typescript\n          build-mode: autobuild` }));
+badCq('an init with an extra input', codeqlYml({ init: `      - uses: github/codeql-action/init@${SHA} # v4.39.6\n        with:\n          languages: javascript-typescript\n          build-mode: none\n          config-file: ./x.yml` }));
+badCq('a missing init', codeqlYml({ init: '' }));
+badCq('a missing analyze', codeqlYml({ analyze: '' }));
+badCq('a checkout without persist-credentials false', codeqlYml().replace('persist-credentials: false', 'persist-credentials: true'));
+badCq('an extra run step', codeqlYml({ steps: '\n      - run: echo hi' }));
+badCq('an extra action step', codeqlYml({ steps: `\n      - uses: actions/setup-node@${SHA} # v7.2.0` }));
+badCq('a job container', codeqlYml({ keys: '\n    container: node:24' }));
+badCq('a job services block', codeqlYml({ keys: '\n    services:\n      pg:\n        image: postgres' }));
+badCq('a job env block', codeqlYml({ keys: '\n    env:\n      X: y' }));
+badCq('another runner', codeqlYml().replace('ubuntu-latest', 'self-hosted'));
+badCq('a top-level env', codeqlYml().replace('\njobs:', '\nenv:\n  X: y\n\njobs:'));
+for (const cmd of ['npm publish', 'pnpm publish', 'pnpm release', 'changeset publish']) {
+  badCq(`publish command ${cmd}`, codeqlYml({ steps: `\n      - run: ${cmd}` }));
+}
+for (const tok of ['NPM_TOKEN: x', 'NODE_AUTH_TOKEN: x', '_authToken=x', 'X: ${{ secrets.OTHER }}', 'secrets: inherit']) {
+  badCq(`credential ${tok}`, codeqlYml({ steps: `\n      - run: echo\n        env:\n          ${tok}` }));
 }

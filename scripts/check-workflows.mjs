@@ -510,12 +510,98 @@ export function checkDocs(text) {
   return out;
 }
 
+const CODEQL_PIN = (action) => new RegExp(`^github/codeql-action/${action}${PIN}`);
+const CODEQL_STEPS = [
+  { uses: new RegExp(`^actions/checkout${PIN}`), with: { 'persist-credentials': /^false$/ } },
+  {
+    uses: CODEQL_PIN('init'),
+    with: { languages: /^javascript-typescript$/, 'build-mode': /^none$/ },
+  },
+  { uses: CODEQL_PIN('analyze') },
+];
+const CODEQL_TRIGGER_GROUPS = ['pull_request:', 'push:|branches: [main]', 'schedule:|- cron: CRON'];
+const CRON_ENTRY = /^- cron: ["']?(?:\S+ ){4}\S+["']?$/;
+
+/** All orderings of the three trigger groups, as normalized `on:` blocks. */
+const CODEQL_TRIGGERS = (() => {
+  const orders = [];
+  const permute = (rest, acc) => {
+    if (rest.length === 0) orders.push(`on:|${acc.join('|')}`);
+    rest.forEach((g, i) => permute([...rest.slice(0, i), ...rest.slice(i + 1)], [...acc, g]));
+  };
+  permute(CODEQL_TRIGGER_GROUPS, []);
+  return orders;
+})();
+
+/** The `on:` block with its single cron entry replaced by the `CRON` placeholder (null when malformed). */
+function codeqlTriggerKey(lines) {
+  const on = triggerBlock(lines);
+  if (!on) return null;
+  const crons = on.filter((l) => l.startsWith('- cron:'));
+  if (crons.length !== 1 || !CRON_ENTRY.test(crons[0])) return null;
+  return on.map((l) => (l.startsWith('- cron:') ? '- cron: CRON' : l)).join('|');
+}
+
+/** Violations for the `analyze` job of codeql.yml: exact keys, permissions and steps. */
+function checkCodeqlAnalyze(job) {
+  const out = jobKeyAllowlist('analyze', job, ['name', 'runs-on', 'timeout-minutes', 'permissions', 'steps']);
+  out.push(
+    ...permissionsExactly(job, /^ {4}["']?permissions["']?\s*:\s*$/, ['contents: read', 'security-events: write'], 'analyze job'),
+  );
+  out.push(...runnerViolations('analyze', job), ...checkoutsWithoutCredentials('analyze', job));
+  out.push(
+    ...stepsExactly(
+      'analyze',
+      job,
+      CODEQL_STEPS,
+      'checkout (persist-credentials: false), codeql-action/init (languages: javascript-typescript, build-mode: none), ' +
+        'codeql-action/analyze (no inputs)',
+    ),
+  );
+  return out;
+}
+
+/** Violations for `.github/workflows/codeql.yml` (empty = OK). */
+export function checkCodeql(text) {
+  const lines = codeLines(text);
+  const out = [];
+  if (lines.filter((l) => /^["']?on["']?\s*:/.test(l)).length > 1) out.push('codeql has a duplicate on: key');
+  out.push(...topLevelKeys(lines, 'codeql'));
+  const key = codeqlTriggerKey(lines);
+  if (key === null || !CODEQL_TRIGGERS.includes(key)) {
+    out.push('codeql must trigger only on pull_request, push to branches: [main] and one weekly schedule (a cron entry)');
+  }
+  out.push(...flowStyle(lines, ['branches: [main]']));
+  if (lines.some((l) => /\b(?:write|read)-all\b/.test(l))) out.push('codeql must not use write-all / read-all');
+  if (lines.some((l) => PUBLISH_CMDS.some((re) => re.test(bare(l))))) out.push('codeql must not run a publish or release command');
+  if (lines.some((l) => NPM_CREDENTIAL.test(l))) out.push('codeql must not reference an npm credential');
+  if (lines.some((l) => OTHER_SECRET.test(l))) out.push('codeql may only use secrets.GITHUB_TOKEN');
+  out.push(...permissionsExactly(lines, /^permissions:\s*$/, ['contents: read'], 'top-level'));
+  if (lines.filter((l) => /^\s*["']?permissions["']?\s*:/.test(l)).length !== 2) {
+    out.push('codeql must have exactly two permissions blocks (top-level and analyze job)');
+  }
+  if (lines.filter((l) => /["']?security-events["']?\s*:/.test(l)).length !== 1) {
+    out.push('security-events may appear only once, in the analyze job');
+  }
+  out.push(...unpinnedUses(lines));
+  const { jobs, stray } = jobBlocks(lines);
+  for (const l of stray) out.push(`unrecognised line under jobs: ${l}`);
+  if ([...jobs.keys()].join(',') !== 'analyze' || [...jobs.values()].includes(null)) {
+    return [...out, 'codeql must have exactly the job analyze'];
+  }
+  const analyze = jobs.get('analyze');
+  out.push(...checkCodeqlAnalyze(analyze));
+  if (!analyze.some((l) => /["']?security-events["']?\s*:/.test(l))) out.push('security-events may appear only once, in the analyze job');
+  return out;
+}
+
 function main() {
   const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
   const targets = [
     ['release-pr.yml', checkReleasePr],
     ['publish.yml', checkPublish],
     ['docs.yml', checkDocs],
+    ['codeql.yml', checkCodeql],
   ];
   let failed = false;
   for (const [file, check] of targets) {

@@ -1,0 +1,59 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const path = join(dirname(fileURLToPath(import.meta.url)), '..', 'renovate.json');
+const config = JSON.parse(readFileSync(path, 'utf8'));
+const rules = config.packageRules ?? [];
+
+/** Every object in the config (root and nested), to scan for forbidden keys. */
+function* walk(node) {
+  if (Array.isArray(node)) for (const n of node) yield* walk(n);
+  else if (node && typeof node === 'object') {
+    yield node;
+    for (const v of Object.values(node)) yield* walk(v);
+  }
+}
+
+test('renovate.json uses the recommended preset and the schema', () => {
+  assert.deepEqual(config.extends, ['config:recommended']);
+  assert.match(config.$schema, /^https:\/\/docs\.renovatebot\.com\/renovate-schema\.json$/);
+});
+
+test('renovate.json holds every update back for 7 days, strictly', () => {
+  assert.equal(config.minimumReleaseAge, '7 days');
+  assert.equal(config.internalChecksFilter, 'strict');
+});
+
+test('renovate.json never automerges', () => {
+  for (const node of walk(config)) {
+    for (const key of ['automerge', 'automergeType', 'platformAutomerge', 'ignoreTests']) {
+      assert.ok(!(key in node) || node[key] === false, `${key} must be absent or false`);
+    }
+  }
+});
+
+test('renovate.json pins github-actions digests', () => {
+  const rule = rules.find((r) => r.matchManagers?.includes('github-actions'));
+  assert.ok(rule, 'github-actions rule');
+  assert.equal(rule.pinDigests, true);
+});
+
+test('renovate.json leaves peerDependencies ranges alone', () => {
+  const rule = rules.find((r) => r.matchDepTypes?.includes('peerDependencies'));
+  assert.ok(rule, 'peerDependencies rule');
+  assert.equal(rule.enabled, false);
+});
+
+test('renovate.json groups non-major devDependencies', () => {
+  const rule = rules.find((r) => r.matchDepTypes?.includes('devDependencies'));
+  assert.ok(rule, 'devDependencies rule');
+  assert.deepEqual(rule.matchUpdateTypes, ['patch', 'minor']);
+  assert.ok(rule.groupName);
+});
+
+test('renovate.json disables lockFileMaintenance', () => {
+  assert.equal(config.lockFileMaintenance?.enabled, false);
+});
