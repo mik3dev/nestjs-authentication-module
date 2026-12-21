@@ -15,6 +15,18 @@
       "enabled": false
     },
     {
+      "matchDepNames": ["node"],
+      "enabled": false
+    },
+    {
+      "matchDepTypes": ["engines"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["nvm"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["github-actions"],
       "pinDigests": true
     }

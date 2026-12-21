@@ -57,3 +57,25 @@ test('renovate.json groups non-major devDependencies', () => {
 test('renovate.json disables lockFileMaintenance', () => {
   assert.equal(config.lockFileMaintenance?.enabled, false);
 });
+
+test('renovate.json keeps the Node runtime floors out of updates', () => {
+  const byName = rules.find((r) => r.matchDepNames?.includes('node'));
+  assert.ok(byName, 'matchDepNames node rule (setup-node, engines, .nvmrc)');
+  assert.equal(byName.enabled, false);
+  const byType = rules.find((r) => r.matchDepTypes?.includes('engines'));
+  assert.ok(byType, 'engines rule');
+  assert.equal(byType.enabled, false);
+  const nvm = rules.find((r) => r.matchManagers?.includes('nvm'));
+  assert.ok(nvm, 'nvm rule');
+  assert.equal(nvm.enabled, false);
+});
+
+test('renovate.json lockFileMaintenance has no schedule', () => {
+  assert.deepEqual(Object.keys(config.lockFileMaintenance), ['enabled']);
+});
+
+test('renovate.json devDependencies group never includes major', () => {
+  const rule = rules.find((r) => r.matchDepTypes?.includes('devDependencies'));
+  assert.ok(Array.isArray(rule.matchUpdateTypes));
+  assert.ok(!rule.matchUpdateTypes.includes('major'));
+});

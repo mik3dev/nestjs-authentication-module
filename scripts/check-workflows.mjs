@@ -519,8 +519,10 @@ const CODEQL_STEPS = [
   },
   { uses: CODEQL_PIN('analyze') },
 ];
+const CODEQL_CANCEL = ['cancel-in-progress: true', "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}"];
 const CODEQL_TRIGGER_GROUPS = ['pull_request:', 'push:|branches: [main]', 'schedule:|- cron: CRON'];
-const CRON_ENTRY = /^- cron: ["']?(?:\S+ ){4}\S+["']?$/;
+// Weekly: fixed minute (0-59) and hour (0-23), `*` day-of-month and month, one day-of-week (0-6).
+const CRON_ENTRY = /^- cron: ["']?(?:[0-5]?\d) (?:[01]?\d|2[0-3]) \* \* [0-6]["']?$/;
 
 /** All orderings of the three trigger groups, as normalized `on:` blocks. */
 const CODEQL_TRIGGERS = (() => {
@@ -569,9 +571,18 @@ export function checkCodeql(text) {
   out.push(...topLevelKeys(lines, 'codeql'));
   const key = codeqlTriggerKey(lines);
   if (key === null || !CODEQL_TRIGGERS.includes(key)) {
-    out.push('codeql must trigger only on pull_request, push to branches: [main] and one weekly schedule (a cron entry)');
+    out.push('codeql must trigger only on pull_request, push to branches: [main] and one weekly schedule (fixed minute and hour, * * day-of-week)');
   }
   out.push(...flowStyle(lines, ['branches: [main]']));
+  const cc = lines.findIndex((l) => /^concurrency:\s*$/.test(l));
+  const ccBody = cc === -1 ? [] : children(lines, cc).map((l) => l.replace(/\s+#.*$/, ''));
+  if (
+    ccBody.length !== 2 ||
+    !ccBody.includes('group: codeql-${{ github.ref }}') ||
+    !ccBody.some((l) => CODEQL_CANCEL.includes(l))
+  ) {
+    out.push('codeql must have concurrency: group: codeql-${{ github.ref }} and cancel-in-progress (off for main pushes)');
+  }
   if (lines.some((l) => /\b(?:write|read)-all\b/.test(l))) out.push('codeql must not use write-all / read-all');
   if (lines.some((l) => PUBLISH_CMDS.some((re) => re.test(bare(l))))) out.push('codeql must not run a publish or release command');
   if (lines.some((l) => NPM_CREDENTIAL.test(l))) out.push('codeql must not reference an npm credential');

@@ -467,7 +467,7 @@ ${top}
 
 concurrency:
   group: codeql-\${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: \${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   analyze:
@@ -536,3 +536,16 @@ for (const cmd of ['npm publish', 'pnpm publish', 'pnpm release', 'changeset pub
 for (const tok of ['NPM_TOKEN: x', 'NODE_AUTH_TOKEN: x', '_authToken=x', 'X: ${{ secrets.OTHER }}', 'secrets: inherit']) {
   badCq(`credential ${tok}`, codeqlYml({ steps: `\n      - run: echo\n        env:\n          ${tok}` }));
 }
+
+badCq('a every-minute cron', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "* * * * *"' }));
+badCq('a daily cron', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "17 3 * * *"' }));
+badCq('a monthly cron', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "17 3 1 * 1"' }));
+badCq('a multi-day cron', codeqlYml({ on: 'on:\n  pull_request:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "17 3 * * 1,3"' }));
+badCq('a missing concurrency block', codeqlYml().replace(/concurrency:\n.*\n.*\n\n/, ''));
+badCq('another concurrency group', codeqlYml().replace('group: codeql-', 'group: other-'));
+badCq('a concurrency block with extra keys', codeqlYml().replace('\njobs:', '\n  x: y\njobs:'));
+
+test('checkCodeql accepts a step name: like checkPublish / checkDocs', () => {
+  const analyze = `      - name: Analyze\n        uses: github/codeql-action/analyze@${SHA} # v4.39.6`;
+  assert.deepEqual(checkCodeql(codeqlYml({ analyze })), []);
+});
