@@ -21,7 +21,10 @@ export class JwksController {
   /** Not memoized: the store holds the computed JWKs, and a rotation must show up at once. */
   @Get('jwks.json')
   @Header('Cache-Control', 'public, max-age=300')
-  async getJwks(): Promise<{ keys: PublicJwk[] }> {
+  async getJwks(): Promise<{
+    /** The public JWK of every published key (next, active, retiring). */
+    keys: PublicJwk[];
+  }> {
     try {
       return toPublicJwks(await this.store.getVerificationKeys());
     } catch (error: unknown) {

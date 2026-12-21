@@ -14,8 +14,10 @@ import { PasswordService } from './password.service';
 
 /** Async options for `PasswordModule.registerAsync`. */
 export interface PasswordModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
+  /** Factory that builds the options; it runs once at boot, with the `inject` providers as arguments. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   useFactory: (...args: any[]) => Promise<PasswordModuleOptions> | PasswordModuleOptions;
+  /** Providers passed to `useFactory`. */
   inject?: Array<InjectionToken | OptionalFactoryDependency>;
   /**
    * Default true: zero the factory result's byte-array pepper secrets once the hasher has

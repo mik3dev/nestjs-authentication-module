@@ -1,0 +1,25 @@
+{
+  "name": "readme-snippets",
+  "private": true,
+  "//": "Pins Nest 12 (ESM). Nest 11 (CJS) is covered by tests/compat-nest11 and compat-modules-nest11.",
+  "type": "module",
+  "scripts": {
+    "test": "node ../../scripts/check-readme-snippets.mjs ../../README.md && tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@mik3dev/nestjs-auth": "workspace:*",
+    "@nestjs/common": "^12.0.0",
+    "@nestjs/core": "^12.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.3"
+  },
+  "dependenciesMeta": {
+    "@mik3dev/nestjs-auth": {
+      "injected": true
+    }
+  }
+}

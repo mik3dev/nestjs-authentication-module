@@ -150,6 +150,8 @@ describe.skipIf(!process.env.DATABASE_URL)('migrate: resource-api reader role', 
       for (const db of dbs) await admin.query(`CREATE DATABASE "${db}"`);
       const urls = dbs.map((db) => Object.assign(new URL(process.env.DATABASE_URL as string), { pathname: `/${db}` }).toString());
       const owners = urls.map((connectionString) => new Pool({ connectionString }));
+      // DROP DATABASE ... WITH (FORCE) below can terminate a client that is still closing (57P01): ignore it.
+      for (const owner of owners) owner.on('error', () => undefined);
       try {
         await Promise.all(owners.map((owner) => migrate(owner, { readerRole: racer })));
       } finally {

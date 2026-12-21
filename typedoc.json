@@ -1,0 +1,30 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "@mik3dev/nestjs-auth",
+  "entryPoints": [
+    "packages/auth-crypto/src/index.ts",
+    "packages/auth-password/src/index.ts",
+    "packages/auth-envelope/src/index.ts",
+    "packages/nestjs-auth/src/index.ts",
+    "packages/nestjs-auth/src/envelope/index.ts",
+    "packages/nestjs-auth/src/password/index.ts"
+  ],
+  "tsconfig": "packages/nestjs-auth/tsconfig.json",
+  "out": "docs-site",
+  "readme": "README.md",
+  "githubPages": true,
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "treatWarningsAsErrors": true,
+  "validation": {
+    "notExported": true,
+    "invalidLink": true,
+    "notDocumented": true
+  },
+  "packagesRequiringDocumentation": [
+    "@mik3dev/auth-crypto",
+    "@mik3dev/auth-password",
+    "@mik3dev/auth-envelope",
+    "@mik3dev/nestjs-auth"
+  ]
+}

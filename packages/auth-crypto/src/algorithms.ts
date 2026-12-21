@@ -1,13 +1,19 @@
 /** Single source of truth: signing algorithm -> key type, curve and minimum size. */
 export const SIGNING_ALGORITHMS = ['Ed25519', 'ES256', 'ES384', 'PS256', 'RS256', 'ML-DSA-65'] as const;
+/** One of the allow-listed signing algorithms (see `SIGNING_ALGORITHMS`). */
 export type SigningAlgorithm = (typeof SIGNING_ALGORITHMS)[number];
 
 /** RFC 9864 fully-specified identifier (not the deprecated polymorphic `EdDSA`). */
 export const DEFAULT_ALGORITHM: SigningAlgorithm = 'Ed25519';
 
+/** Smallest accepted RSA modulus in bits; a smaller RSA key is refused. */
 export const MIN_RSA_MODULUS_LENGTH = 2048;
+/** RSA modulus in bits below which a key is accepted with a warning (2048-3071 bits). */
 export const RECOMMENDED_RSA_MODULUS_LENGTH = 3072;
 
+/**
+ * Lifecycle of a key: `next` (published, not signing yet), `active` (signs) or `retiring` (verifies only).
+ */
 export type KeyStatus = 'next' | 'active' | 'retiring';
 export const KEY_STATUSES: readonly KeyStatus[] = ['next', 'active', 'retiring'];
 

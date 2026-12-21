@@ -1,3 +1,8 @@
+/**
+ * Framework-agnostic JWT signing and verification over `jose`: key import, key stores, JWKS, `signJwt` / `verifyJwt`.
+ *
+ * @module @mik3dev/auth-crypto
+ */
 export {
   DEFAULT_ALGORITHM,
   MIN_RSA_MODULUS_LENGTH,

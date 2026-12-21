@@ -6,6 +6,7 @@ import { importKey } from './keys';
 import { ML_DSA_GATE_MESSAGE } from './ml-dsa';
 import type { JwsHeaderLike, KeyResolver } from './jwt';
 
+/** Options for `RemoteJwks`. */
 export interface RemoteJwksOptions {
   /** Algorithms a fetched key and a token header may use. Default: the whole allow-list. */
   algorithms?: readonly SigningAlgorithm[];
@@ -88,6 +89,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * keys that are unusable (no kid, wrong alg, private members, duplicates) are skipped.
  */
 export class RemoteJwks {
+  /** KeyResolver backed by the cached JWKS; pass it to `verifyJwt`. */
   readonly resolver: KeyResolver;
 
   private keys = new Map<string, CachedKey>();

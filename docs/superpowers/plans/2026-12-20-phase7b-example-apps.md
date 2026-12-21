@@ -31,7 +31,7 @@
 
 - Two parallel `POST /auth/refresh` with the same token: exactly one 200, the other 401, and the successor of the 200 is then rejected (family revoked); memory and Postgres. (Task 4 memory, Task 7 contract test, Task 8 e2e.)
 - Malformed bodies on every endpoint (non-JSON, > 10 kb, extra fields, non-string password, 2000-char password): 400 / 413, never 500, no stack in body. (Task 4.)
-- Email normalization: `" A@X.com "` and `"a@x.com"` are the same user (trim + lowercase) for signup duplicate and login. (Task 3.)
+- Email normalization: `" A@Example.com "` and `"a@example.com"` are the same user (trim + lowercase) for signup duplicate and login. (Task 3.)
 - Restart with an existing `.env.local`: same KEK / sealed keys, a token issued before the restart still validates; the file is created with mode 0600 and is git-ignored. (Task 1, Task 2.)
 - resource-api booted while auth-server is unreachable: requests get 401 (not 500, no crash), and succeed once the JWKS is reachable after the cooldown. (Task 6 e2e.)
 
@@ -84,7 +84,7 @@
   - `abstract class UsersRepository { findByEmail(email: string): Promise<User | undefined>; findById(id: string): Promise<User | undefined>; create(input: { email: string; passwordHash: string; roles?: string[]; scopes?: string[] }): Promise<User | 'duplicate'>; updatePasswordHash(id: string, hash: string): Promise<void>; setBanned(id: string, banned: boolean): Promise<void> }` (used as DI token)
   - `normalizeEmail(raw: string): string` (trim + lowercase)
   - `StorageModule.forRoot(config: AuthServerConfig)` → global module providing `UsersRepository`, `REFRESH_TOKEN_STORE`, `REVOCATION_STORE` (Symbol tokens exported from `storage/tokens.ts`): memory implementations now (`MemoryRefreshTokenStore`, `MemoryTokenRevocationStore`); Task 7 adds the `pg` branch.
-- [ ] **Step 1: Failing tests:** duplicate email after normalization returns `'duplicate'`; `findByEmail(' A@X.com ')` finds `a@x.com`; ids are random UUIDs; `updatePasswordHash` / `setBanned` persist; returned users are copies (mutating one doesn't change the store).
+- [ ] **Step 1: Failing tests:** duplicate email after normalization returns `'duplicate'`; `findByEmail(' A@Example.com ')` finds `a@example.com`; ids are random UUIDs; `updatePasswordHash` / `setBanned` persist; returned users are copies (mutating one doesn't change the store).
 - [ ] **Step 2: Run** → FAIL. **Step 3: Implement.** **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `feat(examples): users repository and storage module`.
 

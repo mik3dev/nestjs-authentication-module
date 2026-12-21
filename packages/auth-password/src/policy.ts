@@ -2,13 +2,18 @@ import type { BreachChecker } from './hibp';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
 import { isArray, readOwnOptions } from './own-options';
 
+/** Why a password failed the policy. */
 export type PasswordProblem = 'too_short' | 'too_long' | 'contains_forbidden_word' | 'breached';
 
+/** Outcome of `checkPassword`. */
 export interface PasswordCheckResult {
+  /** True when `problems` is empty. */
   ok: boolean;
+  /** Every problem found; empty when the password passes. */
   problems: PasswordProblem[];
 }
 
+/** Options for `checkPassword`. Unknown keys are rejected. */
 export interface PasswordPolicyOptions {
   /** Default 8; integer >= 1. */
   minLength?: number;
@@ -16,6 +21,7 @@ export interface PasswordPolicyOptions {
   maxLength?: number;
   /** Context words (username, email local part...). Words under 4 code points are ignored. */
   forbiddenWords?: readonly string[];
+  /** Optional breach lookup, for example `hibpBreachChecker()`. Without one no breach check runs. */
   breachChecker?: BreachChecker;
 }
 

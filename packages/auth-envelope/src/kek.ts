@@ -14,27 +14,45 @@ import { xwingKeyPair, xwingPublicKey, type XWingDecapKey, type XWingEncapKey } 
 /** One KEK entry. The variants are mutually exclusive: an xwing entry takes secretKey or publicKey. */
 export type KekInput =
   | {
+      /** Unique id, `[A-Za-z0-9_-]{1,32}`; stored in every sealed value. */
       id: string;
+      /** AES-256 key wrap (RFC 3394). */
       mode: 'aes-kw';
+      /** 32-byte AES key, as bytes or base64url. */
       key: Uint8Array | string;
+      /** Not allowed on this entry (`never`). */
       secretKey?: never;
+      /** Not allowed on this entry (`never`). */
       publicKey?: never;
+      /** Marks the KEK that seals new values; exactly one entry sets it. */
       current?: true;
     }
   | {
+      /** Unique id, `[A-Za-z0-9_-]{1,32}`; stored in every sealed value. */
       id: string;
+      /** X-Wing hybrid post-quantum KEM (ML-KEM-768 + X25519). */
       mode: 'xwing';
+      /** 32-byte X-Wing seed, as bytes or base64url. Seals and opens. */
       secretKey: Uint8Array | string;
+      /** Not allowed on this entry (`never`). */
       publicKey?: never;
+      /** Not allowed on this entry (`never`). */
       key?: never;
+      /** Marks the KEK that seals new values; exactly one entry sets it. */
       current?: true;
     }
   | {
+      /** Unique id, `[A-Za-z0-9_-]{1,32}`; stored in every sealed value. */
       id: string;
+      /** X-Wing hybrid post-quantum KEM (ML-KEM-768 + X25519). */
       mode: 'xwing';
+      /** 1216-byte X-Wing public key, as bytes or base64url. Seal-only: it cannot open. */
       publicKey: Uint8Array | string;
+      /** Not allowed on this entry (`never`). */
       secretKey?: never;
+      /** Not allowed on this entry (`never`). */
       key?: never;
+      /** Marks the KEK that seals new values; exactly one entry sets it. */
       current?: true;
     };
 
@@ -241,11 +259,27 @@ export function parseKeyring(keks: unknown): Keyring {
 }
 
 /** Fresh random KEK material as base64url strings, ready for `createEnvelope`. */
-export function generateKek(mode: 'aes-kw'): { key: string };
-export function generateKek(mode: 'xwing'): { secretKey: string; publicKey: string };
-export function generateKek(
-  mode: 'aes-kw' | 'xwing',
-): { key: string } | { secretKey: string; publicKey: string };
+export function generateKek(mode: 'aes-kw'): {
+  /** Base64url AES-256 key (32 bytes). */
+  key: string;
+};
+export function generateKek(mode: 'xwing'): {
+  /** Base64url X-Wing secret key (the 32-byte seed). Keep it secret. */
+  secretKey: string;
+  /** Base64url X-Wing public key (1216 bytes). Seal-only. */
+  publicKey: string;
+};
+export function generateKek(mode: 'aes-kw' | 'xwing'):
+  | {
+      /** Base64url AES-256 key (32 bytes). */
+      key: string;
+    }
+  | {
+      /** Base64url X-Wing secret key (the 32-byte seed). Keep it secret. */
+      secretKey: string;
+      /** Base64url X-Wing public key (1216 bytes). Seal-only. */
+      publicKey: string;
+    };
 export function generateKek(mode: 'aes-kw' | 'xwing'): unknown {
   if (mode === 'aes-kw') {
     const key = crypto.randomBytes(AES_KEY_BYTES);

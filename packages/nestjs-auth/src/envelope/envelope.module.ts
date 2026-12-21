@@ -23,8 +23,10 @@ const invalidOptions = (): never => {
 
 /** Async options for `EnvelopeModule.registerAsync`. */
 export interface EnvelopeModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
+  /** Factory that builds the options; it runs once at boot, with the `inject` providers as arguments. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   useFactory: (...args: any[]) => Promise<EnvelopeOptions> | EnvelopeOptions;
+  /** Providers passed to `useFactory`. */
   inject?: Array<InjectionToken | OptionalFactoryDependency>;
   /**
    * Default true: zero the factory result's byte-array `key` / `secretKey` (never `publicKey`)

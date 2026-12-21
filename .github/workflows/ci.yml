@@ -36,6 +36,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test:scripts
+      - run: node scripts/check-workflows.mjs
+      - run: node scripts/check-docs-hygiene.mjs
       - run: pnpm test
         if: matrix.node != 22
       # auth-password needs crypto.argon2 and auth-envelope needs ML-KEM (Node >= 24.7.0)
@@ -165,6 +167,57 @@ jobs:
           node-version: 24.7.0
       - run: node --version
       - run: pnpm run test:examples:run
+
+  # PRs that change a published package need a changeset (stdlib only, no install).
+  changeset:
+    name: Changeset required
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/check-changeset.mjs --base "$BASE_SHA" --head "$HEAD_SHA" --branch "$HEAD_REF" --author "$PR_AUTHOR"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+
+  # The Version Packages PR (changeset-release/*, opened by github-actions[bot] from this repo) may only change
+  # versions, CHANGELOGs, consumed changesets and pre.json bookkeeping (mode 100644 files, no .github/ change).
+  # It gets CI only after a close + reopen (docs/RELEASING.md §6). The script is the BASE revision's copy, so the
+  # PR cannot rewrite the script (no copy on the base fails closed), but this job comes from the PR's own ci.yml:
+  # it is only a fence as a required check on main, plus the review. scripts/check-version-pr.test.mjs runs this step.
+  version-pr:
+    name: Version Packages PR shape
+    if: >-
+      github.event_name == 'pull_request' && startsWith(github.head_ref, 'changeset-release/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          set -euo pipefail
+          if ! git show "${BASE_SHA}:scripts/check-version-pr.mjs" > "${RUNNER_TEMP}/check-version-pr.mjs"; then
+            echo "scripts/check-version-pr.mjs is missing on the base revision: failing closed" >&2
+            exit 1
+          fi
+          node "${RUNNER_TEMP}/check-version-pr.mjs" --base "${BASE_SHA}" --head "${HEAD_SHA}"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   audit:
     runs-on: ubuntu-latest

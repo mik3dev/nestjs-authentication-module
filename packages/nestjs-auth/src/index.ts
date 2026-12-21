@@ -1,3 +1,8 @@
+/**
+ * JWT authentication for NestJS 11 and 12: the issuer and resource-server modules, guards, decorators and JWKS endpoint.
+ *
+ * @module @mik3dev/nestjs-auth
+ */
 export * from './interfaces';
 export * from './guards';
 export * from './decorators';

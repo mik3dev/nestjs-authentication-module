@@ -14,6 +14,9 @@ import { KeyError } from './errors';
 import { PRIVATE_MEMBERS, PUBLIC_MEMBERS } from './jwk-members';
 import { assertMlDsaSupported } from './ml-dsa';
 
+/**
+ * A key as configured: a private and/or public key (PEM or JWK JSON string) plus optional metadata.
+ */
 export interface KeyInput {
   /** PEM (PKCS#8) or JWK JSON string. */
   privateKey?: string;
@@ -30,27 +33,47 @@ export interface KeyInput {
   status?: KeyStatus;
 }
 
+/**
+ * A public JWK as published in a JWKS: public members only, always with `kid`, `alg` and `use: 'sig'`.
+ */
 export interface PublicJwk {
+  /** JWK key type. */
   kty: string;
+  /** Key id. */
   kid: string;
+  /** Signing algorithm. */
   alg: SigningAlgorithm;
+  /** Always `'sig'`. */
   use: 'sig';
+  /** Curve (EC and OKP keys). */
   crv?: string;
+  /** Public x coordinate or key (base64url). */
   x?: string;
+  /** Public y coordinate (EC keys, base64url). */
   y?: string;
+  /** RSA modulus (base64url). */
   n?: string;
+  /** RSA public exponent (base64url). */
   e?: string;
   /** ML-DSA public key (JWK kty AKP). */
   pub?: string;
 }
 
+/** A validated key with its identity and lifecycle state. */
 export interface ManagedKey {
+  /** Key id: the RFC 7638 thumbprint unless one was configured. */
   readonly kid: string;
+  /** Signing algorithm this key is bound to. */
   readonly alg: SigningAlgorithm;
+  /** Lifecycle state (`next`, `active` or `retiring`). */
   readonly status: KeyStatus;
+  /** Key used to verify signatures. */
   readonly publicKey: KeyObject;
+  /** Key used to sign. Absent for a verify-only key. A key store drops it when a key becomes `retiring`. */
   readonly privateKey?: KeyObject;
+  /** Public JWK of this key, as published in the JWKS. */
   readonly publicJwk: PublicJwk;
+  /** Non-fatal findings about the key, for example an RSA modulus below the recommended size. */
   readonly warnings: readonly string[];
 }
 
@@ -199,6 +222,13 @@ function checkRsaSize(publicKey: KeyObject): string[] {
     : [];
 }
 
+/**
+ * Parses and validates a PEM or JWK key and returns it as a `ManagedKey`.
+ *
+ * The algorithm is inferred from the key unless `alg` is set, and the `kid` defaults to the RFC 7638
+ * thumbprint. Throws `KeyError` for an unsupported, mismatched or too weak key; the message names
+ * the field only and never contains key material.
+ */
 export async function importKey(input: KeyInput): Promise<ManagedKey> {
   const status = input.status ?? 'active';
   if (!KEY_STATUSES.includes(status))

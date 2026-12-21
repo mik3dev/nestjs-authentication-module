@@ -1,17 +1,24 @@
 /** What a refresh token's session carries across rotations. */
 export interface SessionData {
+  /** The `sub` of the session. */
   subject: string;
+  /** Authentication methods (RFC 8176). */
   amr: string[];
   /** Original authentication time, epoch seconds. */
   authTimeSec: number;
+  /** Space-delimited OAuth scope. */
   scope?: string;
+  /** Roles frozen at login. */
   roles?: string[];
+  /** Extra access-token claims, already validated and with reserved names dropped. */
   claims: Record<string, unknown>;
 }
 
 /** One stored refresh token. Only the hash of the token is stored, never the token. Times are epoch ms. */
 export interface RefreshTokenRecord {
+  /** SHA-256 hex of the opaque token. */
   tokenHash: string;
+  /** Rotation family: every successor of a login shares it. */
   familyId: string;
   /** Epoch ms; the token is invalid at and after this instant. */
   expiresAt: number;
@@ -20,14 +27,29 @@ export interface RefreshTokenRecord {
    * Stores only keep it; the service enforces it.
    */
   familyExpiresAt?: number;
+  /** What the session carries across rotations. */
   session: SessionData;
 }
 
+/** Outcome of `RefreshTokenStore.consume`. */
 export type ConsumeResult =
-  | { status: 'ok'; record: RefreshTokenRecord }
+  | {
+      /** The token was valid and is now consumed. */
+      status: 'ok';
+      /** The consumed token's record. */
+      record: RefreshTokenRecord;
+    }
   /** The token was already consumed: a replay. The caller should revoke `familyId`. */
-  | { status: 'reused'; familyId: string }
-  | { status: 'invalid' };
+  | {
+      /** The token was consumed before. */
+      status: 'reused';
+      /** Family to revoke. */
+      familyId: string;
+    }
+  | {
+      /** Unknown, expired or revoked-family token. */
+      status: 'invalid';
+    };
 
 /**
  * Persistence port for rotating refresh tokens. All times are epoch milliseconds.

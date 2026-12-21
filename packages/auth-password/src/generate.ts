@@ -18,6 +18,7 @@ const MAX_SEPARATOR_CODE_POINTS = 8;
 const PASSWORD_KEYS: ReadonlySet<PropertyKey> = new Set(['length', 'alphabet']);
 const PASSPHRASE_KEYS: ReadonlySet<PropertyKey> = new Set(['words', 'separator']);
 
+/** Options for `generatePassword`. Unknown keys are rejected. */
 export interface PasswordGeneratorOptions {
   /** Output length in code points, 8-1024. Default 20. */
   readonly length?: number;
@@ -25,6 +26,7 @@ export interface PasswordGeneratorOptions {
   readonly alphabet?: string;
 }
 
+/** Options for `generatePassphrase`. Unknown keys are rejected. */
 export interface PassphraseGeneratorOptions {
   /** Number of words, 4-64. Default 6. */
   readonly words?: number;
@@ -57,6 +59,10 @@ function pick<T>(items: readonly T[], count: number): T[] {
   return out;
 }
 
+/**
+ * Random password drawn uniformly (`crypto.randomInt`) from the alphabet.
+ * Throws `invalid password generator options` on bad options.
+ */
 export function generatePassword(options?: PasswordGeneratorOptions): string {
   const o = readOptions(options, PASSWORD_KEYS);
   const length = intOption(o.length, DEFAULT_LENGTH, MIN_LENGTH, MAX_LENGTH);
@@ -70,6 +76,10 @@ export function generatePassword(options?: PasswordGeneratorOptions): string {
   return pick(symbols, length).join('');
 }
 
+/**
+ * Random passphrase of words from the EFF large wordlist, drawn uniformly.
+ * Throws `invalid password generator options` on bad options.
+ */
 export function generatePassphrase(options?: PassphraseGeneratorOptions): string {
   const o = readOptions(options, PASSPHRASE_KEYS);
   const words = intOption(o.words, DEFAULT_WORDS, MIN_WORDS, MAX_WORDS);

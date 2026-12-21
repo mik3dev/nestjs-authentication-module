@@ -7,12 +7,23 @@ import { applyPepper } from './pepper';
 import { formatPhc, parsePhc, type PhcHash, type PhcLimits } from './phc';
 import { createSemaphore, type Limiter } from './semaphore';
 
+/**
+ * A pepper secret for the password hasher, identified by `id` (recorded in the hash as `pv=<id>`).
+ */
 export interface PepperInput {
+  /** 1-32 characters from `[A-Za-z0-9_-]`; unique among the peppers. */
   id: string;
+  /**
+   * At least 32 bytes and not all zero. The hasher copies it; the caller keeps ownership of the original.
+   */
   secret: Uint8Array;
+  /** Marks the pepper used for new hashes. Exactly one pepper must be `current`. */
   current?: boolean;
 }
 
+/**
+ * Options for `createPasswordHasher`: argon2id cost, peppers and concurrency. Unknown keys are rejected.
+ */
 export interface PasswordHasherOptions {
   /** Default 19456 (19 MiB); 19456 to 1048576 (1 GiB). */
   memoryKiB?: number;
@@ -20,6 +31,9 @@ export interface PasswordHasherOptions {
   passes?: number;
   /** Default 1; 1 to 16. */
   parallelism?: number;
+  /**
+   * Up to 64 peppers; none by default. Lets a pepper rotate: older ids still verify and `needsRehash` flags them.
+   */
   peppers?: readonly PepperInput[];
   /** Default false. Accept hashes without `pv` while peppers are configured (migration only). */
   allowUnpepperedHashes?: boolean;
@@ -37,10 +51,21 @@ export interface PasswordHasherOptions {
   maxStoredPasses?: number;
 }
 
+/** argon2id password hashing over PHC strings. Every call goes through one concurrency limiter. */
 export interface PasswordHasher {
+  /** Hashes the password (NFKC-normalised, non-empty, at most 1024 UTF-8 bytes) into a PHC string. */
   hash(password: string): Promise<string>;
+  /**
+   * Checks a password against a stored hash. Resolves `false` for a wrong password and for a malformed, over-ceiling or unknown-pepper hash (a dummy hash is computed), never throwing on the hash.
+   */
   verify(hash: string, password: string): Promise<boolean>;
+  /**
+   * True when the hash is weaker than the configured parameters, has a short salt or tag, or was made with a pepper that is not the current one.
+   */
   needsRehash(hash: string): boolean;
+  /**
+   * Runs a dummy verification and resolves `false`, so a login for an unknown user takes as long as a real one.
+   */
   verifyDummy(password: string): Promise<false>;
 }
 

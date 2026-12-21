@@ -30,7 +30,17 @@ function isValidInput(hasher: unknown, policy: unknown): boolean {
 }
 
 /** Result of `PasswordService.verifyAndRehash`: `newHash` only when the stored hash needs upgrading. */
-export type VerifyAndRehashResult = { ok: false } | { ok: true; newHash?: string };
+export type VerifyAndRehashResult =
+  | {
+      /** The password did not match. */
+      ok: false;
+    }
+  | {
+      /** The password matched. */
+      ok: true;
+      /** A fresh hash to store, present only when the stored hash needs upgrading. */
+      newHash?: string;
+    };
 
 /**
  * Password hashing, policy and generators, built once by `PasswordModule` (inject it by class).
@@ -47,18 +57,22 @@ export class PasswordService {
     this.#policy = policy;
   }
 
+  /** Hashes a password into a PHC string; see `PasswordHasher.hash`. */
   hash(password: string): Promise<string> {
     return this.#hasher.hash(password);
   }
 
+  /** Checks a password against a stored hash; `false` for a wrong password or a bad hash. */
   verify(hash: string, password: string): Promise<boolean> {
     return this.#hasher.verify(hash, password);
   }
 
+  /** True when the stored hash should be replaced (weaker parameters or an older pepper). */
   needsRehash(hash: string): boolean {
     return this.#hasher.needsRehash(hash);
   }
 
+  /** Runs a dummy verification and resolves `false`, to even out timing for unknown users. */
   verifyDummy(password: string): Promise<false> {
     return this.#hasher.verifyDummy(password);
   }
@@ -78,10 +92,12 @@ export class PasswordService {
     return { ok: true, newHash: await this.#hasher.hash(password) };
   }
 
+  /** Random password; see `generatePassword` in `@mik3dev/auth-password`. */
   generatePassword(options?: PasswordGeneratorOptions): string {
     return generatePassword(options);
   }
 
+  /** Random passphrase; see `generatePassphrase` in `@mik3dev/auth-password`. */
   generatePassphrase(options?: PassphraseGeneratorOptions): string {
     return generatePassphrase(options);
   }
