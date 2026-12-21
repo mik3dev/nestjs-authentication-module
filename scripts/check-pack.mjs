@@ -28,7 +28,7 @@ function packedManifest(pkgDir) {
   try {
     execFileSync('pnpm', ['pack', '--pack-destination', out], {
       cwd: pkgDir,
-      stdio: ['ignore', 'ignore', 'inherit'],
+      stdio: 'ignore',
     });
     const tgz = readdirSync(out).find((f) => f.endsWith('.tgz'));
     if (!tgz) throw new Error('pnpm pack produced no tarball');
@@ -47,7 +47,13 @@ function main(argv) {
     console.error('usage: check-pack.mjs <pkgDir>');
     return 2;
   }
-  const manifest = packedManifest(resolve(dir));
+  let manifest;
+  try {
+    manifest = packedManifest(resolve(dir));
+  } catch {
+    console.error(`check-pack: could not pack ${dir}`);
+    return 1;
+  }
   const bad = findWorkspaceRanges(manifest);
   if (bad.length > 0) {
     console.error(`${manifest.name}: packed manifest still has workspace: ranges for: ${bad.join(', ')}`);
