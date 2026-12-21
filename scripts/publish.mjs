@@ -144,7 +144,7 @@ function verifyPlan(plan, expected, hash) {
 /**
  * Publish job: GitHub Actions only, npm >= 11.5.1, guards, plan + hashes verified, then `npm publish` each
  * tarball not yet on the registry, in order, stopping on the first failure.
- * deps: env, npmrc (a project .npmrc exists), npmVersion, plan, hash(file), published(name, version), publish(file).
+ * deps: env, npmrc (a project .npmrc exists), npmVersion, plan, hash(file), published(name, version, preferOnline?), publish(file).
  */
 export function runPublishDir({ env, npmrc, npmVersion, changesetFiles, preState, pkgs, plan, hash, published, publish, log }) {
   if (env.GITHUB_ACTIONS !== 'true') {
@@ -173,11 +173,27 @@ export function runPublishDir({ env, npmrc, npmVersion, changesetFiles, preState
       publish(p.file);
       log(`release: published ${p.name}@${p.version}`);
     } catch (err) {
+      if (landedAnyway(p, published)) {
+        log(`release: ${p.name}@${p.version} is already published (fresh registry read after a publish error), continuing`);
+        continue;
+      }
       log(`release: failed to publish ${p.name}@${p.version}: ${err.message}; stopping (a re-run skips what is published)`);
       return 1;
     }
   }
   return 0;
+}
+
+/**
+ * After a publish error: true when a fresh (`--prefer-online`) registry read shows the version, e.g. the
+ * publish landed server-side but the client failed, or E403 / EPUBLISHCONFLICT on a stale read. A failing read is false.
+ */
+function landedAnyway(p, published) {
+  try {
+    return published(p.name, p.version, true) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** True when `<root>/.npmrc` exists in any form (lstat: a dangling symlink counts). */
@@ -195,8 +211,9 @@ function sha256(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-function isPublished(name, version) {
-  const r = spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
+function isPublished(name, version, preferOnline = false) {
+  const args = ['view', `${name}@${version}`, 'version', ...(preferOnline ? ['--prefer-online'] : [])];
+  const r = spawnSync('npm', args, { encoding: 'utf8' });
   return parseViewResult(r, version);
 }
 

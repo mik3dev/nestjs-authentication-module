@@ -288,3 +288,45 @@ test('projectNpmrc: a dangling .npmrc symlink counts as present', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('runPublishDir treats a failed publish as done when a fresh registry read shows the version', () => {
+  const reads = [];
+  const { deps, calls, logs } = pubFakes({
+    published: (name, version, preferOnline) => {
+      reads.push([name, preferOnline === true]);
+      return name === '@mik3dev/auth-password' && preferOnline === true;
+    },
+    publish: (file) => {
+      calls.push(['publish', file]);
+      if (file === 'auth-password.tgz') throw new Error('E403 cannot publish over the previously published versions');
+    },
+  });
+  assert.equal(runPublishDir(deps), 0);
+  assert.deepEqual(calls.map(([, f]) => f), ['auth-crypto.tgz', 'auth-password.tgz', 'auth-envelope.tgz', 'nestjs-auth.tgz']);
+  assert.ok(reads.some(([n, fresh]) => n === '@mik3dev/auth-password' && fresh));
+  assert.ok(logs.some((l) => /already published/.test(l)));
+});
+
+test('runPublishDir still fails when the fresh read does not show the version', () => {
+  const { deps, calls } = pubFakes({
+    publish: (file) => {
+      calls.push(['publish', file]);
+      if (file === 'auth-password.tgz') throw new Error('E403');
+    },
+  });
+  assert.equal(runPublishDir(deps), 1);
+  assert.deepEqual(calls.map(([, f]) => f), ['auth-crypto.tgz', 'auth-password.tgz']);
+});
+
+test('runPublishDir fails when the fresh read itself fails', () => {
+  const { deps } = pubFakes({
+    published: (_n, _v, preferOnline) => {
+      if (preferOnline) throw new Error('npm view failed');
+      return false;
+    },
+    publish: () => {
+      throw new Error('E403');
+    },
+  });
+  assert.equal(runPublishDir(deps), 1);
+});
