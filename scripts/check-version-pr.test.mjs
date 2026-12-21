@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,10 +17,24 @@ const pkg = (version, over = {}) =>
     ...over,
   });
 
-test('manifestChangeOk allows a version bump and internal range changes only', () => {
+test('manifestChangeOk allows a version bump only', () => {
   assert.equal(manifestChangeOk(pkg('1.0.0-alpha.0'), pkg('1.0.0-alpha.1')), true);
-  const internal = pkg('1.0.0-alpha.1', { dependencies: { '@mik3dev/auth-crypto': '^1.0.0-alpha.1', jose: '^6.0.0' } });
-  assert.equal(manifestChangeOk(pkg('1.0.0-alpha.0'), internal), true);
+});
+
+test('manifestChangeOk refuses any change to a fixed-group dependency value (downgrade pin)', () => {
+  const before = pkg('1.0.0-alpha.0');
+  for (const [field, value] of [
+    ['dependencies', '1.0.0-alpha.0'],
+    ['dependencies', '^1.0.0-alpha.1'],
+    ['dependencies', 'workspace:*'],
+    ['dependencies', 'workspace:1.0.0-alpha.0'],
+    ['peerDependencies', 'workspace:*'],
+  ]) {
+    const over = field === 'dependencies'
+      ? { dependencies: { '@mik3dev/auth-crypto': value, jose: '^6.0.0' } }
+      : { peerDependencies: { '@mik3dev/auth-password': value, '@nestjs/core': '^11.0.0 || ^12.0.0' } };
+    assert.equal(manifestChangeOk(before, pkg('1.0.0-alpha.1', over)), false, `${field} ${value}`);
+  }
 });
 
 test('manifestChangeOk refuses any other manifest change', () => {
@@ -68,11 +82,22 @@ packages:
     resolution: {integrity: sha512-x}
 `;
 
-test('lockfileChangeOk: identical, or only fixed-group importer specifier / link lines', () => {
+test('lockfileChangeOk: identical, or a fixed-group link line still resolving to its own package dir', () => {
   assert.equal(lockfileChangeOk(LOCK(), LOCK()), true);
-  assert.equal(lockfileChangeOk(LOCK(), LOCK('workspace:^')), true);
-  assert.equal(lockfileChangeOk(LOCK(), LOCK('^1.0.0-alpha.1')), true);
-  assert.equal(lockfileChangeOk(LOCK('workspace:*', '../auth-crypto'), LOCK('workspace:*', '../auth-envelope')), true);
+  assert.equal(lockfileChangeOk(LOCK(), LOCK('workspace:*', '../../packages/auth-crypto')), true);
+});
+
+test('lockfileChangeOk refuses a fixed-group specifier change and a link to another package dir', () => {
+  for (const [what, after] of [
+    ['specifier workspace:^', LOCK('workspace:^')],
+    ['specifier ^1.0.0-alpha.1', LOCK('^1.0.0-alpha.1')],
+    ['specifier 1.0.0-alpha.0', LOCK('1.0.0-alpha.0')],
+    ['link to auth-envelope', LOCK('workspace:*', '../auth-envelope')],
+    ['link to auth-password', LOCK('workspace:*', '../auth-password')],
+    ['link to nestjs-auth itself', LOCK('workspace:*', '.')],
+  ]) {
+    assert.equal(lockfileChangeOk(LOCK(), after), false, what);
+  }
 });
 
 test('lockfileChangeOk refuses anything else', () => {
@@ -123,10 +148,15 @@ test('preStateChangeOk: mode and tag fixed, only changesets / initialVersions ma
   }
 });
 
-const files = (...entries) => entries.map(([status, path]) => ({ status, path }));
+const MODES = { A: ['000000', '100644'], D: ['100644', '000000'] };
+const files = (...entries) =>
+  entries.map(([status, path, oldMode, newMode]) => {
+    const [o, n] = MODES[status] ?? ['100644', '100644'];
+    return { status, path, oldMode: oldMode ?? o, newMode: newMode ?? n };
+  });
 const deps = (over = {}) => ({
   before: (p) => (p === 'pnpm-lock.yaml' ? LOCK() : p === '.changeset/pre.json' ? '{"mode":"pre","tag":"alpha"}' : pkg('1.0.0-alpha.0')),
-  after: (p) => (p === 'pnpm-lock.yaml' ? LOCK('workspace:^') : p === '.changeset/pre.json' ? '{"mode":"pre","tag":"alpha","changesets":["a"]}' : pkg('1.0.0-alpha.1')),
+  after: (p) => (p === 'pnpm-lock.yaml' ? LOCK('workspace:*', '../../packages/auth-crypto') : p === '.changeset/pre.json' ? '{"mode":"pre","tag":"alpha","changesets":["a"]}' : pkg('1.0.0-alpha.1')),
   ...over,
 });
 
@@ -159,6 +189,30 @@ test('checkVersionPr refuses any other path, and deleted manifests or CHANGELOGs
     const v = checkVersionPr(files([status, path]), deps({ before: () => (status === 'A' ? null : pkg('1.0.0-alpha.0')) }));
     assert.ok(v.length > 0, `${status} ${path}`);
   }
+});
+
+test('checkVersionPr refuses every .github/ change with its own message', () => {
+  for (const [status, path] of [['M', '.github/workflows/ci.yml'], ['A', '.github/CODEOWNERS'], ['D', '.github/workflows/publish.yml']]) {
+    const v = checkVersionPr(files([status, path]), deps());
+    assert.deepEqual(v, [`${path}: .github/ changes are never allowed in a Version Packages PR`]);
+  }
+});
+
+test('checkVersionPr requires mode 100644 blobs: no symlink, gitlink, executable bit or mode-only change', () => {
+  for (const [status, path, oldMode, newMode] of [
+    ['A', 'packages/nestjs-auth/CHANGELOG.md', '000000', '120000'],
+    ['A', 'packages/nestjs-auth/CHANGELOG.md', '000000', '160000'],
+    ['A', 'packages/nestjs-auth/CHANGELOG.md', '000000', '100755'],
+    ['M', 'packages/nestjs-auth/package.json', '100644', '100755'],
+    ['M', 'packages/nestjs-auth/CHANGELOG.md', '100755', '100644'],
+    ['T', 'packages/nestjs-auth/CHANGELOG.md', '100644', '120000'],
+    ['D', '.changeset/v1-revamp.md', '120000', '000000'],
+    ['A', '.changeset/pre/v1-revamp.md', '000000', '120000'],
+  ]) {
+    const v = checkVersionPr(files([status, path, oldMode, newMode]), deps({ before: () => (status === 'A' ? null : pkg('1.0.0-alpha.0')) }));
+    assert.ok(v.some((m) => m.includes('mode 100644')), `${status} ${path} ${oldMode}->${newMode}: ${v}`);
+  }
+  assert.ok(checkVersionPr([{ status: 'M', path: 'packages/nestjs-auth/CHANGELOG.md' }], deps()).length > 0, 'missing modes fail closed');
 });
 
 test('checkVersionPr refuses a manifest or lockfile change beyond versions', () => {
@@ -206,6 +260,21 @@ test('check-version-pr CLI: usage, a release-shaped diff passes and a source cha
     r = cli('--base', base, '--head', bad);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /packages\/nestjs-auth\/src\/index\.ts/);
+    git('reset', '-q', '--hard', good);
+    writeFileSync(join(dir, 'packages', 'nestjs-auth', 'CHANGELOG.md'), '# x\n## 1.0.0-alpha.1\n');
+    chmodSync(join(dir, 'packages', 'nestjs-auth', 'package.json'), 0o755);
+    git('commit', '-q', '-am', 'chmod');
+    r = cli('--base', base, '--head', git('rev-parse', 'HEAD'));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /packages\/nestjs-auth\/package\.json: must stay a mode 100644 file/);
+    git('reset', '-q', '--hard', good);
+    git('rm', '-q', 'packages/nestjs-auth/CHANGELOG.md');
+    symlinkSync('package.json', join(dir, 'packages', 'nestjs-auth', 'CHANGELOG.md'));
+    git('add', '-A');
+    git('commit', '-q', '-m', 'symlink');
+    r = cli('--base', base, '--head', git('rev-parse', 'HEAD'));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /packages\/nestjs-auth\/CHANGELOG\.md: must stay a mode 100644 file/);
     r = cli('--base', 'nope', '--head', good);
     assert.equal(r.status, 1);
     assert.equal(r.stderr.trim(), 'check-version-pr: could not diff the PR');

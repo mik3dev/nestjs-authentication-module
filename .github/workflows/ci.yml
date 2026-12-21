@@ -189,9 +189,10 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
 
   # The Version Packages PR (changeset-release/*, opened by github-actions[bot] from this repo) may only change
-  # versions, internal ranges, CHANGELOGs, consumed changesets, pre.json bookkeeping and fixed-group lockfile
-  # lines. It gets CI only after a close + reopen (docs/RELEASING.md §6). The check is the BASE revision's copy, so
-  # the PR cannot rewrite it; without one on the base it fails closed. scripts/check-version-pr.test.mjs runs this step.
+  # versions, CHANGELOGs, consumed changesets and pre.json bookkeeping (mode 100644 files, no .github/ change).
+  # It gets CI only after a close + reopen (docs/RELEASING.md §6). The script is the BASE revision's copy, so the
+  # PR cannot rewrite the script (no copy on the base fails closed), but this job comes from the PR's own ci.yml:
+  # it is only a fence as a required check on main, plus the review. scripts/check-version-pr.test.mjs runs this step.
   version-pr:
     name: Version Packages PR shape
     if: >-

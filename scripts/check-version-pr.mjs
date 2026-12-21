@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Fails a "Version Packages" PR (head branch changeset-release/*) that changes anything but what
-// `pnpm version-packages` writes: package versions and internal ranges, CHANGELOGs, consumed changesets
-// (deleted, copied under .changeset/pre/), pre.json bookkeeping and fixed-group importer lines of the lockfile.
-// Stdlib only, no install. CI runs the base revision's copy of this file (the PR cannot rewrite it).
+// `pnpm version-packages` writes: package versions, CHANGELOGs, consumed changesets (deleted, copied under
+// .changeset/pre/) and pre.json bookkeeping. Fixed-group dependency values and lockfile specifiers stay
+// byte-identical; a lockfile link line may only still point at its own package dir. Every changed file must be
+// a mode 100644 blob, and no `.github/` change is allowed. Stdlib only, no install. CI runs the base revision's
+// copy of this file, but the PR's own ci.yml runs it: the `version-pr` check must be required on main.
 // Usage: node scripts/check-version-pr.mjs --base <sha> --head <sha>
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -11,12 +13,11 @@ import { fileURLToPath } from 'node:url';
 
 const FIXED_GROUP = new Set(['@mik3dev/auth-crypto', '@mik3dev/auth-password', '@mik3dev/auth-envelope', '@mik3dev/nestjs-auth']);
 const PKG_DIRS = new Set(['auth-crypto', 'auth-password', 'auth-envelope', 'nestjs-auth']);
-const DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
-const INTERNAL_RANGE = /^(?:workspace:(?:[\^~*]|[\^~]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)|[\^~]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
-const LOCK_VALUE = /^ {8}(specifier|version): (\S+)$/;
+const LOCK_VERSION = /^ {8}version: (\S+)$/;
 const PRE_BOOKKEEPING = ['changesets', 'initialVersions'];
-const INTERNAL = '<internal>';
+const BLOB = '100644';
+const NONE = '000000';
 
 function parse(text) {
   try {
@@ -27,32 +28,22 @@ function parse(text) {
   }
 }
 
-/** The manifest without `version` and with every fixed-group dependency value replaced by a placeholder. */
-function normalized(manifest) {
+/** The manifest without `version`. */
+function withoutVersion(manifest) {
   const out = { ...manifest };
   delete out.version;
-  for (const field of DEP_FIELDS) {
-    const deps = out[field];
-    if (deps === null || typeof deps !== 'object') continue;
-    out[field] = Object.fromEntries(Object.entries(deps).map(([k, v]) => [k, FIXED_GROUP.has(k) ? INTERNAL : v]));
-  }
   return out;
 }
 
-/** True when the head's internal (fixed-group) ranges are workspace: or plain semver ranges. */
-function internalRangesOk(manifest) {
-  return DEP_FIELDS.every((field) =>
-    Object.entries(manifest[field] ?? {}).every(([k, v]) => !FIXED_GROUP.has(k) || (typeof v === 'string' && INTERNAL_RANGE.test(v))),
-  );
-}
-
-/** True when two package.json texts differ only in `version` (semver) and fixed-group dependency ranges. */
+/**
+ * True when two package.json texts differ only in `version` (semver). Every dependency value, fixed-group
+ * ones included (`workspace:^` stays `workspace:^`: no downgrade pin), must stay byte-identical.
+ */
 export function manifestChangeOk(beforeText, afterText) {
   const before = parse(beforeText);
   const after = parse(afterText);
   if (!before || !after || typeof after.version !== 'string' || !SEMVER.test(after.version)) return false;
-  if (!internalRangesOk(after)) return false;
-  return JSON.stringify(normalized(before)) === JSON.stringify(normalized(after));
+  return JSON.stringify(withoutVersion(before)) === JSON.stringify(withoutVersion(after));
 }
 
 /**
@@ -106,18 +97,17 @@ function lockContexts(lines) {
   });
 }
 
-/** True when `link:<rel>` from the importer dir resolves to one of the four package dirs inside the workspace. */
-function linkOk(importer, value) {
+/** True when `link:<rel>` from the importer dir resolves to the dependency's own package dir (`packages/<dir>`). */
+function linkOk(importer, dep, value) {
   const rel = value.startsWith('link:') ? value.slice(5) : null;
   if (rel === null || rel === '' || rel.startsWith('/') || rel.includes('\\')) return false;
   const target = posix.normalize(posix.join(importer === '.' ? '' : importer, rel));
-  const m = target.match(/^packages\/([^/]+)$/);
-  return m !== null && PKG_DIRS.has(m[1]);
+  return target === `packages/${dep.slice('@mik3dev/'.length)}`;
 }
 
 /**
- * True when the lockfile is unchanged except, line for line, the `specifier:` (a valid internal range) and
- * `version:` (a `link:` to a fixed-group package dir) of fixed-group dependencies under `importers:`.
+ * True when the lockfile is unchanged except, line for line, the `version:` line of a fixed-group dependency
+ * under `importers:`, which must still be a `link:` to that dependency's own package dir. Specifiers never change.
  */
 export function lockfileChangeOk(beforeText, afterText) {
   if (typeof beforeText !== 'string' || typeof afterText !== 'string') return false;
@@ -128,16 +118,25 @@ export function lockfileChangeOk(beforeText, afterText) {
   const beforeCtx = lockContexts(before);
   return after.every((line, i) => {
     if (line === before[i]) return true;
-    const a = line.match(LOCK_VALUE);
-    const b = before[i].match(LOCK_VALUE);
+    const a = line.match(LOCK_VERSION);
     const c = ctx[i];
-    if (!a || !b || a[1] !== b[1] || !c || JSON.stringify(c) !== JSON.stringify(beforeCtx[i]) || !FIXED_GROUP.has(c.dep)) return false;
-    return a[1] === 'specifier' ? INTERNAL_RANGE.test(a[2]) : linkOk(c.importer, a[2]);
+    if (!a || !LOCK_VERSION.test(before[i]) || !c || JSON.stringify(c) !== JSON.stringify(beforeCtx[i]) || !FIXED_GROUP.has(c.dep)) return false;
+    return linkOk(c.importer, c.dep, a[1]);
   });
 }
 
+/** True when the change keeps a regular non-executable blob: A/M/D only, mode 100644 on each side that exists. */
+function modeOk({ status, oldMode, newMode }) {
+  if (status === 'A') return oldMode === NONE && newMode === BLOB;
+  if (status === 'D') return oldMode === BLOB && newMode === NONE;
+  return status === 'M' && oldMode === BLOB && newMode === BLOB;
+}
+
 /** The violation for one changed path, or null. deps: before(path) / after(path) -> text | null. */
-function pathViolation({ status, path }, deps) {
+function pathViolation(change, deps) {
+  const { status, path } = change;
+  if (path.startsWith('.github/')) return `${path}: .github/ changes are never allowed in a Version Packages PR`;
+  if (!modeOk(change)) return `${path}: must stay a mode 100644 file (no symlink, gitlink, executable bit or mode change)`;
   if (path === '.changeset/pre.json') {
     return status === 'M' && preStateChangeOk(deps.before(path), deps.after(path)) ? null : `${path}: only its changesets / initialVersions may change`;
   }
@@ -146,19 +145,31 @@ function pathViolation({ status, path }, deps) {
   if (pkg && PKG_DIRS.has(pkg[1])) {
     if (pkg[2] === 'CHANGELOG.md') return ['A', 'M'].includes(status) ? null : `${path}: may only be added or modified`;
     if (status !== 'M') return `${path}: may only be modified`;
-    return manifestChangeOk(deps.before(path), deps.after(path)) ? null : `${path}: only version and internal ranges may change`;
+    return manifestChangeOk(deps.before(path), deps.after(path)) ? null : `${path}: only version may change`;
   }
   if (path === 'pnpm-lock.yaml') {
     return status === 'M' && lockfileChangeOk(deps.before(path), deps.after(path))
       ? null
-      : 'pnpm-lock.yaml: only fixed-group importer specifier / link lines may change';
+      : 'pnpm-lock.yaml: only a fixed-group importer link to its own package dir may change';
   }
   return `${path}: not allowed in a Version Packages PR`;
 }
 
-/** Violations for a Version Packages PR's changed files (`{ status, path }`, renames split). Empty = OK. */
+/** Violations for a Version Packages PR's changed files (`{ status, path, oldMode, newMode }`, renames split). Empty = OK. */
 export function checkVersionPr(changes, deps) {
   return changes.map((c) => pathViolation(c, deps)).filter((v) => v !== null);
+}
+
+/** `git diff --raw -z` output -> `{ status, path, oldMode, newMode }[]` (`:old new sha sha status\0path\0`). */
+export function parseRawDiff(out) {
+  const parts = out.split('\0');
+  const changes = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const m = parts[i].match(/^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/);
+    if (!m) throw new Error('unexpected git diff --raw line');
+    changes.push({ status: m[3], path: parts[i + 1], oldMode: m[1], newMode: m[2] });
+  }
+  return changes;
 }
 
 function parseArgs(argv) {
@@ -189,13 +200,7 @@ function main(argv) {
   let mergeBase;
   try {
     mergeBase = git(['merge-base', args.base, args.head]).trim();
-    changes = git(['diff', '--name-status', '--no-renames', range])
-      .split('\n')
-      .filter(Boolean)
-      .map((l) => {
-        const [status, path] = l.split('\t');
-        return { status, path };
-      });
+    changes = parseRawDiff(git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', range]));
   } catch {
     console.error('check-version-pr: could not diff the PR');
     return 1;
