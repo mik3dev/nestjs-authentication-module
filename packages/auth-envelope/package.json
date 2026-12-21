@@ -1,6 +1,6 @@
 {
   "name": "@mik3dev/auth-envelope",
-  "version": "1.0.0-alpha.0",
+  "version": "1.0.0-alpha.1",
   "description": "Framework-agnostic envelope encryption (AES-256-GCM) with AES-KW or hybrid post-quantum X-Wing KEK wrapping",
   "license": "MIT",
   "author": "mik3dev",
