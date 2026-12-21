@@ -1,3 +1,4 @@
+import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import { refreshTokenStoreContract, tokenRevocationStoreContract, usersRepositoryContract } from '../store.contract.js';
 import { migrate } from './migrate.js';
@@ -12,6 +13,24 @@ describe.skipIf(!process.env.DATABASE_URL)('Postgres stores', () => {
   refreshTokenStoreContract(async () => new PgRefreshTokenStore(await freshPool()));
   tokenRevocationStoreContract(async () => new PgTokenRevocationStore(await freshPool()));
   usersRepositoryContract(async () => new PgUsersRepository(await freshPool()));
+
+  // ~25 contract tests each get a pool: they must not all stay open until the file ends.
+  let previous: Pool | undefined;
+  it('ends each fresh pool when its test finishes (1/2)', async () => {
+    previous = await freshPool();
+    expect(previous.ended).toBe(false);
+  });
+  it('ends each fresh pool when its test finishes (2/2)', () => {
+    expect(previous?.ended).toBe(true);
+  });
+
+  it('indexes refresh_tokens by family (revokeFamily, tombstone cleanup)', async () => {
+    const pool = await freshPool();
+    const { rows } = await pool.query(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'refresh_tokens'",
+    );
+    expect(rows.map((r) => r.indexdef as string)).toContainEqual(expect.stringMatching(/\(family_id\)$/));
+  });
 
   it('migrate is idempotent and safe to run concurrently', async () => {
     const pool = await freshPool();

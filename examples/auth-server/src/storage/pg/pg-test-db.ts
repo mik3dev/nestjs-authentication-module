@@ -1,15 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
-import { afterAll } from 'vitest';
+import { afterAll, onTestFinished } from 'vitest';
 import { migrate } from './migrate.js';
 
-/** Fresh schema per call (pool `search_path`), dropped after the test file. Needs DATABASE_URL. */
+/**
+ * Fresh schema per call (pool `search_path`), dropped after the test file. Needs DATABASE_URL.
+ * `freshPool` must be called inside a test: its pool is ended when that test finishes, so a file
+ * of contract tests never holds one idle pool per test against `max_connections`.
+ */
 export function usePgTestDb(): { freshPool: () => Promise<Pool>; freshUrl: () => Promise<string> } {
   const url = process.env.DATABASE_URL as string;
-  const pools: Pool[] = [];
   const schemas: string[] = [];
   afterAll(async () => {
-    await Promise.all(pools.map((pool) => pool.end()));
     const admin = new Pool({ connectionString: url });
     for (const schema of schemas) await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await admin.end();
@@ -25,7 +27,7 @@ export function usePgTestDb(): { freshPool: () => Promise<Pool>; freshUrl: () =>
   return {
     freshPool: async () => {
       const pool = new Pool({ connectionString: url, options: `-c search_path=${await newSchema()}` });
-      pools.push(pool);
+      onTestFinished(() => pool.end());
       await migrate(pool);
       return pool;
     },

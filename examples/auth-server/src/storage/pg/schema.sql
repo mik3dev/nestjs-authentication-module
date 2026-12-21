@@ -1,5 +1,5 @@
 -- Example schema. Times are epoch milliseconds as double precision: exact for integers up to 2^53
--- and for the fractional ms the store contract allows (a double precision column would reject them).
+-- and for the fractional ms the store contract allows (a bigint / integer column would reject them).
 -- Applied idempotently at boot by migrate().
 
 CREATE TABLE IF NOT EXISTS users (
@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
   consumed_at       double precision
 );
 CREATE INDEX IF NOT EXISTS refresh_tokens_subject_idx ON refresh_tokens (subject);
+-- revokeFamily and the tombstone cleanup below look rows up by family.
+CREATE INDEX IF NOT EXISTS refresh_tokens_family_idx ON refresh_tokens (family_id);
 
 CREATE TABLE IF NOT EXISTS revoked_families (
   family_id text PRIMARY KEY

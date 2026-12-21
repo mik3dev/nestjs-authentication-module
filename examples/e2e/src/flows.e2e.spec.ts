@@ -243,15 +243,18 @@ describe('flows (in memory)', () => {
   });
 });
 
-// SLOW (~5 s of real waiting): the library's clock tolerance defaults to 0 and exp is whole seconds.
+// SLOW (up to ~6 s of real waiting): the library's clock tolerance defaults to 0 and exp is whole seconds.
 describe('expired access token (slow: real wait)', () => {
   it('is 401 on both apps once exp has passed', async () => {
-    const short = await startStack({ accessTtlSec: 3 });
+    // 5 s TTL: signup + login (argon2) + a cold JWKS fetch fit before exp even on a loaded runner.
+    const short = await startStack({ accessTtlSec: 5 });
     try {
       const user = await newUser(short);
       const live = await request(short.apiUrl).get('/notes').set(...bearer(user.accessToken));
       expect(live.status).toBe(200);
-      await new Promise((resolve) => setTimeout(resolve, 4500));
+      // Wait from the token's own exp (whole seconds), not a fixed delay from here.
+      const exp = part(user.accessToken, 1).exp as number;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, exp * 1000 + 1100 - Date.now())));
       expect((await request(short.apiUrl).get('/notes').set(...bearer(user.accessToken))).status).toBe(401);
       expect((await request(short.issuerUrl).get('/me').set(...bearer(user.accessToken))).status).toBe(401);
     } finally {

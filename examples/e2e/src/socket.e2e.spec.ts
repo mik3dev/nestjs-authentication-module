@@ -34,8 +34,11 @@ describe('socket.io on resource-api', () => {
   // A denied message gets no ack: the gateway answers with an `exception` event.
   const denial = (socket: Socket): Promise<unknown> => new Promise((resolve) => socket.once('exception', resolve));
 
-  it('@Public ping works without a token', async () => {
-    expect(await (await connect()).emitWithAck('ping')).toBe('pong');
+  it('@Public ping works either way: without, with a valid and with an invalid token', async () => {
+    const user = await newUser(stack);
+    for (const options of [{}, { auth: { token: user.accessToken } }, { auth: { token: 'not-a-jwt' } }]) {
+      expect(await (await connect(options)).emitWithAck('ping')).toBe('pong');
+    }
   });
 
   it('whoami without a token is refused', async () => {
