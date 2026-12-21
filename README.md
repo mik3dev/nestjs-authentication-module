@@ -1,22 +1,169 @@
 # nestjs-auth
 
-Security-first authentication toolkit for [NestJS](https://nestjs.com): token issuance and validation with agile cryptography, key rotation and JWKS, with password helpers, OTP, passkeys and OAuth on the roadmap.
+[![CI](https://github.com/mik3dev/nestjs-authentication-module/actions/workflows/ci.yml/badge.svg)](https://github.com/mik3dev/nestjs-authentication-module/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mik3dev/nestjs-authentication-module/blob/main/LICENSE)
 
-| Package | Description |
+Security-first JWT authentication for [NestJS](https://nestjs.com) 11 and 12: an issuer module that signs short-lived access tokens and rotates opaque refresh tokens, a resource-server module that validates them (locally or through a remote JWKS), and native guards and decorators, with framework-agnostic packages for password hashing and envelope encryption. No Passport, no `@nestjs/jwt`, one runtime crypto dependency (`jose`).
+
+Status: **alpha** (`1.0.0-alpha.N`, published under the `alpha` dist-tag). The API can still change between alphas.
+
+## Packages
+
+| Package | Purpose | Node |
+|---|---|---|
+| [`@mik3dev/nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) | NestJS modules (issuer, resource server), guards, decorators, JWKS; `/envelope` and `/password` subpaths | `>=22.12.0` |
+| [`@mik3dev/auth-crypto`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-crypto) | Framework-agnostic JWT signing and verification, key stores, remote JWKS (the only package that touches `jose`) | `>=22.12.0` |
+| [`@mik3dev/auth-password`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-password) | Native argon2id hashing with pepper, length policy, HIBP check, generators; no runtime dependencies | `>=24.7.0` |
+| [`@mik3dev/auth-envelope`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope) | Envelope encryption (AES-256-GCM, AES-KW or X-Wing post-quantum KEK) for secrets at rest; no runtime dependencies | `>=24.7.0` |
+
+## Highlights
+
+- Ed25519 access tokens by default (ES256, ES384, PS256, RS256 also allowed); ML-DSA-65 signing is opt-in and needs Node `>=24.7.0` with OpenSSL `>=3.5`.
+- Key rotation by `kid` with a published `next` key, served from `GET /.well-known/jwks.json`.
+- Opaque, rotating refresh tokens stored only as SHA-256 hashes, with reuse detection that revokes the whole family.
+- Access-token revocation by `jti` with a pluggable store.
+- Routes are closed by default: a global guard plus `@Public`, `@Roles`, `@Scopes`, `@RequireAmr` and `@CurrentUser` over HTTP, GraphQL and socket.io.
+- Cookie token source with CSRF protection.
+- argon2id passwords with a versioned pepper, plus envelope encryption with X-Wing KEKs.
+
+## Compatibility
+
+| | Support |
 |---|---|
-| [`@mik3dev/nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) | NestJS module: JWT issuer/client, guards, decorators, JWKS; `EnvelopeModule` (`/envelope`) and `PasswordModule` (`/password`) subpaths over the two packages below (optional peers) |
-| [`@mik3dev/auth-password`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-password) | Framework-agnostic password hashing (native argon2id), policy, HIBP, generators |
-| [`@mik3dev/auth-envelope`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope) | Framework-agnostic envelope encryption (AES-256-GCM, AES-KW or post-quantum X-Wing KEK) for secrets at rest |
+| NestJS | `^11.0.0 \|\| ^12.0.0` (Nest 11 on CommonJS, Nest 12 on ESM; both tested against the built packages) |
+| Node, `nestjs-auth` and `auth-crypto` | `>=22.12.0` |
+| Node, `auth-password`, `auth-envelope`, ML-DSA-65 | `>=24.7.0` (ML-DSA-65 and X-Wing also need OpenSSL `>=3.5`) |
 
-Post-quantum: ML-DSA-65 access-token signing is opt-in (Node >= 24.7); see [`@mik3dev/nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth#post-quantum-signing-ml-dsa-65).
+## Install
 
-Runnable example apps (issuer, resource server, end-to-end suite, optional Postgres): [`examples/`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples).
+```bash
+pnpm add @mik3dev/nestjs-auth@alpha
+```
 
-Status: **alpha** — see the [design spec](https://github.com/mik3dev/nestjs-authentication-module/blob/main/docs/specs/2026-12-13-revamp-design.md) for goals, phases and roadmap.
+`@mik3dev/auth-password` and `@mik3dev/auth-envelope` are optional peers, needed only for the `/password` and `/envelope` subpaths.
+
+## Quick start
+
+An issuer: register the module, then issue a session after you have verified the user's credentials. Every route is closed unless it is marked `@Public()`.
+
+```ts
+import { Body, Controller, HttpCode, Module, Post } from '@nestjs/common';
+import { AuthenticationModule, AuthenticationService, Public } from '@mik3dev/nestjs-auth';
+
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly auth: AuthenticationService) {}
+
+  @Public() // login and refresh take no access token
+  @Post('login')
+  async login() {
+    const user = { id: '42' }; // after verifying the user's credentials
+    return this.auth.issueSession(user.id, { amr: ['pwd'] });
+    // { accessToken, refreshToken, tokenType: 'Bearer', expiresIn, refreshExpiresIn }
+  }
+
+  @Public()
+  @Post('refresh')
+  @HttpCode(200)
+  refresh(@Body('refresh_token') refreshToken: string) {
+    return this.auth.refreshSession(refreshToken); // 401 on any token failure
+  }
+}
+
+@Module({
+  imports: [
+    AuthenticationModule.register({
+      // Ed25519 PKCS#8 PEM from your secret store (or an EC / RSA key, or a JWK JSON string)
+      keys: [{ privateKey: process.env.JWT_PRIVATE_KEY! }],
+      issuer: 'https://auth.example.com',
+      audience: 'orders-api',
+      accessTokenExpiresIn: '15m',
+      refreshTokenExpiresIn: '7d',
+    }),
+  ],
+  controllers: [AuthController],
+})
+export class AuthAppModule {}
+```
+
+For development and tests the issuer can generate its own keys in memory (lost on restart, not shared between instances):
+
+```ts
+import { Module } from '@nestjs/common';
+import { AuthenticationModule, MemoryKeyStore } from '@mik3dev/nestjs-auth';
+
+const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 });
+
+@Module({
+  imports: [
+    AuthenticationModule.register({
+      keyStore,
+      issuer: 'https://auth.example.com',
+      audience: 'orders-api',
+      accessTokenExpiresIn: '15m',
+      refreshTokenExpiresIn: '7d',
+    }),
+  ],
+})
+export class DevAuthModule {}
+```
+
+A resource server validates the tokens against the issuer's JWKS and protects its routes:
+
+```ts
+import { Controller, Get, Module, Post } from '@nestjs/common';
+import { AuthenticationClientModule, CurrentUser, Public, Roles, type JwtPayload } from '@mik3dev/nestjs-auth';
+
+@Controller()
+export class OrdersController {
+  @Public() // no token needed
+  @Get('health')
+  health() {
+    return { ok: true };
+  }
+
+  @Get('me') // closed by default: needs a valid access token
+  me(@CurrentUser() user: JwtPayload) {
+    return user;
+  }
+
+  @Roles('admin')
+  @Post('orders')
+  create() {
+    return { created: true };
+  }
+}
+
+@Module({
+  imports: [
+    AuthenticationClientModule.register({
+      jwksUrl: 'https://auth.example.com/.well-known/jwks.json',
+      issuer: 'https://auth.example.com',
+      audience: 'orders-api',
+    }),
+  ],
+  controllers: [OrdersController],
+})
+export class OrdersModule {}
+```
+
+Both modules are global and must be registered once per application. The [`@mik3dev/nestjs-auth` README](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) covers sessions, key rotation, revocation, cookies and CSRF, `validateUser`, the `/envelope` and `/password` subpaths, and the validation rules.
+
+## Learn more
+
+- Package READMEs: [`nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth), [`auth-crypto`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-crypto), [`auth-password`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-password), [`auth-envelope`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope)
+- [Runnable examples](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples): an issuer, a resource server with a socket.io gateway, and an end-to-end suite ([guide](https://github.com/mik3dev/nestjs-authentication-module/blob/main/examples/README.md))
+- [API reference](https://mik3dev.github.io/nestjs-authentication-module/)
+- [Design spec](https://github.com/mik3dev/nestjs-authentication-module/blob/main/docs/specs/2026-12-13-revamp-design.md)
+- [Security policy](https://github.com/mik3dev/nestjs-authentication-module/blob/main/SECURITY.md), [contributing](https://github.com/mik3dev/nestjs-authentication-module/blob/main/CONTRIBUTING.md), [releasing](https://github.com/mik3dev/nestjs-authentication-module/blob/main/docs/RELEASING.md)
+
+## Migrating from `nestjs-authentication-module`
+
+The old `nestjs-authentication-module` package is deprecated: unmaintained and insecure (pre-revamp). `@mik3dev/nestjs-auth` is a rewrite with no API compatibility, so do not port code call by call. Start from the quick start above, then move your user lookup and password checks to the new modules.
 
 ## Development
 
-Requires Node.js 24 (`.nvmrc`) and pnpm.
+Requires Node.js 24 (`.nvmrc`) and pnpm. See [CONTRIBUTING](https://github.com/mik3dev/nestjs-authentication-module/blob/main/CONTRIBUTING.md).
 
 ```bash
 pnpm install
