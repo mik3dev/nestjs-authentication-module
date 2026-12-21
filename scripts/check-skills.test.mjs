@@ -91,3 +91,45 @@ test('errors never echo file contents', () => {
   assert.ok(errs.length > 0);
   assert.ok(errs.every((e) => !e.includes(secret)), errs.join('|'));
 });
+
+test('a valid CRLF skill has no errors', () => {
+  assert.deepEqual(errorsFor({ skill: GOOD().replace(/\n/g, '\r\n') }), []);
+});
+
+test('link targets with a .. segment are errors even when the file exists', () => {
+  const errs = errorsFor({ skill: GOOD() + '\n[x](references/../SKILL.md)\n' });
+  assert.ok(errs.length > 0);
+});
+
+test('absolute link targets are errors', () => {
+  assert.ok(errorsFor({ skill: GOOD() + '\n[x](/etc/hosts)\n' }).length > 0);
+});
+
+test('external and anchor links are fine', () => {
+  assert.deepEqual(errorsFor({ skill: GOOD() + '\n[x](https://example.com/a) [y](#top)\n' }), []);
+});
+
+test('links inside fenced code blocks are ignored', () => {
+  const fenced = GOOD() + '\n```md\n[x](references/missing.md)\n[y](/abs)\n```\n';
+  assert.deepEqual(errorsFor({ skill: fenced }), []);
+});
+
+test('extra frontmatter keys are errors naming the key, not the value', () => {
+  const errs = errorsFor({ skill: '---\nname: demo\ndescription: d\nlicense: SECRETVAL\n---\n\n[i](references/issuer.md)\n' });
+  assert.ok(errs.some((e) => e.includes('license')));
+  assert.ok(errs.every((e) => !e.includes('SECRETVAL')));
+});
+
+test('folded, literal and multiline descriptions are errors', () => {
+  const tail = '---\n\n[i](references/issuer.md)\n';
+  for (const fm of [
+    'name: demo\ndescription: >\n  folded text\n',
+    'name: demo\ndescription: |-\n  literal text\n',
+    'name: demo\ndescription:\n  indented text\n',
+    'name: demo\ndescription: first line\n  second line\n',
+  ]) {
+    const errs = errorsFor({ skill: `---\n${fm}${tail}` });
+    assert.ok(errs.some((e) => e.includes('single line')), fm);
+    assert.ok(errs.every((e) => !e.includes('folded text') && !e.includes('second line')), fm);
+  }
+});
