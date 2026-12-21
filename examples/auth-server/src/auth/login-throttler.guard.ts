@@ -10,8 +10,8 @@ export const ACCOUNT_THROTTLER = 'account';
  * Password login routes (`login`, `login-cookie`) share two budgets: one per IP (the default
  * throttler; the default key is per class + handler, so it is re-keyed here) and one per account
  * (normalized email, hashed), so guessing one account from many IPs is bounded too. Over either:
- * the same 429. The account budget sets no headers (they would tell anyone how many attempts others
- * made on an account). Trade-off: anyone can spend a victim's budget and lock their login for
+ * the same 429, with no rate-limit headers (the module turns them off: they would tell which budget
+ * tripped, or how many attempts others made on an account). Trade-off: anyone can spend a victim's budget and lock their login for
  * LOGIN_ACCOUNT_TTL_MS; keep the TTL short.
  */
 @Injectable()

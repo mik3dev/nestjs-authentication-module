@@ -33,16 +33,21 @@ export class AppModule {
       imports: [
         StorageModule.forRoot(pool),
         KeysModule.forRoot(config),
-        ThrottlerModule.forRoot([
-          { name: 'default', ttl: config.loginLimit.ttlMs, limit: config.loginLimit.limit },
-          // Applied only by LoginThrottlerGuard (per account); every plain ThrottlerGuard skips it.
-          {
-            name: ACCOUNT_THROTTLER,
-            ttl: config.accountLoginLimit.ttlMs,
-            limit: config.accountLoginLimit.limit,
-            skipIf: () => true,
-          },
-        ]),
+        ThrottlerModule.forRoot({
+          // No rate-limit headers anywhere: a per-IP and a per-account 429 must look the same, and
+          // Remaining / Retry-After would tell a caller which budget they are spending.
+          setHeaders: false,
+          throttlers: [
+            { name: 'default', ttl: config.loginLimit.ttlMs, limit: config.loginLimit.limit },
+            // Applied only by LoginThrottlerGuard (per account); every plain ThrottlerGuard skips it.
+            {
+              name: ACCOUNT_THROTTLER,
+              ttl: config.accountLoginLimit.ttlMs,
+              limit: config.accountLoginLimit.limit,
+              skipIf: () => true,
+            },
+          ],
+        }),
         EnvelopeModule.registerAsync({
           // A copy: the module zeroes the factory result's key once the envelope has its own. That
           // only protects the envelope's buffer: config.kek (and process.env.KEK) stay in memory for

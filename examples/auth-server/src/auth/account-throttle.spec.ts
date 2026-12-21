@@ -36,4 +36,29 @@ describe('per-account login budget (LOGIN_ACCOUNT_LIMIT)', () => {
     expect((await server.http.post('/auth/signup').send({ email: user.email, password: 'correct horse battery staple' })).status).toBe(400);
     expect((await server.http.post('/auth/login').send({ email: user.email, password: 'correct horse battery staple' })).status).toBe(200);
   });
+
+  it('the per-IP and the per-account 429 look the same: same body, no rate-limit headers on either', async () => {
+    const throttleHeaders = (res: { headers: Record<string, unknown> }): string[] =>
+      Object.keys(res.headers).filter((h) => /^(retry-after|x-ratelimit)/i.test(h));
+    const ipLimited = await startServer({ LOGIN_LIMIT: '1', LOGIN_ACCOUNT_LIMIT: '1000' });
+    try {
+      const body = { email: 'nobody@example.com', password: 'correct horse battery staple' };
+      const first = await ipLimited.http.post('/auth/login').send(body);
+      expect(first.status).toBe(401);
+      expect(throttleHeaders(first)).toEqual([]);
+      const byIp = await ipLimited.http.post('/auth/login').send(body);
+      expect(byIp.status).toBe(429);
+
+      const user = await server.newUser();
+      const wrong = { email: user.email, password: 'wrong password, wrong password' };
+      let byAccount = await server.http.post('/auth/login').send(wrong);
+      while (byAccount.status !== 429) byAccount = await server.http.post('/auth/login').send(wrong);
+
+      expect(byAccount.body).toEqual(byIp.body);
+      expect(throttleHeaders(byIp)).toEqual([]);
+      expect(throttleHeaders(byAccount)).toEqual([]);
+    } finally {
+      await ipLimited.app.close();
+    }
+  });
 });
