@@ -38,6 +38,7 @@ jobs:
       - run: pnpm test:scripts
       - run: node scripts/check-workflows.mjs
       - run: node scripts/check-docs-hygiene.mjs
+      - run: node scripts/check-skills.mjs
       - run: pnpm test
         if: matrix.node != 22
       # auth-password needs crypto.argon2 and auth-envelope needs ML-KEM (Node >= 24.7.0)

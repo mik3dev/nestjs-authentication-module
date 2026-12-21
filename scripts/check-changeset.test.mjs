@@ -22,6 +22,8 @@ test('specs, tests, fixtures, readmes, docs and examples do not', () => {
     'packages/nestjs-auth/src/__fixtures__/keys.ts',
     'packages/auth-password/README.md',
     'docs/x.md',
+    'skills/nestjs-auth/SKILL.md',
+    'skills/nestjs-auth/references/issuer.md',
     'examples/auth-server/src/main.ts',
   ]) {
     assert.equal(need([f]), false, f);
