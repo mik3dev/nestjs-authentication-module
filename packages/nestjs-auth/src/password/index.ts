@@ -1,3 +1,8 @@
+/**
+ * `PasswordModule`: password hashing, policy and generators as a Nest module (needs the optional peer `@mik3dev/auth-password`).
+ *
+ * @module @mik3dev/nestjs-auth/password
+ */
 export { PasswordModule } from './password.module';
 export type { PasswordModuleAsyncOptions } from './password.module';
 export { PasswordService } from './password.service';

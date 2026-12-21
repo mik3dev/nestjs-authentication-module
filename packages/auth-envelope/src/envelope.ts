@@ -14,10 +14,15 @@ import { aadFor, parse, serialize, type SealedParts } from './format';
 import { parseKeyring, type KekInput, type Keyring, type ParsedKek } from './kek';
 import { xwingDecaps, xwingEncaps } from './xwing';
 
+/** Options for `createEnvelope`. Unknown keys are rejected. */
 export interface EnvelopeOptions {
+  /** 1-64 key-encryption keys with unique ids; exactly one is `current` (it seals new values). */
   keks: readonly KekInput[];
 }
 
+/**
+ * Envelope encryption: AES-256-GCM over a fresh data key per value, wrapped by a KEK (AES-KW or X-Wing).
+ */
 export interface Envelope {
   /** Encrypts under a fresh DEK wrapped by the current KEK. `context` is bound, not stored. */
   seal(plaintext: Uint8Array | string, context: string): Promise<string>;

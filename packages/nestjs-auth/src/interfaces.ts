@@ -123,13 +123,17 @@ export interface AuthClientModuleOptions {
 
 /** Async options for `AuthenticationModule.registerAsync`. */
 export interface AuthModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
+  /** Factory that builds the options; it runs once at boot, with the `inject` providers as arguments. */
   useFactory: (...args: any[]) => Promise<AuthModuleOptions> | AuthModuleOptions;
+  /** Providers passed to `useFactory`. */
   inject?: Array<InjectionToken | OptionalFactoryDependency>;
 }
 
 /** Async options for `AuthenticationClientModule.registerAsync`. */
 export interface AuthClientModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
+  /** Factory that builds the options; it runs once at boot, with the `inject` providers as arguments. */
   useFactory: (...args: any[]) => Promise<AuthClientModuleOptions> | AuthClientModuleOptions;
+  /** Providers passed to `useFactory`. */
   inject?: Array<InjectionToken | OptionalFactoryDependency>;
 }
 

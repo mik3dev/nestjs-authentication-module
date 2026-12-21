@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 import { MAX_PASSWORD_BYTES, nfkc } from './normalize';
 import { isArray, readOwnOptions } from './own-options';
 
+/** Looks a password up in a breach corpus. */
 export interface BreachChecker {
+  /** Resolves true when the password is known to be breached. */
   isBreached(password: string): Promise<boolean>;
 }
 
+/** Options for `hibpBreachChecker`. Unknown keys are rejected. */
 export interface HibpOptions {
   /** Default 2000; positive integer. Covers the whole request including the body. */
   timeoutMs?: number;
@@ -102,6 +105,11 @@ function requestInit(signal: AbortSignal): RequestInit {
   });
 }
 
+/**
+ * Breach checker backed by the Have I Been Pwned range API (k-anonymity: only a 5-character SHA-1
+ * prefix leaves the process, with `Add-Padding`, no redirects and a 1 MiB response cap).
+ * Fail-open by default: a failure resolves false and calls `onError`; `failClosed` rejects instead.
+ */
 export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
   const o = (options === undefined ? {} : options) as unknown;
   if (typeof o !== 'object' || o === null || isArray(o, fail)) return fail();

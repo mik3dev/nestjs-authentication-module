@@ -12,6 +12,7 @@ import { KeyError } from './errors';
 import { assertMlDsaSupported } from './ml-dsa';
 import { assertDistinctKeys, importKey, type KeyInput, type ManagedKey } from './keys';
 
+/** Source of the signing key and of the keys a verifier must accept and a JWKS must publish. */
 export interface KeyStore {
   /** The key that signs new tokens: status 'active', always has a privateKey. */
   getActiveSigningKey(): Promise<ManagedKey>;
@@ -44,6 +45,10 @@ export class StaticKeyStore implements KeyStore {
     private readonly all: readonly ManagedKey[],
   ) {}
 
+  /**
+   * Imports the keys and returns the store. Throws `KeyError` unless there is at least one key,
+   * exactly one is `active` and it has a `privateKey`, and no kid or key material repeats.
+   */
   static async create(inputs: KeyInput[]): Promise<StaticKeyStore> {
     if (!Array.isArray(inputs) || inputs.length === 0) {
       throw new KeyError('at least one key is required');
@@ -78,6 +83,7 @@ export class StaticKeyStore implements KeyStore {
   }
 }
 
+/** Options for `MemoryKeyStore.generate`. */
 export interface MemoryKeyStoreOptions {
   /** Default Ed25519. */
   alg?: SigningAlgorithm;
@@ -141,6 +147,10 @@ export class MemoryKeyStore implements KeyStore {
     private retiring: readonly RetiringEntry[],
   ) {}
 
+  /**
+   * Generates the first `active` and `next` keys and returns the store.
+   * Throws `KeyError` when `gracePeriodMs` is not a finite number greater than 0.
+   */
   static async generate(options: MemoryKeyStoreOptions): Promise<MemoryKeyStore> {
     const { gracePeriodMs } = options;
     if (

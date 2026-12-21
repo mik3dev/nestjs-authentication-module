@@ -5,11 +5,16 @@ import { KeyError, TokenError } from './errors';
 import type { KeyStore } from './key-store';
 import type { ManagedKey } from './keys';
 
+/** Token lifetime: seconds as a number, or a jose timespan string such as `"15m"` or `"7d"`. */
 export type ExpiresIn = number | string; // seconds, or jose timespan ("15m", "7d")
 
+/** Options for `signJwt`. */
 export interface SignOptions {
+  /** Sets the `iss` claim. */
   issuer: string;
+  /** Sets the `aud` claim. */
   audience: string;
+  /** Lifetime of the token; `exp` is set from it. */
   expiresIn: ExpiresIn;
   /** JOSE header `typ`; defaults to 'JWT'. */
   typ?: string;
@@ -23,23 +28,34 @@ export interface SignOptions {
   issuedAt?: number;
 }
 
+/** Rule for the JOSE `typ` header of a token being verified. */
 export interface TypRule {
+  /** Accepted `typ` values, compared case-insensitively; a leading `application/` is ignored. */
   values: readonly string[];
   /** Accept a token without a `typ` header. Default false. */
   allowMissing?: boolean;
 }
 
+/** The header fields a `KeyResolver` receives. */
 export interface JwsHeaderLike {
+  /** Algorithm named in the token header. */
   alg?: string;
+  /** Key id named in the token header. */
   kid?: string;
 }
 
+/** Finds the verification key for a token header; it rejects when no key matches. */
 export type KeyResolver = (header: JwsHeaderLike) => Promise<KeyObject>;
 
+/** Options for `verifyJwt`. */
 export interface VerifyOptions {
+  /** Required `iss` claim. */
   issuer: string;
+  /** Required `aud` claim. */
   audience: string;
+  /** Algorithms a token header may use; there is no default. */
   algorithms: readonly SigningAlgorithm[];
+  /** Clock skew tolerated when checking `exp` and `nbf`, in seconds. */
   clockToleranceSec?: number;
   /** Undefined means no typ check. */
   typ?: TypRule;
@@ -57,6 +73,12 @@ function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
   return { iat: issuedAt, exp: issuedAt + expiresIn };
 }
 
+/**
+ * Signs a JWT with the key's own algorithm and sets `kid` in the header.
+ *
+ * The registered claims (`iss`, `aud`, `exp`, `iat`, `jti`) are set from `options` and always win
+ * over the same names in `claims`. Throws `KeyError` when the key has no private key.
+ */
 export async function signJwt(
   key: ManagedKey,
   claims: Record<string, unknown>,
@@ -95,6 +117,9 @@ function pick(keys: readonly ManagedKey[], header: JwsHeaderLike): KeyObject {
   return bind(keys.length === 1 ? keys[0] : undefined, header);
 }
 
+/**
+ * Resolver over a fixed set of keys. Matches the header `kid`; without one only a single key is usable.
+ */
 export function localKeyResolver(keys: readonly ManagedKey[]): KeyResolver {
   const snapshot = [...keys];
   return async header => pick(snapshot, header);
@@ -141,6 +166,13 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
   if (!ok) throw new TokenError({ cause: { name: 'TypMismatch' } });
 }
 
+/**
+ * Verifies a JWT and returns its claims.
+ *
+ * Checks the header algorithm against `options.algorithms` and the resolved key's own algorithm,
+ * then the signature, `iss`, `aud`, time claims and, when set, `typ`. Any failure throws
+ * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors.
+ */
 export async function verifyJwt(
   token: string,
   resolver: KeyResolver,

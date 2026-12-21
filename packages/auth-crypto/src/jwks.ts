@@ -5,7 +5,10 @@ import type { PublicJwk, ManagedKey } from './keys';
  * Public JWKS for the given keys. Built from a whitelist, so a custom KeyStore whose publicJwk
  * carries private or extra members cannot publish them; kid/alg/use come from the key itself.
  */
-export function toPublicJwks(keys: readonly ManagedKey[]): { keys: PublicJwk[] } {
+export function toPublicJwks(keys: readonly ManagedKey[]): {
+  /** The public JWK of every key. */
+  keys: PublicJwk[];
+} {
   return {
     keys: keys.map(key => {
       const source = key.publicJwk as unknown as Record<string, unknown>;

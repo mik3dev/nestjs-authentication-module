@@ -1,6 +1,10 @@
+/** Metadata key set by `@Public()`. */
 export const IS_PUBLIC_KEY = 'mik3dev:auth:public';
+/** Metadata key set by `@Roles()`. */
 export const ROLES_KEY = 'mik3dev:auth:roles';
+/** Metadata key set by `@Scopes()`. */
 export const SCOPES_KEY = 'mik3dev:auth:scopes';
+/** Metadata key set by `@RequireAmr()`. */
 export const AMR_KEY = 'mik3dev:auth:amr';
 /** Which module authenticates the route (`@UseClientAuth` / `@UseIssuerAuth`). */
 export const AUTH_WITH_KEY = 'mik3dev:auth:with';

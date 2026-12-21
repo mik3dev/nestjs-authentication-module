@@ -9,6 +9,7 @@ export interface IssueSessionOptions {
   authTimeSec?: number;
   /** OAuth scope: a space-delimited string, or a list joined with spaces. */
   scope?: string | string[];
+  /** Roles carried in the `roles` claim. */
   roles?: string[];
   /**
    * Extra access-token claims. Must be JSON values (string, finite number, boolean, null,
@@ -22,9 +23,11 @@ export interface IssueSessionOptions {
 
 /** Tokens returned by `issueSession` / `refreshSession`. Lifetimes are in seconds. */
 export interface Session {
+  /** Signed access token (JWT, `typ: at+jwt`). */
   accessToken: string;
   /** Opaque, single-use: each `refreshSession` consumes it and returns a successor. */
   refreshToken: string;
+  /** Always `'Bearer'`. */
   tokenType: 'Bearer';
   /** Access token lifetime, seconds. */
   expiresIn: number;

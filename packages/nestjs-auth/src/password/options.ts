@@ -11,6 +11,7 @@ import { PasswordService } from './password.service';
 
 /** Options for `PasswordModule.register` (also the `registerAsync` factory's result). */
 export interface PasswordModuleOptions {
+  /** Argon2id cost, peppers and concurrency; see `createPasswordHasher`. */
   hasher?: PasswordHasherOptions;
   /** Policy options; the breach checker comes from `breachCheck`, not from here. */
   policy?: Omit<PasswordPolicyOptions, 'breachChecker'>;

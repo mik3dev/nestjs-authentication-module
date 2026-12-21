@@ -31,6 +31,7 @@ const TOKEN_VALUE = /^[A-Za-z0-9\-._~+/]+=*$/;
 /** RFC 6265 cookie-name (`token`). */
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
+/** Options for `fromCookie`. */
 export interface CookieExtractorOptions {
   /** Exact origins (`https://app.example`) whose requests may carry the cookie. */
   allowedOrigins?: string[];
@@ -40,8 +41,11 @@ export interface CookieExtractorOptions {
 
 /** A `TokenExtractor` that reads a cookie; the guard uses `cookie` to know the token is cookie-borne. */
 export interface CookieExtractor extends TokenExtractor {
+  /** Cookie settings the guard reads. */
   readonly cookie: {
+    /** Whether the CSRF origin check applies. */
     readonly csrf: boolean;
+    /** Normalised origins allowed to send the cookie. */
     readonly allowedOrigins: readonly string[];
   };
 }
