@@ -1,5 +1,12 @@
 # @mik3dev/nestjs-auth
 
+## 1.0.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [b7c729c]
+  - @mik3dev/auth-crypto@1.0.0-alpha.2
+
 ## 1.0.0-alpha.1
 
 ### Patch Changes

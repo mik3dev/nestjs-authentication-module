@@ -1,6 +1,6 @@
 {
   "name": "@mik3dev/auth-password",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0-alpha.2",
   "description": "Framework-agnostic password hashing (native argon2id), policy and generators",
   "license": "MIT",
   "author": "mik3dev",
