@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkVersionPr, lockfileLinesOk, manifestChangeOk } from './check-version-pr.mjs';
+import { changesetPathOk, checkVersionPr, lockfileChangeOk, manifestChangeOk, preStateChangeOk } from './check-version-pr.mjs';
 
 const pkg = (version, over = {}) =>
   JSON.stringify({
@@ -43,19 +43,90 @@ test('manifestChangeOk refuses any other manifest change', () => {
   assert.equal(manifestChangeOk(null, pkg('1.0.0-alpha.1')), false);
 });
 
-test('lockfileLinesOk allows only workspace / link specifier and version lines', () => {
-  assert.equal(lockfileLinesOk([]), true);
-  assert.equal(lockfileLinesOk(['+        specifier: workspace:^', '-        version: link:../auth-crypto', '+        version: link:../auth-crypto']), true);
-  for (const line of ['+  jose@6.0.1:', '+    resolution: {integrity: sha512-x}', '+        specifier: ^6.0.1', '+        version: 6.0.1', '+lockfileVersion: 9.1']) {
-    assert.equal(lockfileLinesOk([line]), false, line);
+const LOCK = (spec = 'workspace:*', link = '../auth-crypto', extra = '') => `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    devDependencies:
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  packages/nestjs-auth:
+    dependencies:
+      '@mik3dev/auth-crypto':
+        specifier: ${spec}
+        version: link:${link}
+      jose:
+        specifier: ^6.0.0
+        version: 6.0.1${extra}
+
+packages:
+
+  jose@6.0.1:
+    resolution: {integrity: sha512-x}
+`;
+
+test('lockfileChangeOk: identical, or only fixed-group importer specifier / link lines', () => {
+  assert.equal(lockfileChangeOk(LOCK(), LOCK()), true);
+  assert.equal(lockfileChangeOk(LOCK(), LOCK('workspace:^')), true);
+  assert.equal(lockfileChangeOk(LOCK(), LOCK('^1.0.0-alpha.1')), true);
+  assert.equal(lockfileChangeOk(LOCK('workspace:*', '../auth-crypto'), LOCK('workspace:*', '../auth-envelope')), true);
+});
+
+test('lockfileChangeOk refuses anything else', () => {
+  for (const [what, after] of [
+    ['a third-party specifier', LOCK().replace('specifier: ^6.0.0', 'specifier: ^6.0.2')],
+    ['a third-party version', LOCK().replace('version: 6.0.1', 'version: 6.0.2')],
+    ['an integrity outside importers', LOCK().replace('sha512-x', 'sha512-y')],
+    ['an added line', LOCK('workspace:*', '../auth-crypto', '\n      evil:\n        specifier: 1.0.0\n        version: 1.0.0')],
+    ['an internal specifier to another source', LOCK('npm:evil@1.0.0')],
+    ['an absolute link', LOCK('workspace:*', '/tmp/evil')],
+    ['a link out of the workspace', LOCK('workspace:*', '../../../evil')],
+    ['a link to another workspace dir', LOCK('workspace:*', '../../examples/auth-server')],
+    ['a link to a non-group package dir', LOCK('workspace:*', '../evil')],
+    ['a version that is not a link', LOCK().replace('version: link:../auth-crypto', 'version: 1.0.0-alpha.1')],
+    ['the lockfile version', LOCK().replace("lockfileVersion: '9.0'", "lockfileVersion: '9.1'")],
+  ]) {
+    assert.equal(lockfileChangeOk(LOCK(), after), false, what);
+  }
+  assert.equal(lockfileChangeOk(null, LOCK()), false);
+});
+
+test('changesetPathOk: delete consumed changesets, add / modify .changeset/pre/*.md, nothing else', () => {
+  for (const [status, path] of [['D', '.changeset/v1-revamp.md'], ['A', '.changeset/pre/v1-revamp.md'], ['M', '.changeset/pre/v1-revamp.md']]) {
+    assert.equal(changesetPathOk(status, path), true, `${status} ${path}`);
+  }
+  for (const [status, path] of [
+    ['M', '.changeset/config.json'],
+    ['A', '.changeset/evil.md'],
+    ['M', '.changeset/x.md'],
+    ['D', '.changeset/README.md'],
+    ['M', '.changeset/README.md'],
+    ['A', '.changeset/evil.json'],
+    ['A', '.changeset/pre/evil.json'],
+    ['A', '.changeset/pre/a/b.md'],
+    ['D', '.changeset/pre.json'],
+    ['A', '.changeset/pre.json'],
+  ]) {
+    assert.equal(changesetPathOk(status, path), false, `${status} ${path}`);
+  }
+});
+
+test('preStateChangeOk: mode and tag fixed, only changesets / initialVersions may change', () => {
+  const pre = (o = {}) => JSON.stringify({ mode: 'pre', tag: 'alpha', initialVersions: {}, changesets: [], ...o });
+  assert.equal(preStateChangeOk(pre(), pre({ changesets: ['v1-revamp'] })), true);
+  assert.equal(preStateChangeOk(pre(), pre({ initialVersions: { '@mik3dev/auth-crypto': '1.0.0-alpha.0' } })), true);
+  for (const after of [pre({ mode: 'exit' }), pre({ tag: 'beta' }), pre({ extra: 1 }), JSON.stringify({ mode: 'pre' }), '{nope', pre({ changesets: 'x' })]) {
+    assert.equal(preStateChangeOk(pre(), after), false, after);
   }
 });
 
 const files = (...entries) => entries.map(([status, path]) => ({ status, path }));
 const deps = (over = {}) => ({
-  before: () => pkg('1.0.0-alpha.0'),
-  after: () => pkg('1.0.0-alpha.1'),
-  lockLines: () => [],
+  before: (p) => (p === 'pnpm-lock.yaml' ? LOCK() : p === '.changeset/pre.json' ? '{"mode":"pre","tag":"alpha"}' : pkg('1.0.0-alpha.0')),
+  after: (p) => (p === 'pnpm-lock.yaml' ? LOCK('workspace:^') : p === '.changeset/pre.json' ? '{"mode":"pre","tag":"alpha","changesets":["a"]}' : pkg('1.0.0-alpha.1')),
   ...over,
 });
 
@@ -92,7 +163,9 @@ test('checkVersionPr refuses any other path, and deleted manifests or CHANGELOGs
 
 test('checkVersionPr refuses a manifest or lockfile change beyond versions', () => {
   assert.ok(checkVersionPr(files(['M', 'packages/nestjs-auth/package.json']), deps({ after: () => pkg('1.0.0-alpha.1', { main: 'x.js' }) })).length > 0);
-  assert.ok(checkVersionPr(files(['M', 'pnpm-lock.yaml']), deps({ lockLines: () => ['+  evil@1.0.0:'] })).length > 0);
+  assert.ok(checkVersionPr(files(['M', 'pnpm-lock.yaml']), deps({ after: () => LOCK().replace('version: 6.0.1', 'version: 6.0.2') })).length > 0);
+  assert.ok(checkVersionPr(files(['M', '.changeset/pre.json']), deps({ after: () => '{"mode":"exit","tag":"alpha"}' })).length > 0);
+  assert.ok(checkVersionPr(files(['M', '.changeset/config.json']), deps()).length > 0);
 });
 
 test('check-version-pr CLI: usage, a release-shaped diff passes and a source change fails (real git)', () => {
@@ -138,5 +211,62 @@ test('check-version-pr CLI: usage, a release-shaped diff passes and a source cha
     assert.equal(r.stderr.trim(), 'check-version-pr: could not diff the PR');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** The `run: |` body of ci.yml's version-pr job, dedented. */
+function ciStep() {
+  const lines = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').split('\n');
+  const job = lines.findIndex((l) => /^ {2}version-pr:\s*$/.test(l));
+  const start = lines.findIndex((l, i) => i > job && /^ {6}- run: \|\s*$/.test(l));
+  const body = [];
+  for (const l of lines.slice(start + 1)) {
+    if (l.trim() !== '' && !l.startsWith('          ')) break;
+    body.push(l.slice(10));
+  }
+  return body.join('\n');
+}
+
+test('ci.yml version-pr step runs the base revision copy and fails closed without one (real git)', () => {
+  const real = readFileSync(new URL('./check-version-pr.mjs', import.meta.url), 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'version-pr-ci-'));
+  const tmp = mkdtempSync(join(tmpdir(), 'version-pr-tmp-'));
+  const git = (...args) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const commit = (msg) => {
+    git('add', '-A');
+    git('commit', '-q', '-m', msg);
+    return git('rev-parse', 'HEAD');
+  };
+  const step = (base, head) =>
+    spawnSync('bash', ['-c', ciStep()], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, BASE_SHA: base, HEAD_SHA: head, RUNNER_TEMP: tmp } });
+  try {
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'test');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'commit.gpgsign', 'false');
+    mkdirSync(join(dir, 'packages', 'nestjs-auth', 'src'), { recursive: true });
+    writeFileSync(join(dir, 'packages', 'nestjs-auth', 'src', 'index.ts'), 'export {};\n');
+    const bare = commit('no script');
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts', 'check-version-pr.mjs'), real);
+    const base = commit('script');
+    // the PR rewrites the check to always pass and sneaks in a source change
+    writeFileSync(join(dir, 'scripts', 'check-version-pr.mjs'), 'process.exit(0);\n');
+    writeFileSync(join(dir, 'packages', 'nestjs-auth', 'src', 'index.ts'), 'export const evil = 1;\n');
+    const head = commit('sneak');
+
+    let r = step(base, head);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /not allowed in a Version Packages PR/);
+    r = step(bare, head);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /missing on the base revision/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
