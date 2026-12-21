@@ -114,11 +114,17 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # tsdown (pnpm build) needs ^24.11.0; the runtime floor 24.7.0 is the runtime-floor job's.
+          # tsdown (pnpm build) needs ^24.11.0: build on 24, then test on the examples' 24.7.0 floor.
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:examples
+      - run: pnpm build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.7.0
+      - run: node --version
+      # The in-memory run, whatever the job env holds (same as `pnpm test:examples` minus the build).
+      - run: env -u DATABASE_URL -u REVOCATION_DATABASE_URL -u RESOURCE_API_DB_ROLE -u RESOURCE_API_DB_PASSWORD pnpm run test:examples:run
 
   # The same flows with the issuer and the resource server sharing a Postgres service.
   examples-pg:
@@ -149,11 +155,16 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # tsdown (pnpm build) needs ^24.11.0; the runtime floor 24.7.0 is the runtime-floor job's.
+          # tsdown (pnpm build) needs ^24.11.0: build on 24, then test on the examples' 24.7.0 floor.
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:examples:pg
+      - run: pnpm build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.7.0
+      - run: node --version
+      - run: pnpm run test:examples:run
 
   audit:
     runs-on: ubuntu-latest
