@@ -1,5 +1,11 @@
 # @mik3dev/auth-crypto
 
+## 1.0.0-alpha.2
+
+### Patch Changes
+
+- b7c729c: Update jose to 6.3.1.
+
 ## 1.0.0-alpha.1
 
 ### Patch Changes
