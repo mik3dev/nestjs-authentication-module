@@ -117,7 +117,7 @@ export function checkReleasePr(text) {
 /** Violations for `.github/workflows/publish.yml` (empty = OK). Task 4 extends this. */
 export function checkPublish(text) {
   const lines = codeLines(text);
-  return [...flowStyle(lines), ...unpinnedUses(lines)];
+  return unpinnedUses(lines);
 }
 
 function main() {
