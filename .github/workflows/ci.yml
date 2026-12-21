@@ -188,6 +188,25 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
 
+  # The Version Packages PR (changeset-release/*) may only change versions, internal ranges, CHANGELOGs,
+  # .changeset/ and workspace lockfile lines. It gets CI only after a close + reopen (docs/RELEASING.md §6).
+  version-pr:
+    name: Version Packages PR shape
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'changeset-release/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/check-version-pr.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   audit:
     runs-on: ubuntu-latest
     steps:
