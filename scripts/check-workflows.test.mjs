@@ -4,7 +4,13 @@ import { checkBaseline, checkCodeql, checkDocs, checkPublish, checkReleasePr } f
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
-const releasePr = ({ on, perms = '', uses = `changesets/action@${SHA} # v2.1.2`, extra = '' } = {}) => `name: Release PR
+const CO = (indent = '      ') => `${indent}- uses: actions/checkout@${SHA} # v7.0.1\n${indent}  with:\n${indent}    persist-credentials: false`;
+
+const RP_NODE = `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          package-manager-cache: false`;
+const RP_INPUTS =
+  '          version-script: pnpm version-packages\n          pr-title: "chore(release): version packages"\n          commit-message: "chore(release): version packages"';
+
+const releasePr = ({ on, perms = '', uses = `changesets/action@${SHA} # v2.1.2`, extra = '', node = RP_NODE, checkout = CO(), inputs = RP_INPUTS } = {}) => `name: Release PR
 
 ${on ?? 'on:\n  push:\n    branches: [main]'}
 
@@ -18,10 +24,13 @@ jobs:
       contents: write
       pull-requests: write${perms}
     steps:
-      - uses: actions/checkout@${SHA} # v7.0.1
+${checkout}
+      - uses: pnpm/action-setup@${SHA} # v6.1.1
+${node}
+      - run: pnpm install --frozen-lockfile
       - uses: ${uses}
         with:
-          version: pnpm version-packages${extra}
+${inputs}${extra}
 `;
 
 test('checkReleasePr accepts a valid workflow', () => {
@@ -68,7 +77,7 @@ const base = releasePr();
 bad('flow-style job permissions with id-token', base.replace(/ {4}permissions:\n {6}contents: write\n {6}pull-requests: write/, '    permissions: { contents: write, pull-requests: write, id-token: write }'));
 bad('flow-style top-level permissions with id-token', base.replace('permissions:\n  contents: read', 'permissions: { contents: read, id-token: write }'));
 bad('quoted id-token key', releasePr({ perms: '\n      "id-token": write' }));
-bad('flow-style with publish', base.replace('with:\n          version: pnpm version-packages', 'with: { version: pnpm version-packages, publish: pnpm release }'));
+bad('flow-style with publish', base.replace(`with:\n${RP_INPUTS}`, 'with: { version-script: pnpm version-packages, publish-script: pnpm release }'));
 bad('quoted publish key', releasePr({ extra: '\n          "publish": pnpm release' }));
 bad('write-all permissions', base.replace('permissions:\n  contents: read', 'permissions: write-all'));
 bad('read-all permissions', base.replace('permissions:\n  contents: read', 'permissions: read-all'));
@@ -89,17 +98,15 @@ test('checkPublish rejects flow-style uses', () => {
   assert.ok(checkPublish('steps:\n  - { uses: actions/checkout@v4 }\n').length > 0);
 });
 
-test('checkReleasePr accepts [[ ]] and { } inside a run block', () => {
+test('checkReleasePr accepts [[ ]] and { } inside a run block (no flow-style violation)', () => {
   const run = `\n      - run: |\n          if [[ -n "\${X}" ]]; then echo { a }; fi\n      - run: echo [x] {y}`;
-  assert.deepEqual(checkReleasePr(base.replace('    steps:', `    steps:${run}`)), []);
+  assert.deepEqual(checkReleasePr(base.replace('    steps:', `    steps:${run}`)).filter((v) => /flow-style/.test(v)), []);
 });
 
 bad('uses value folded onto the next line', base.replace(`      - uses: actions/checkout@${SHA} # v7.0.1`, '      - uses:\n          actions/checkout@v4'));
 bad('uses value as a block scalar', base.replace(`      - uses: actions/checkout@${SHA} # v7.0.1`, '      - uses: >-\n          actions/checkout@v4'));
 
 // --- publish.yml ---
-
-const CO = (indent = '      ') => `${indent}- uses: actions/checkout@${SHA} # v7.0.1\n${indent}  with:\n${indent}    persist-credentials: false`;
 
 const publishYml = ({
   on = 'on:\n  workflow_dispatch:',
@@ -137,7 +144,9 @@ ${gatePerms}
 ${gateCheckout}
       - run: pnpm install --frozen-lockfile
       - run: node scripts/publish.mjs --dry-run
-      - run: pnpm test${gateExtra}
+      - run: pnpm test
+      - run: node scripts/check-workflows.mjs
+      - run: node scripts/check-docs-hygiene.mjs${gateExtra}
       - run: node scripts/publish.mjs --pack-only "$RUNNER_TEMP/release"
       - uses: actions/upload-artifact@${SHA} # v7.0.2
         with:
@@ -278,9 +287,6 @@ for (const dir of ['/tmp/release', '../release', 'a/../../b', '"$RUNNER_TEMP/../
   badPub(`--publish-dir ${dir}`, publishYml({ pubRun: `      - run: node scripts/publish.mjs --publish-dir ${dir}` }));
 }
 badPub('a download path with ..', publishYml().replace('          path: ${{ runner.temp }}/release\n      - run: npm', '          path: ${{ runner.temp }}/../x\n      - run: npm'));
-test('checkPublish accepts a relative --publish-dir', () => {
-  assert.deepEqual(checkPublish(publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir release' })), []);
-});
 
 // --- docs.yml ---
 
@@ -602,4 +608,100 @@ test('checkBaseline rejects npm credentials and non-GITHUB_TOKEN secrets', () =>
 test('checkBaseline requires a top-level permissions block', () => {
   assert.ok(checkBaseline(baseline({ perms: '' }), 'ci.yml').length > 0);
   assert.ok(checkBaseline(baseline({ perms: '', jobExtra: '\n    permissions:\n      contents: read' }), 'ci.yml').length > 0);
+});
+
+// --- phase 7c review fixes ---
+
+// C1 / H2: changesets/action v2 input names, exact `with:` allowlist, no publish input, no token env.
+for (const [what, inputs] of [
+  ['the v1 version input', '          version: pnpm version-packages'],
+  ['the v1 title input', RP_INPUTS.replace('pr-title:', 'title:')],
+  ['the v1 commit input', RP_INPUTS.replace('commit-message:', 'commit:')],
+  ['a publish-script input', `${RP_INPUTS}\n          publish-script: node scripts/anything.mjs`],
+  ['a publish input', `${RP_INPUTS}\n          publish: node scripts/anything.mjs`],
+  ['a github-token input', `${RP_INPUTS}\n          github-token: \${{ github.token }}`],
+  ['another version-script', RP_INPUTS.replace('pnpm version-packages', 'node evil.mjs')],
+  ['an expression in pr-title', RP_INPUTS.replace('"chore(release): version packages"', '${{ github.event.head_commit.message }}')],
+  ['a missing commit-message', RP_INPUTS.split('\n').slice(0, 2).join('\n')],
+]) {
+  bad(what, releasePr({ inputs }));
+}
+test('checkReleasePr names the publish-script input explicitly', () => {
+  const v = checkReleasePr(releasePr({ inputs: `${RP_INPUTS}\n          publish-script: node scripts/x.mjs` }));
+  assert.ok(v.some((m) => /publish(?:-script)? input/.test(m)), v.join('\n'));
+});
+bad('a GITHUB_TOKEN env on the changesets step', releasePr({ extra: '\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}' }));
+// L9: the action pushes through the GitHub API (push-with-git-cli false): no persisted git credentials.
+bad('a checkout with persisted credentials', releasePr({ checkout: `      - uses: actions/checkout@${SHA} # v7.0.1` }));
+// L2 (security): no pnpm cache in the job holding a write token.
+bad('a pnpm cache on setup-node', releasePr({ node: `      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          cache: pnpm` }));
+bad('an extra step', releasePr({ extra: '\n      - run: echo hi' }));
+bad('an extra job key', base.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    env:\n      X: y\n'));
+
+// M3: a step name and a quoted run on the gate's publish.mjs steps are fine; other modes are not.
+test('checkPublish accepts a named and a quoted publish.mjs step in the gate', () => {
+  const text = publishYml()
+    .replace('      - run: node scripts/publish.mjs --dry-run', '      - name: Dry run\n        run: node scripts/publish.mjs --dry-run')
+    .replace('      - run: node scripts/publish.mjs --pack-only "$RUNNER_TEMP/release"', "      - run: 'node scripts/publish.mjs --pack-only \"$RUNNER_TEMP/release\"'");
+  assert.deepEqual(checkPublish(text), []);
+});
+test('checkPublish explains a bad gate publish.mjs step', () => {
+  const v = checkPublish(publishYml({ gateExtra: '\n      - name: x\n        run: node scripts/publish.mjs --publish-dir x' }));
+  assert.ok(v.some((m) => /gate job may run publish\.mjs only/.test(m)), v.join('\n'));
+});
+badPub('publish.mjs inside a gate run block', publishYml({ gateExtra: '\n      - run: |\n          node scripts/publish.mjs --dry-run\n          node scripts/publish.mjs --publish-dir x' }));
+// L2 (security): the gate produces the published bytes: no dependency cache.
+badPub('a pnpm cache in the gate', publishYml({ gateExtra: `\n      - uses: actions/setup-node@${SHA} # v7.2.0\n        with:\n          node-version: 24\n          cache: pnpm` }));
+badPub('actions/cache in the gate', publishYml({ gateExtra: `\n      - uses: actions/cache@${SHA} # v4\n        with:\n          path: x\n          key: y` }));
+// L11: the gate runs check-workflows and check-docs-hygiene.
+badPub('a gate without check-docs-hygiene', publishYml().replace('      - run: node scripts/check-docs-hygiene.mjs\n', ''));
+badPub('a gate without check-workflows', publishYml().replace('      - run: node scripts/check-workflows.mjs\n', ''));
+// L4: --publish-dir must be the download-artifact path.
+badPub('a publish-dir that is not the download path', publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir "$RUNNER_TEMP/other"' }));
+badPub('a cwd publish-dir with a runner.temp download path', publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir release' }));
+test('checkPublish accepts ${RUNNER_TEMP} and a matching relative path', () => {
+  assert.deepEqual(checkPublish(publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir "${RUNNER_TEMP}/release"' })), []);
+  const rel = publishYml({ pubRun: '      - run: node scripts/publish.mjs --publish-dir release' }).replace(
+    '          name: release-tarballs\n          path: ${{ runner.temp }}/release\n      - run: npm',
+    '          name: release-tarballs\n          path: release\n      - run: npm',
+  );
+  assert.deepEqual(checkPublish(rel), []);
+});
+
+// L2: the bare word "secrets" in a comment or a step name is not a secret use; expressions and secrets: are.
+test('checkBaseline ignores the word secrets outside expressions', () => {
+  for (const step of [
+    '      - run: node scripts/check-docs-hygiene.mjs # emails / secrets',
+    '      - name: Scan for secrets\n        run: echo ok',
+    '      - run: pnpm --filter auth-server dev:secrets',
+  ]) {
+    assert.deepEqual(checkBaseline(baseline({ step }), 'ci.yml'), [], step);
+  }
+});
+test('checkBaseline still rejects secret expressions and secrets: keys', () => {
+  for (const step of [
+    '      - run: echo\n        env:\n          T: ${{ secrets.OTHER }} # c',
+    "      - run: echo\n        env:\n          T: ${{ secrets['OTHER'] }}",
+    '      - run: echo\n        env:\n          T: ${{ toJSON(secrets) }}',
+    '      - run: echo ${{ secrets.OTHER }}',
+    '      - uses: ./x\n        secrets: inherit',
+  ]) {
+    assert.ok(checkBaseline(baseline({ step }), 'ci.yml').some((m) => /secrets\.GITHUB_TOKEN/.test(m)), step);
+  }
+});
+// L3: only publish.yml may run publish.mjs --publish-dir / --pack-only.
+test('checkBaseline rejects publish.mjs --publish-dir and --pack-only outside publish.yml', () => {
+  for (const cmd of ['node scripts/publish.mjs --publish-dir x', 'node scripts/publish.mjs --pack-only "$RUNNER_TEMP/r"']) {
+    assert.ok(checkBaseline(baseline({ step: `      - run: ${cmd}` }), 'ci.yml').length > 0, cmd);
+    assert.deepEqual(checkBaseline(baseline({ step: `      - run: ${cmd}` }), 'publish.yml'), [], cmd);
+  }
+});
+// L1: one violation is reported once (the dedicated checks include the baseline).
+test('checkDocs reports an unpinned action once', () => {
+  const v = checkDocs(docsYml().replace(`actions/deploy-pages@${SHA}`, 'actions/deploy-pages@v5'));
+  assert.equal(v.filter((m) => /not pinned/.test(m)).length, 1, v.join('\n'));
+});
+test('checkReleasePr reports an npm credential once', () => {
+  const v = checkReleasePr(releasePr({ extra: '\n        env:\n          NPM_TOKEN: x' }));
+  assert.equal(v.filter((m) => /npm credential/.test(m)).length, 1, v.join('\n'));
 });

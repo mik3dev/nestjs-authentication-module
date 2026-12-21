@@ -24,10 +24,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # No dependency cache: this job produces the published bytes (a poisoned main-scoped cache would land in them).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       # Fails fast while a changeset is pending (Version Packages PR not merged), outside pre mode or when the
       # versions are off. No network.
@@ -37,6 +38,7 @@ jobs:
       - run: pnpm test
       - run: pnpm test:scripts
       - run: node scripts/check-workflows.mjs
+      - run: node scripts/check-docs-hygiene.mjs
       # build re-syncs the injected copies used by tests/compat-* (syncInjectedDepsAfterScripts)
       - run: pnpm build
       - run: pnpm --filter @mik3dev/auth-crypto check:package
