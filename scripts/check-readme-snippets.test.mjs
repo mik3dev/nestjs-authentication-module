@@ -48,12 +48,18 @@ describe('extractSnippets', () => {
   });
 
   it('rejects ts-like info strings it cannot typecheck', () => {
-    for (const info of ['tsx', 'mts', 'ts{1}', 'typescript2']) {
+    for (const info of ['tsx', 'mts', 'cts', 'ts{1}', 'typescript{1}']) {
       assert.throws(() => extractSnippets(`${fence}${info}\nx\n${fence}`), /unsupported ts-like info string/);
     }
   });
 
   it('ignores other languages', () => {
     assert.deepEqual(extractSnippets(`${fence}js\nx\n${fence}\n${fence}\ny\n${fence}`), []);
+  });
+
+  it('lets non-TypeScript languages that merely start with ts pass as non-ts', () => {
+    for (const info of ['tsconfig', 'tsv', 'typescript2']) {
+      assert.deepEqual(extractSnippets(`${fence}${info}\nx\n${fence}`), []);
+    }
   });
 });

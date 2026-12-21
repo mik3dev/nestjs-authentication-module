@@ -4,14 +4,16 @@
 //
 // Fences: three or more backticks or tildes (up to 3 spaces of indent); a block closes only on the same
 // character with at least the opener's length. The language is the first word of the info string,
-// lowercased, so `ts title="a.ts"` and `TS` work. `ts` and `typescript` are extracted; any other
-// info string that starts with `ts` / `mts` / `cts` / `typescript` (tsx, mts, `ts{1}`, ...) throws, since it would
-// otherwise be dropped unchecked. Every other language is ignored.
+// lowercased, so `ts title="a.ts"` and `TS` work. `ts` and `typescript` are extracted;
+// tsx, mts, cts, typescriptreact and `ts{1}`-style attached attributes throw, since they would otherwise
+// be dropped unchecked. Every other language (including ones that merely start with `ts`) is ignored.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKIP = '<!-- snippet:skip -->';
+// exact TypeScript variants it cannot typecheck, or `ts` / `typescript` with attached attributes (`ts{1}`)
+const UNSUPPORTED_TS = /^(tsx|mts|cts|typescriptreact|(ts|typescript)[{:=].*)$/;
 const OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 /** @returns {{ lang: string, code: string }[]} the `ts` blocks, in order, minus skipped ones */
@@ -33,7 +35,7 @@ export function extractSnippets(markdown) {
       if (match) {
         const info = match[2].trim();
         const lang = (info.split(/\s+/)[0] ?? '').toLowerCase();
-        if (/^(ts|mts|cts|typescript)/.test(lang) && lang !== 'ts' && lang !== 'typescript') {
+        if (UNSUPPORTED_TS.test(lang)) {
           throw new Error(`unsupported ts-like info string: ${info}`);
         }
         open = {
