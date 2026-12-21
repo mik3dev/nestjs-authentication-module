@@ -25,7 +25,9 @@ const PKG_DIRS = {
 };
 const ALPHA_LINE = /^1\.0\.0-alpha\.\d+$/;
 /** Leaving pre mode (1.0.0) needs a different dist-tag: change it here then (docs/RELEASING.md). */
-const DIST_TAG = 'alpha';
+// ponytail: alphas publish straight to `latest` (OIDC trusted publishing cannot run `npm dist-tag`); go back to
+// `alpha` for prereleases once a stable version owns `latest` (docs/RELEASING.md section 7).
+const DIST_TAG = 'latest';
 const NPM_FLOOR = [11, 5, 1];
 const PLAN_FILE = 'release-plan.json';
 const TARBALL_NAME = /^[A-Za-z0-9._-]+\.tgz$/;

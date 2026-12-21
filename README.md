@@ -39,7 +39,7 @@ Status: **alpha** (`1.0.0-alpha.N`, published under the `alpha` dist-tag). The A
 ## Install
 
 ```bash
-pnpm add @mik3dev/nestjs-auth@alpha
+pnpm add @mik3dev/nestjs-auth
 ```
 
 `@mik3dev/auth-password` and `@mik3dev/auth-envelope` are optional peers, needed only for the `/password` and `/envelope` subpaths.

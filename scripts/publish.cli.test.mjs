@@ -223,7 +223,7 @@ withFixture('cli: --publish-dir checks each version, then publishes in order wit
   for (const c of views) assert.ok(c.includes(REGISTRY) && c.includes('--ignore-scripts') && !c.includes('--prefer-online'), c.join(' '));
   const pubs = calls.filter((c) => c[0] === 'publish');
   assert.deepEqual(pubs.map((c) => c[1]), plan.map((p) => join(dir, p.file)));
-  for (const c of pubs) assert.deepEqual(c.slice(2), ['--provenance', '--access', 'public', '--tag', 'alpha', REGISTRY, '--@mik3dev:registry=https://registry.npmjs.org/', '--ignore-scripts']);
+  for (const c of pubs) assert.deepEqual(c.slice(2), ['--provenance', '--access', 'public', '--tag', 'latest', REGISTRY, '--@mik3dev:registry=https://registry.npmjs.org/', '--ignore-scripts']);
 });
 
 withFixture('cli: --publish-dir skips a version on npm with the same bytes and fails on other bytes', {}, (fx) => {

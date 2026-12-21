@@ -88,7 +88,7 @@ test('publishArgs: npm publish of the tarball with provenance, public access, th
     '--access',
     'public',
     '--tag',
-    'alpha',
+    'latest',
     '--registry=https://registry.npmjs.org/',
     '--@mik3dev:registry=https://registry.npmjs.org/',
     '--ignore-scripts',
