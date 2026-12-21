@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Guards the release workflows: line/regex checks on block-style YAML (stdlib only, no YAML parser).
 // Usage: node scripts/check-workflows.mjs
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -606,6 +606,39 @@ export function checkCodeql(text) {
   return out;
 }
 
+/** The only job per workflow file that may hold an `id-token` permission. */
+const ID_TOKEN_JOBS = { 'publish.yml': 'publish', 'docs.yml': 'deploy' };
+
+/** Violations for an `id-token` outside the one allowed job of this file. */
+function idTokenOutsideAllowed(lines, file) {
+  const total = lines.filter((l) => ID_TOKEN.test(l)).length;
+  const allowed = ID_TOKEN_JOBS[file];
+  const inJob = allowed ? (jobBlocks(lines).jobs.get(allowed) ?? []).filter((l) => ID_TOKEN.test(l)).length : 0;
+  return total > inJob ? [`${file}: id-token is allowed only in the ${allowed ?? 'publish / deploy'} job of publish.yml / docs.yml`] : [];
+}
+
+/** Violations for every `uses:` that is local (`./`), since a local action can run anything. */
+function localUses(lines) {
+  return lines.flatMap((l) => [...bare(l).matchAll(USES_KEY)].filter((m) => m[1].startsWith('./')).map((m) => `local action not allowed: ${m[1]}`));
+}
+
+/**
+ * Baseline for EVERY workflow file (ci.yml and any future one), on top of its own checks: full-SHA pins and no
+ * local actions, a top-level `permissions:` block, `id-token` only in publish.yml `publish` / docs.yml `deploy`,
+ * no publish / release command outside publish.yml, no npm credential and no secret but GITHUB_TOKEN.
+ */
+export function checkBaseline(text, file) {
+  const lines = codeLines(text);
+  const out = [...unpinnedUses(lines), ...localUses(lines), ...idTokenOutsideAllowed(lines, file)];
+  if (!lines.some((l) => /^permissions:/.test(l))) out.push(`${file}: top-level permissions block missing`);
+  if (file !== 'publish.yml' && lines.some((l) => PUBLISH_CMDS.some((re) => re.test(bare(l))))) {
+    out.push(`${file}: only publish.yml may run a publish or release command`);
+  }
+  if (lines.some((l) => NPM_CREDENTIAL.test(l))) out.push(`${file}: must not reference an npm credential`);
+  if (lines.some((l) => OTHER_SECRET.test(l))) out.push(`${file}: may only use secrets.GITHUB_TOKEN`);
+  return out;
+}
+
 function main() {
   const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
   const targets = [
@@ -615,6 +648,12 @@ function main() {
     ['codeql.yml', checkCodeql],
   ];
   let failed = false;
+  for (const file of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort()) {
+    for (const v of checkBaseline(readFileSync(join(dir, file), 'utf8'), file)) {
+      console.error(`${file}: ${v}`);
+      failed = true;
+    }
+  }
   for (const [file, check] of targets) {
     const path = join(dir, file);
     if (!existsSync(path)) {

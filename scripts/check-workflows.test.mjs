@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCodeql, checkDocs, checkPublish, checkReleasePr } from './check-workflows.mjs';
+import { checkBaseline, checkCodeql, checkDocs, checkPublish, checkReleasePr } from './check-workflows.mjs';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -548,4 +548,58 @@ badCq('a concurrency block with extra keys', codeqlYml().replace('\njobs:', '\n 
 test('checkCodeql accepts a step name: like checkPublish / checkDocs', () => {
   const analyze = `      - name: Analyze\n        uses: github/codeql-action/analyze@${SHA} # v4.39.6`;
   assert.deepEqual(checkCodeql(codeqlYml({ analyze })), []);
+});
+
+const baseline = ({ perms = 'permissions:\n  contents: read\n', jobExtra = '', step = `      - uses: actions/checkout@${SHA} # v7.0.1`, job = 'build' } = {}) => `name: x
+on:
+  push:
+    branches: [main]
+${perms}
+jobs:
+  ${job}:
+    runs-on: ubuntu-latest${jobExtra}
+    steps:
+${step}
+`;
+
+test('checkBaseline accepts a plain pinned workflow', () => {
+  assert.deepEqual(checkBaseline(baseline(), 'ci.yml'), []);
+});
+
+test('checkBaseline rejects unpinned and local actions in any file', () => {
+  assert.ok(checkBaseline(baseline({ step: '      - uses: actions/checkout@v4' }), 'ci.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ step: '      - uses: ./.github/actions/x' }), 'future.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ step: '      - uses: "actions/checkout@main"' }), 'future.yml').length > 0);
+});
+
+test('checkBaseline allows id-token only in publish.yml publish and docs.yml deploy', () => {
+  const tok = '\n    permissions:\n      id-token: write';
+  assert.deepEqual(checkBaseline(baseline({ job: 'publish', jobExtra: tok }), 'publish.yml'), []);
+  assert.deepEqual(checkBaseline(baseline({ job: 'deploy', jobExtra: tok }), 'docs.yml'), []);
+  assert.ok(checkBaseline(baseline({ job: 'build', jobExtra: tok }), 'ci.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ job: 'build', jobExtra: tok }), 'publish.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ job: 'publish', jobExtra: tok }), 'docs.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ perms: 'permissions:\n  id-token: write\n' }), 'publish.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ job: 'build', jobExtra: '\n    permissions: { id-token: write }' }), 'ci.yml').length > 0);
+});
+
+test('checkBaseline rejects publish commands outside publish.yml, also in a block scalar', () => {
+  for (const cmd of ['npm publish', 'pnpm publish --tag x', 'pnpm release', 'npx changeset publish', 'yarn npm publish']) {
+    assert.ok(checkBaseline(baseline({ step: `      - run: ${cmd}` }), 'ci.yml').length > 0, cmd);
+    assert.ok(checkBaseline(baseline({ step: `      - run: |\n          echo hi\n          ${cmd}` }), 'ci.yml').length > 0, cmd);
+  }
+  assert.deepEqual(checkBaseline(baseline({ step: '      - run: node scripts/publish.mjs --dry-run' }), 'ci.yml'), []);
+  assert.deepEqual(checkBaseline(baseline({ step: '      - run: npm publish x.tgz' }), 'publish.yml'), []);
+});
+
+test('checkBaseline rejects npm credentials and non-GITHUB_TOKEN secrets', () => {
+  assert.ok(checkBaseline(baseline({ step: '      - run: echo\n        env:\n          NODE_AUTH_TOKEN: x' }), 'ci.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ step: '      - run: echo\n        env:\n          T: ${{ secrets.NPM_TOKEN }}' }), 'ci.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ step: '      - run: echo\n        env:\n          T: ${{ secrets.OTHER }}' }), 'future.yml').length > 0);
+  assert.deepEqual(checkBaseline(baseline({ step: '      - run: echo\n        env:\n          T: ${{ secrets.GITHUB_TOKEN }}' }), 'ci.yml'), []);
+});
+
+test('checkBaseline requires a top-level permissions block', () => {
+  assert.ok(checkBaseline(baseline({ perms: '' }), 'ci.yml').length > 0);
+  assert.ok(checkBaseline(baseline({ perms: '', jobExtra: '\n    permissions:\n      contents: read' }), 'ci.yml').length > 0);
 });
