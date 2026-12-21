@@ -2,16 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PUBLISH_ORDER,
+  changesetReleaseCount,
+  checkPublishConfig,
   npmVersionOk,
   parseArgs,
   parseViewResult,
   pendingChangesets,
   planPublish,
   publishArgs,
+  registryEnvProblem,
   releaseGuard,
   runDryRun,
   runPackOnly,
   runPublishDir,
+  viewArgs,
 } from './publish.mjs';
 
 const at = (version, over = {}) => PUBLISH_ORDER.map((name) => ({ name, version: over[name] ?? version }));
@@ -76,8 +80,19 @@ test('parseViewResult: printed version = published, empty = not, E404 = not, oth
   assert.throws(() => parseViewResult({ status: 0, stdout: '9.9.9\n', stderr: '' }, '1.0.0-alpha.1'), /npm view failed/);
 });
 
-test('publishArgs: npm publish of the tarball with provenance, public access and the alpha tag', () => {
-  assert.deepEqual(publishArgs('/t/x.tgz'), ['publish', '/t/x.tgz', '--provenance', '--access', 'public', '--tag', 'alpha']);
+test('publishArgs: npm publish of the tarball with provenance, public access, the alpha tag, a pinned registry, no scripts', () => {
+  assert.deepEqual(publishArgs('/t/x.tgz'), [
+    'publish',
+    '/t/x.tgz',
+    '--provenance',
+    '--access',
+    'public',
+    '--tag',
+    'alpha',
+    '--registry=https://registry.npmjs.org/',
+    '--@mik3dev:registry=https://registry.npmjs.org/',
+    '--ignore-scripts',
+  ]);
 });
 
 test('npmVersionOk needs npm >= 11.5.1', () => {
@@ -146,7 +161,7 @@ function packFakes(over = {}) {
         calls.push(['pack', name]);
         return `${name.replace('@mik3dev/', '')}.tgz`;
       },
-      manifestOf: (file) => ({ name: `@mik3dev/${file.replace('.tgz', '')}`, version: '1.0.0-alpha.1', dependencies: {} }),
+      manifestOf: (file) => ({ name: `@mik3dev/${file.replace('.tgz', '')}`, version: '1.0.0-alpha.1', dependencies: {}, publishConfig: { access: 'public', provenance: true } }),
       hash: (file) => `sha-${file}`,
       writePlan: (plan) => calls.push(['writePlan', plan]),
       log,
@@ -212,6 +227,8 @@ function pubFakes(over = {}) {
       hash: (file) => `sha-${file}`,
       published: none,
       publish: (file) => calls.push(['publish', file]),
+      sri: (file) => `sha512-${file}`,
+      integrity: (name) => `sha512-${name.replace('@mik3dev/', '')}.tgz`,
       log,
       ...over,
     },
@@ -329,4 +346,145 @@ test('runPublishDir fails when the fresh read itself fails', () => {
     },
   });
   assert.equal(runPublishDir(deps), 1);
+});
+
+// --- phase 7c review fixes ---
+
+const EMPTY = '---\n---\n';
+const ONE = "---\n'@mik3dev/auth-crypto': patch\n---\n\nFix.\n";
+const FOUR = `---\n${PUBLISH_ORDER.map((n) => `"${n}": minor`).join('\n')}\n---\n\nText.\n`;
+
+test('changesetReleaseCount reads the front matter strictly', () => {
+  assert.equal(changesetReleaseCount(EMPTY), 0);
+  assert.equal(changesetReleaseCount('---\r\n---\r\n'), 0);
+  assert.equal(changesetReleaseCount('---\n\n---\n\nNo release.\n'), 0);
+  assert.equal(changesetReleaseCount(ONE), 1);
+  assert.equal(changesetReleaseCount(FOUR), 4);
+  assert.equal(changesetReleaseCount('---\n@mik3dev/auth-crypto: major\n---\n'), 1);
+  for (const bad of ['', 'no front matter', '---\n', '---\nx: patch\n', "---\n'@mik3dev/auth-crypto': huge\n---\n", '---\n# c\n---\n', '---\nfoo\n---\n', ' ---\n---\n', null, 7]) {
+    assert.equal(changesetReleaseCount(bad), null, String(bad));
+  }
+});
+
+test('pendingChangesets drops empty changesets only when their text is read', () => {
+  const texts = { '.changeset/empty.md': EMPTY, '.changeset/one.md': ONE, '.changeset/bad.md': 'garbage' };
+  const files = ['.changeset/README.md', ...Object.keys(texts)];
+  assert.deepEqual(pendingChangesets(files, (f) => texts[f]), ['.changeset/one.md', '.changeset/bad.md']);
+  // no reader, or a reader that throws: every changeset counts (fail closed)
+  assert.deepEqual(pendingChangesets(files), Object.keys(texts));
+  assert.deepEqual(
+    pendingChangesets(files, () => {
+      throw new Error('EACCES');
+    }),
+    Object.keys(texts),
+  );
+});
+
+test('releaseGuard passes with only empty changesets and refuses a non-empty one', () => {
+  const readChangeset = (f) => (f === '.changeset/empty.md' ? EMPTY : ONE);
+  assert.deepEqual(releaseGuard(base({ changesetFiles: [...CLEAN, '.changeset/empty.md'], readChangeset })), at('1.0.0-alpha.1'));
+  assert.throws(() => releaseGuard(base({ changesetFiles: [...CLEAN, '.changeset/empty.md', '.changeset/one.md'], readChangeset })), /pending changesets.*one\.md/);
+});
+
+test('viewArgs pins the registry, never runs scripts and adds --prefer-online on the recheck', () => {
+  const pin = ['--registry=https://registry.npmjs.org/', '--@mik3dev:registry=https://registry.npmjs.org/', '--ignore-scripts'];
+  assert.deepEqual(viewArgs('@mik3dev/auth-crypto', '1.0.0-alpha.1', 'version'), ['view', '@mik3dev/auth-crypto@1.0.0-alpha.1', 'version', ...pin]);
+  assert.deepEqual(viewArgs('@mik3dev/auth-crypto', '1.0.0-alpha.1', 'dist.integrity', true), [
+    'view',
+    '@mik3dev/auth-crypto@1.0.0-alpha.1',
+    'dist.integrity',
+    ...pin,
+    '--prefer-online',
+  ]);
+});
+
+test('registryEnvProblem refuses a registry override in the environment', () => {
+  assert.equal(registryEnvProblem({ PATH: '/bin' }), null);
+  assert.equal(registryEnvProblem({ npm_config_registry: 'https://registry.npmjs.org/' }), null);
+  assert.equal(registryEnvProblem({ NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org' }), null);
+  for (const env of [
+    { npm_config_registry: 'https://evil.example/' },
+    { NPM_CONFIG_REGISTRY: 'http://registry.npmjs.org/' },
+    { 'npm_config_@mik3dev:registry': 'https://evil.example/' },
+    { 'NPM_CONFIG_@MIK3DEV:REGISTRY': 'https://evil.example/' },
+    { npm_config_registry: '' },
+  ]) {
+    assert.match(registryEnvProblem(env) ?? '', /registry/, JSON.stringify(Object.keys(env)));
+  }
+});
+
+refuses('a registry override in the environment', { env: { GITHUB_ACTIONS: 'true', npm_config_registry: 'https://evil.example/' } });
+
+test('checkPublishConfig allows only access + provenance: true and no publish lifecycle scripts', () => {
+  assert.equal(checkPublishConfig({ publishConfig: { access: 'public', provenance: true } }), null);
+  assert.equal(checkPublishConfig({ publishConfig: { provenance: true }, scripts: { build: 'x', test: 'y' } }), null);
+  for (const m of [
+    {},
+    { publishConfig: null },
+    { publishConfig: { access: 'public' } },
+    { publishConfig: { access: 'public', provenance: false } },
+    { publishConfig: { access: 'public', provenance: 'true' } },
+    { publishConfig: { access: 'restricted', provenance: true } },
+    { publishConfig: { access: 'public', provenance: true, registry: 'https://evil.example/' } },
+    { publishConfig: { access: 'public', provenance: true, tag: 'latest' } },
+    { publishConfig: { provenance: true }, scripts: { prepublishOnly: 'x' } },
+    { publishConfig: { provenance: true }, scripts: { publish: 'x' } },
+    { publishConfig: { provenance: true }, scripts: { postpublish: 'x' } },
+    { publishConfig: { provenance: true }, scripts: { prepublish: 'x' } },
+  ]) {
+    assert.ok(checkPublishConfig(m), JSON.stringify(m));
+  }
+});
+
+test('runPackOnly refuses a packed manifest with a bad publishConfig', () => {
+  const { deps, calls } = packFakes({
+    manifestOf: (file) => ({ name: `@mik3dev/${file.replace('.tgz', '')}`, version: '1.0.0-alpha.1', publishConfig: { access: 'public', provenance: true, registry: 'https://evil.example/' } }),
+  });
+  assert.equal(runPackOnly(deps), 1);
+  assert.equal(calls.some(([k]) => k === 'writePlan'), false);
+});
+
+const SRI = (file) => `sha512-${file}`;
+
+test('runPublishDir skips a published version only when the registry integrity matches the tarball', () => {
+  const { deps, calls } = pubFakes({ published: (name) => name === '@mik3dev/auth-crypto', sri: SRI, integrity: (name) => SRI(`${name.replace('@mik3dev/', '')}.tgz`) });
+  assert.equal(runPublishDir(deps), 0);
+  assert.deepEqual(calls.map(([, f]) => f), ['auth-password.tgz', 'auth-envelope.tgz', 'nestjs-auth.tgz']);
+});
+
+test('runPublishDir fails when a published version has other contents, and publishes nothing', () => {
+  const { deps, calls, logs } = pubFakes({ published: (name) => name === '@mik3dev/auth-crypto', sri: SRI, integrity: () => 'sha512-other' });
+  assert.equal(runPublishDir(deps), 1);
+  assert.deepEqual(calls, []);
+  assert.ok(logs.some((l) => /different contents/.test(l)), logs.join('\n'));
+});
+
+test('runPublishDir fails when the integrity read fails', () => {
+  const { deps, calls } = pubFakes({
+    published: (name) => name === '@mik3dev/auth-crypto',
+    sri: SRI,
+    integrity: () => {
+      throw new Error('npm view failed');
+    },
+  });
+  assert.equal(runPublishDir(deps), 1);
+  assert.deepEqual(calls, []);
+});
+
+test('runPublishDir fails when a version that landed after a publish error has other contents', () => {
+  const fresh = [];
+  const { deps, logs } = pubFakes({
+    published: (name, _v, preferOnline) => name === '@mik3dev/auth-password' && preferOnline === true,
+    publish: (file) => {
+      if (file === 'auth-password.tgz') throw new Error('E403');
+    },
+    sri: SRI,
+    integrity: (_n, _v, preferOnline) => {
+      fresh.push(preferOnline === true);
+      return 'sha512-other';
+    },
+  });
+  assert.equal(runPublishDir(deps), 1);
+  assert.deepEqual(fresh, [true]);
+  assert.ok(logs.some((l) => /different contents/.test(l)), logs.join('\n'));
 });
