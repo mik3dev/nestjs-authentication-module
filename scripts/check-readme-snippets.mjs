@@ -1,30 +1,49 @@
-// Extracts the fenced `ts` blocks of a markdown file into tests/readme-snippets/src/snippet-<n>.ts
+// Extracts the fenced TypeScript blocks of a markdown file into tests/readme-snippets/src/snippet-<n>.ts
 // so `tsc --noEmit` typechecks them against the built dist. A block preceded by
 // `<!-- snippet:skip -->` is left out. Usage: node scripts/check-readme-snippets.mjs <markdown>
+//
+// Fences: three or more backticks or tildes (up to 3 spaces of indent); a block closes only on the same
+// character with at least the opener's length. The language is the first word of the info string,
+// lowercased, so `ts title="a.ts"` and `TS` work. `ts` and `typescript` are extracted; any other
+// info string that starts with `ts` / `mts` / `cts` / `typescript` (tsx, mts, `ts{1}`, ...) throws, since it would
+// otherwise be dropped unchecked. Every other language is ignored.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKIP = '<!-- snippet:skip -->';
-const FENCE = /^```(\S*)\s*$/;
+const OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 /** @returns {{ lang: string, code: string }[]} the `ts` blocks, in order, minus skipped ones */
 export function extractSnippets(markdown) {
-  const lines = markdown.split('\n');
   const snippets = [];
   let open = null;
   let previous = '';
-  for (const line of lines) {
+  for (const line of markdown.split(/\r?\n/)) {
     if (open) {
-      if (line.trimEnd() === '```') {
-        if (open.lang === 'ts' && !open.skip) snippets.push({ lang: 'ts', code: open.lines.map(l => `${l}\n`).join('') });
+      const closer = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (closer && closer[1][0] === open.char && closer[1].length >= open.length) {
+        if (open.ts && !open.skip) snippets.push({ lang: 'ts', code: open.lines.map(l => `${l}\n`).join('') });
         open = null;
       } else {
         open.lines.push(line);
       }
     } else {
-      const match = FENCE.exec(line);
-      if (match) open = { lang: match[1], skip: previous === SKIP, lines: [] };
+      const match = OPEN.exec(line);
+      if (match) {
+        const info = match[2].trim();
+        const lang = (info.split(/\s+/)[0] ?? '').toLowerCase();
+        if (/^(ts|mts|cts|typescript)/.test(lang) && lang !== 'ts' && lang !== 'typescript') {
+          throw new Error(`unsupported ts-like info string: ${info}`);
+        }
+        open = {
+          char: match[1][0],
+          length: match[1].length,
+          ts: lang === 'ts' || lang === 'typescript',
+          skip: previous === SKIP,
+          lines: [],
+        };
+      }
     }
     if (line.trim() !== '') previous = line.trim();
   }
