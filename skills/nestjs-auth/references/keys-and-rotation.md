@@ -147,11 +147,12 @@ failing (like `RemoteJwks`, which drops its set after 1 hour):
 import { Logger } from '@nestjs/common';
 import { StaticKeyStore, type KeyInput, type KeyStore, type ManagedKey } from '@mik3dev/nestjs-auth';
 
-/** Your secret-manager read: the current key list (one active with a privateKey). */
-declare function loadKeyInputs(): Promise<KeyInput[]>;
+/** Your secret-manager read: the current key list (one active with a privateKey). Honour `signal`. */
+declare function loadKeyInputs(signal: AbortSignal): Promise<KeyInput[]>;
 
 const RELOAD_MS = 60_000; // at most one reload attempt per minute, also while nothing is loaded
 const MAX_STALE_MS = 3_600_000; // no successful reload for 1 h: drop the keys (fail closed)
+const LOAD_TIMEOUT_MS = 5_000; // a read that never settles must not hang boot or block reloads
 
 export class ReloadingKeyStore implements KeyStore {
   private readonly logger = new Logger(ReloadingKeyStore.name);
@@ -163,7 +164,12 @@ export class ReloadingKeyStore implements KeyStore {
   /** Never rejects: a failure keeps the previous set and logs a fixed message (no key material). */
   private async load(): Promise<void> {
     try {
-      this.store = await StaticKeyStore.create(await loadKeyInputs());
+      const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS);
+      const timedOut = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      // The race also ends a read that ignores the signal.
+      this.store = await StaticKeyStore.create(await Promise.race([loadKeyInputs(signal), timedOut]));
       this.loadedAt = Date.now();
     } catch {
       this.logger.warn('Key reload failed');
