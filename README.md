@@ -165,9 +165,9 @@ npx skills add mik3dev/nestjs-authentication-module
 # only Claude Code
 npx skills add mik3dev/nestjs-authentication-module -a claude-code
 
-# pin to a release tag that includes the skill (the first release after
-# v1.0.0-alpha.2 adds it) or to a full commit SHA
-npx skills add mik3dev/nestjs-authentication-module@<tag-or-sha>
+# pin to a release tag (v1.0.0-alpha.3 or later; earlier tags have no
+# skill) or to a full commit SHA
+npx skills add mik3dev/nestjs-authentication-module@v1.0.0-alpha.3
 ```
 
 For public repos the skills CLI sends install telemetry (source repo, skill names, agents) to skills.sh. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to turn it off.
