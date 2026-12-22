@@ -93,3 +93,11 @@ test('check-docs-hygiene scans from the repo root whatever the cwd', async () =>
   assert.equal(fromSub.status, 0, fromSub.stderr);
   assert.equal(fromSub.stdout, fromRoot.stdout);
 });
+
+test('isScanned covers skills markdown but not vendored dirs', () => {
+  for (const f of ['skills/nestjs-auth/SKILL.md', 'skills/nestjs-auth/references/issuer.md']) {
+    assert.equal(isScanned(f), true, f);
+  }
+  assert.equal(isScanned('skills/x/node_modules/a.md'), false);
+  assert.equal(isScanned('skills/nestjs-auth/script.mjs'), false);
+});

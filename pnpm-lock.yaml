@@ -722,6 +722,47 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  tests/skill-snippets:
+    dependencies:
+      '@mik3dev/auth-envelope':
+        specifier: workspace:*
+        version: link:../../packages/auth-envelope
+      '@mik3dev/auth-password':
+        specifier: workspace:*
+        version: link:../../packages/auth-password
+      '@mik3dev/nestjs-auth':
+        specifier: workspace:*
+        version: file:packages/nestjs-auth(@mik3dev/auth-envelope@file:packages/auth-envelope)(@mik3dev/auth-password@file:packages/auth-password)(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(@nestjs/websockets@12.6.3)
+      '@nestjs/common':
+        specifier: ^12.0.0
+        version: 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/core':
+        specifier: ^12.0.0
+        version: 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/websockets@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      reflect-metadata:
+        specifier: ^0.2.2
+        version: 0.2.2
+      rxjs:
+        specifier: ^7.8.0
+        version: 7.8.2
+    dependenciesMeta:
+      '@mik3dev/auth-envelope':
+        injected: true
+      '@mik3dev/auth-password':
+        injected: true
+      '@mik3dev/nestjs-auth':
+        injected: true
+    devDependencies:
+      '@nestjs/websockets':
+        specifier: ^12.0.0
+        version: 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.5
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
 packages:
 
   '@andrewbranch/untar.js@1.0.4':
@@ -3607,6 +3648,16 @@ snapshots:
     transitivePeerDependencies:
       - '@nestjs/platform-express'
 
+  '@mik3dev/nestjs-auth@file:packages/nestjs-auth(@mik3dev/auth-envelope@file:packages/auth-envelope)(@mik3dev/auth-password@file:packages/auth-password)(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(@nestjs/websockets@12.6.3)':
+    dependencies:
+      '@mik3dev/auth-crypto': link:packages/auth-crypto
+      '@nestjs/common': 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/core': 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/websockets@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+    optionalDependencies:
+      '@mik3dev/auth-envelope': file:packages/auth-envelope
+      '@mik3dev/auth-password': file:packages/auth-password
+      '@nestjs/websockets': 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+
   '@mik3dev/nestjs-auth@file:packages/nestjs-auth(@mik3dev/auth-envelope@packages+auth-envelope)(@mik3dev/auth-password@packages+auth-password)(@nestjs/common@12.6.3(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(@nestjs/platform-express@12.6.3)':
     dependencies:
       '@mik3dev/auth-crypto': link:packages/auth-crypto
@@ -3778,6 +3829,19 @@ snapshots:
       uid: 2.0.2
     optionalDependencies:
       '@nestjs/platform-express': 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(rxjs@7.8.2)
+
+  '@nestjs/core@12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/websockets@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
+    dependencies:
+      '@nestjs/common': 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      fast-safe-stringify: 2.1.1
+      iterare: 1.2.1
+      path-to-regexp: 8.4.2
+      reflect-metadata: 0.2.2
+      rxjs: 7.8.2
+      tslib: 2.9.1
+      uid: 2.0.2
+    optionalDependencies:
+      '@nestjs/websockets': 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
 
   '@nestjs/core@12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(reflect-metadata@0.2.2)(rxjs@7.8.2)':
     dependencies:
@@ -3958,6 +4022,16 @@ snapshots:
       tslib: 2.9.1
     transitivePeerDependencies:
       - '@nestjs/platform-express'
+
+  '@nestjs/websockets@12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
+    dependencies:
+      '@nestjs/common': 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/core': 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/websockets@12.6.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      iterare: 1.2.1
+      object-hash: 3.0.0
+      reflect-metadata: 0.2.2
+      rxjs: 7.8.2
+      tslib: 2.9.1
 
   '@noble/hashes@1.8.0': {}
 

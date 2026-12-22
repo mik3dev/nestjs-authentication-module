@@ -42,6 +42,7 @@ export function isScanned(file) {
   if (file.includes('node_modules/')) return false;
   if (/^[^/]+\.md$/i.test(file)) return true;
   if (/^docs\/.+\.md$/i.test(file)) return true;
+  if (/^skills\/.+\.md$/i.test(file)) return true;
   if (/^\.changeset\/[^/]+\.md$/i.test(file)) return true;
   if (/^packages\/[^/]+\/(?:README|CHANGELOG)\.md$/i.test(file)) return true;
   return /^examples\/(?:.+\/)?README\.md$/i.test(file);

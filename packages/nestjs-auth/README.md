@@ -81,7 +81,7 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
       // Ed25519 PKCS#8 PEM (or an EC / RSA key, or a JWK JSON string)
       keys: [{ privateKey: process.env.JWT_PRIVATE_KEY! }],
       issuer: 'https://auth.example.com',
-      audience: 'orders-api',                  // unique per service
+      audience: 'orders-api',                  // every resource server must expect this same value
       accessTokenExpiresIn: '15m',
       refreshTokenExpiresIn: '7d',
     }),
@@ -206,7 +206,7 @@ Static keys come from configuration, so a rotation is a sequence of deploys:
 1. Add the new key with `status: 'next'` (public key is enough, but give the private key so the next deploy only flips statuses). Deploy.
 2. Wait at least 15 minutes: a resource server caches the JWKS for up to 10 minutes and the endpoint is cached for 5 more (`Cache-Control: max-age=300`). Now every client knows the new key.
 3. Promote the new key to `active` and set the old one to `retiring`. Deploy. New tokens are signed with the new key and already accepted everywhere.
-4. After the longest token lifetime (the refresh token TTL, e.g. 7 days) remove the `retiring` key and deploy.
+4. Once `accessTokenExpiresIn` plus the largest `clockToleranceSec` of any verifier (resource servers set their own) has passed since the last issuer instance stopped signing with the old key (a rolling deploy ends later than it starts), remove the `retiring` key and deploy. Refresh tokens are opaque, not signed, so they do not depend on the key.
 
 Do not rotate again within 15 minutes of step 1: a back-to-back rotation promotes a key that clients have not seen yet, which defeats the `next` pre-publication. Keep the rotation interval well above the client JWKS cache time.
 
@@ -214,12 +214,45 @@ Revocation: after you remove a key, resource servers may keep honouring it for u
 
 #### `MemoryKeyStore`
 
-```typescript
-import { MemoryKeyStore } from '@mik3dev/nestjs-auth';
+Create it in an async provider factory (CommonJS, the Nest 11 default, has no top-level `await`) and pass it to `registerAsync`, so rotation code can inject the same store:
 
-const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 }); // alg defaults to Ed25519
-AuthenticationModule.register({ keyStore, issuer, audience, accessTokenExpiresIn: '15m', refreshTokenExpiresIn: '7d' });
-await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
+```typescript
+import { Global, Inject, Injectable, Module } from '@nestjs/common';
+import { AuthenticationModule, MemoryKeyStore } from '@mik3dev/nestjs-auth';
+
+@Global()
+@Module({
+  providers: [
+    {
+      provide: MemoryKeyStore,
+      useFactory: () => MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 }), // alg defaults to Ed25519
+    },
+  ],
+  exports: [MemoryKeyStore],
+})
+export class KeysModule {}
+
+export const auth = AuthenticationModule.registerAsync({
+  imports: [KeysModule],
+  inject: [MemoryKeyStore],
+  useFactory: (keyStore: MemoryKeyStore) => ({
+    keyStore,
+    issuer: 'https://auth.example.com',
+    audience: 'example-api',
+    accessTokenExpiresIn: '15m',
+    refreshTokenExpiresIn: '7d',
+  }),
+});
+
+@Injectable()
+export class KeyRotationService {
+  constructor(@Inject(MemoryKeyStore) private readonly keyStore: MemoryKeyStore) {}
+
+  async rotate(): Promise<string> {
+    // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
+    return (await this.keyStore.rotate()).kid;
+  }
+}
 ```
 
 Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
