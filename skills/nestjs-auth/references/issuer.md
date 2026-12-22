@@ -44,11 +44,25 @@ With configuration from DI, use `registerAsync({ imports?, inject?, useFactory }
 once at boot; its result is validated like `register()` input.
 
 ```ts
+import { Module } from '@nestjs/common';
 import { AuthenticationModule, type RefreshTokenStore, type TokenRevocationStore } from '@mik3dev/nestjs-auth';
 
-// Provided (and exported) by a module of yours, for example backed by Redis or SQL.
+/** Your shared implementations, for example backed by Redis or SQL (section 4). */
+declare const sharedRefreshTokenStore: RefreshTokenStore;
+declare const sharedRevocationStore: TokenRevocationStore;
+
 export const REFRESH_TOKEN_STORE = Symbol('REFRESH_TOKEN_STORE');
 export const REVOCATION_STORE = Symbol('REVOCATION_STORE');
+
+// The factory's tokens must be visible to it: import the module that exports them (or make it @Global()).
+@Module({
+  providers: [
+    { provide: REFRESH_TOKEN_STORE, useValue: sharedRefreshTokenStore },
+    { provide: REVOCATION_STORE, useValue: sharedRevocationStore },
+  ],
+  exports: [REFRESH_TOKEN_STORE, REVOCATION_STORE],
+})
+export class StoresModule {}
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -57,6 +71,7 @@ function requireEnv(name: string): string {
 }
 
 export const auth = AuthenticationModule.registerAsync({
+  imports: [StoresModule],
   inject: [REFRESH_TOKEN_STORE, REVOCATION_STORE],
   useFactory: (refreshTokenStore: RefreshTokenStore, revocationStore: TokenRevocationStore) => ({
     keys: [{ privateKey: requireEnv('JWT_PRIVATE_KEY') }],
@@ -151,6 +166,7 @@ export class AuthController {
   @Post('logout')
   async logout(@Body('refresh_token') refreshToken: string, @CurrentUser() user: JwtPayload): Promise<void> {
     await this.auth.revokeSession(refreshToken);
+    // The verified payload (needs jti + exp): a mapping validateUser must keep them, e.g. { ...payload, ... }.
     await this.auth.revokeAccessToken(user); // only with revocationStore configured
   }
 
@@ -205,8 +221,10 @@ refreshed access token. After a role, permission, password or ban change:
 
 1. `revocationStore` is set on the issuer **and the same store (or one that sees the issuer's writes)
    is set on every resource server** (`AuthenticationClientModule` option of the same name), and
-2. you call `revokeAccessToken(request.user)`. It needs a non-empty `jti` and a finite `exp`, and
-   denies the `jti` until `exp` + 300 s (the maximum `clockToleranceSec`).
+2. you call `revokeAccessToken(payload)` with the verified payload (`request.user` /
+   `@CurrentUser()`). It needs a non-empty `jti` and a finite `exp`, and denies the `jti` until
+   `exp` + 300 s (the maximum `clockToleranceSec`). With a `validateUser` that returns its own object,
+   that object becomes `request.user`: return `{ ...payload, ... }` so `jti` and `exp` survive.
 
 Every guard then checks the store by `jti` after the token's claims. If the store throws, the request
 is 401 and warn `Revocation check failed` is logged (at most once per 30 s per verifier).
@@ -235,15 +253,9 @@ https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-
 `TokenRevocationStore`: `revoke(jti, expiresAt)` (finite epoch ms; the entry may be forgotten after it)
 and `isRevoked(jti, now)` (true while revoked and `now < expiresAt`).
 
-When you need shared stores:
-
-- `RefreshTokenStore`: only the issuer uses it. One issuer process can use memory (every session is
-  lost on restart). More than one issuer instance needs one shared store with an atomic `consume`.
-- `TokenRevocationStore`: every verifier reads it. One process that both issues and verifies can use
-  memory. More than one verifier (issuer instances, resource servers, or their replicas) needs one
-  shared store that all of them read and the issuer writes.
-
-`MemoryRefreshTokenStore` and `MemoryTokenRevocationStore` are per process and lost on restart. The
+Shared stores: more than one issuer instance needs one shared `RefreshTokenStore` (atomic `consume`);
+more than one verifier (issuer instances, resource servers, replicas) needs one shared
+`TokenRevocationStore` that all read and the issuer writes. `MemoryRefreshTokenStore` and `MemoryTokenRevocationStore` are per process and lost on restart. The
 issuer logs a boot warning when `refreshTokenStore` is defaulted. There is no default revocation store.
 
 ## 5. JWKS endpoint

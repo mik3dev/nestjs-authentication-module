@@ -103,10 +103,13 @@ export class HealthController {
 
 Runs after verification and CSRF, before the authorization decorators. It receives a frozen deep copy
 of the payload and the `ExecutionContext`. Return an object (becomes `request.user`), `true` (keep the
-payload), or a falsy value (401). Another truthy value throws `validateUser must return an object,
-true, or a falsy value` (a 500); a thrown `HttpException` keeps its status.
+payload), or `null`, `undefined` or `false` (401). Any other value (`0`, `''`, a number, string or
+array) throws `validateUser must return an object, true, or a falsy value` (a 500); a thrown
+`HttpException` keeps its status. A returned object replaces the payload as `request.user`: spread the
+payload (`{ ...payload, ... }`) to keep `jti` / `exp` for `revokeAccessToken`.
 
 ```ts
+import { Module } from '@nestjs/common';
 import { AuthenticationClientModule, type JwtPayload } from '@mik3dev/nestjs-auth';
 
 export const USERS = Symbol('USERS');
@@ -115,7 +118,14 @@ export interface UsersLookup {
   findById(id: string): Promise<{ id: string; banned: boolean; name: string } | undefined>;
 }
 
+/** Your implementation (database, cache). */
+declare const usersLookup: UsersLookup;
+
+@Module({ providers: [{ provide: USERS, useValue: usersLookup }], exports: [USERS] })
+export class UsersModule {}
+
 export const authClient = AuthenticationClientModule.registerAsync({
+  imports: [UsersModule],
   inject: [USERS],
   useFactory: (users: UsersLookup) => ({
     jwksUrl: process.env.JWKS_URL ?? '',
@@ -279,8 +289,9 @@ export class PublicGateway {
   check the handshake in `handleConnection` and disconnect.
 - Denials are `WsException('Unauthorized')` / `WsException('Forbidden')` (sent as an `exception`
   event) when `@nestjs/websockets` is installed, else the HTTP exceptions.
-- `@CurrentUser()` is per message: matched by the message payload object. A non-object payload (a
-  string or number), a `@Public()` message or a concurrent message gets `undefined`.
+- `@CurrentUser()` is per message: matched by the message payload object, so a message never sees
+  another message's user. A non-object payload (a string or number) or a `@Public()` message gets
+  `undefined`.
 - `client.data.user` is the last verified user of the connection, not proof for the current message.
 
 ## 9. Microservices and other transports

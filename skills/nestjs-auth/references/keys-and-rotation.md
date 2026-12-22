@@ -77,8 +77,9 @@ export async function createSigningKey(name: string): Promise<{ kid: string; pub
 - States: `next` (published in the JWKS, does not sign) -> `active` (signs, verifies) -> `retiring`
   (verifies only). The JWKS publishes all three.
 - **Removing a key revokes every token it signed.** Keep a `retiring` key until every token signed
-  with it has expired: at least `accessTokenExpiresIn` + `clockToleranceSec` after it stopped
-  signing. Refresh tokens are opaque and do not depend on signing keys.
+  with it has expired: at least `accessTokenExpiresIn` + the largest `clockToleranceSec` of any
+  verifier (each resource server sets its own), counted from when the last issuer instance stopped
+  signing with it (a rolling deploy ends later than it starts). Refresh tokens are opaque and do not depend on signing keys.
 
 ## 4. Rotation runbook (`keys` / `StaticKeyStore`)
 
@@ -91,10 +92,13 @@ publishing a key and promoting it, and between two rotations.
 2. Wait at least 15 minutes. Resource servers with local `keys` (no `jwksUrl`) need the new public key
    deployed now, before step 3.
 3. Set the new key `active` and the old one `retiring` (public key only). Deploy.
-4. After `accessTokenExpiresIn` + `clockToleranceSec` have passed, remove the `retiring` key. Deploy.
+4. Once `accessTokenExpiresIn` + the largest `clockToleranceSec` of any verifier have passed since the
+   last issuer instance finished step 3, remove the `retiring` key. Deploy.
 
-Never rotate again within 15 minutes of step 1: a back-to-back rotation promotes a key clients have
-not fetched yet, and its tokens fail with 401 until their cache refreshes.
+Never rotate again within 15 minutes of step 1. A `jwksUrl` client that meets an unknown `kid` refetches
+the set (at most once per 30 s), so without an HTTP cache in front of the JWKS a premature promotion
+mostly costs a short burst of 401s; with a cache (CDN, proxy honouring `max-age=300`) tokens fail until
+it expires, and local-`keys` clients fail until redeployed. The 15-minute rule covers every case.
 
 Compromised key: make another key `active` (the `next` key if you have one) and remove the
 compromised key at once; every token it signed becomes invalid and those users must log in again.
@@ -136,30 +140,58 @@ export async function rotateSigningKey(): Promise<string> {
 }
 ```
 
-A store that reloads keys from a secret manager and caches them:
+A store that reloads keys from a secret manager, caches them, and fails closed when reloads keep
+failing (like `RemoteJwks`, which drops its set after 1 hour):
 
 ```ts
+import { Logger } from '@nestjs/common';
 import { StaticKeyStore, type KeyInput, type KeyStore, type ManagedKey } from '@mik3dev/nestjs-auth';
 
 /** Your secret-manager read: the current key list (one active with a privateKey). */
 declare function loadKeyInputs(): Promise<KeyInput[]>;
 
-const RELOAD_MS = 60_000;
+const RELOAD_MS = 60_000; // at most one reload attempt per minute, also while nothing is loaded
+const MAX_STALE_MS = 3_600_000; // no successful reload for 1 h: drop the keys (fail closed)
 
 export class ReloadingKeyStore implements KeyStore {
+  private readonly logger = new Logger(ReloadingKeyStore.name);
   private store?: StaticKeyStore;
-  private loadedAt = 0;
+  private loadedAt = Number.NEGATIVE_INFINITY; // last successful load
+  private attemptedAt = Number.NEGATIVE_INFINITY; // last attempt, successful or not
+  private inFlight?: Promise<void>;
+
+  /** Never rejects: a failure keeps the previous set and logs a fixed message (no key material). */
+  private async load(): Promise<void> {
+    try {
+      this.store = await StaticKeyStore.create(await loadKeyInputs());
+      this.loadedAt = Date.now();
+    } catch {
+      this.logger.warn('Key reload failed');
+    }
+  }
+
+  private reload(now: number): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+    this.attemptedAt = now;
+    const run = this.load();
+    this.inFlight = run;
+    void run.finally(() => {
+      if (this.inFlight === run) this.inFlight = undefined;
+    });
+    return run;
+  }
 
   private async current(): Promise<StaticKeyStore> {
     const now = Date.now();
-    if (this.store && now - this.loadedAt < RELOAD_MS) return this.store;
-    this.loadedAt = now; // at most one reload attempt per interval
-    try {
-      this.store = await StaticKeyStore.create(await loadKeyInputs());
-    } catch (error) {
-      if (!this.store) throw error; // nothing loaded yet: fail (boot fails, requests get 401)
-      // keep the last good set; alert on this in your own logging (never log key material)
+    if (now - this.attemptedAt >= RELOAD_MS) {
+      const run = this.reload(now);
+      if (!this.store) await run; // first load (boot): wait; later reloads run in the background
+    } else if (!this.store && this.inFlight) {
+      await this.inFlight;
     }
+    if (this.store && Date.now() - this.loadedAt >= MAX_STALE_MS) this.store = undefined;
+    // Boot fails on this; afterwards verification is 401 (`Key resolution failed`) and signing throws.
+    if (!this.store) throw new Error('signing keys unavailable');
     return this.store;
   }
 
@@ -172,6 +204,13 @@ export class ReloadingKeyStore implements KeyStore {
   }
 }
 ```
+
+The section-4 runbook still applies, with the secret manager as the "deploy": write the new key as
+`next`, then wait at least 15 minutes **plus `RELOAD_MS`** before making it `active` (instances pick up
+a change up to `RELOAD_MS` apart, so one instance may sign with the new key before another publishes
+it). Removing a compromised key takes effect within `RELOAD_MS` while reloads succeed, and within
+`MAX_STALE_MS` at worst (then every instance fails closed until a reload works). Alert on
+`Key reload failed`.
 
 A rotating store whose keys are sealed at rest:
 https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/keys

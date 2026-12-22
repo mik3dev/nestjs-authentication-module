@@ -104,8 +104,8 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `invalid roles` | Not an array of non-empty strings | Fix the list |
 | `invalid claims` | Non-JSON value (`Date`, class, `undefined`, `NaN`), depth > 32, or > 4 KiB | Plain JSON values; keep claims small |
 | `revocationStore is not configured` | `revokeAccessToken` without `revocationStore` | Configure the store (issuer and resource servers) or drop the call |
-| `payload must have jti and exp` | `revokeAccessToken` with something other than the verified payload | Pass `@CurrentUser()` / `request.user` from a guarded route |
-| `validateUser must return an object, true, or a falsy value` | `validateUser` returned a number, string or array (500) | Return an object, `true`, or `false` |
+| `payload must have jti and exp` | `revokeAccessToken` got an object without `jti` / finite `exp`: not the verified payload, or a `validateUser` result that dropped them | Pass the verified payload; a mapping `validateUser` must return `{ ...payload, ... }` |
+| `validateUser must return an object, true, or a falsy value` | `validateUser` returned something else (a number, string, array, `0`, `''`): 500 | Return an object, `true` (keep payload), or `null` / `undefined` / `false` (401) |
 | `expiresAt must be a finite number` | `MemoryTokenRevocationStore.revoke` with a bad time | Pass epoch ms |
 | `Error generating JWKS: <error>` (error log, 500) | The key store threw while serving the JWKS | Fix the key store |
 
@@ -157,7 +157,7 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 5. Header `alg` in `algorithms`, `kid` present (remote JWKS)? Look for `JWKS refresh failed`.
 6. Expired, or clocks skewed? `clockToleranceSec` (max 300).
 7. Revoked `jti`, or `Revocation check failed` / `Key resolution failed` in the logs?
-8. `validateUser` returned a falsy value? GraphQL without `context: ({ req }) => ({ req })`? A
+8. `validateUser` returned `null`, `undefined` or `false`? GraphQL without `context: ({ req }) => ({ req })`? A
    subscription? An rpc handler?
 9. Refresh: every refresh failure is 401; look for `Refresh token reuse detected`.
 

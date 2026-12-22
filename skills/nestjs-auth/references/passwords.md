@@ -142,9 +142,10 @@ Policy is length only (NIST SP 800-63B): never add composition rules (digit, sym
 A pepper is a secret of at least 32 bytes kept outside the database; the password is HMAC-SHA-256'd
 with it before argon2 and the hash records its id (`pv=<id>`).
 
-- `peppers: [{ id, secret, current? }]`: 1-64 entries, `id` matches `[A-Za-z0-9_-]{1,32}`, `secret` a
-  real `Uint8Array` / `Buffer` of >= 32 bytes, not all zero. Exactly one `current` (a single entry is
-  current by default).
+- `peppers: [{ id, secret, current? }]`: 0-64 entries (an empty list = no pepper), unique `id`s
+  matching `[A-Za-z0-9_-]{1,32}`, `secret` a real `Uint8Array` / `Buffer` of >= 32 bytes, not all
+  zero. A single entry is current unless it sets `current: false`; with several, exactly one has
+  `current: true`.
 - Generate it with `crypto.randomBytes(32)` and keep it in a secret manager, or sealed (envelope.md).
 - Rotate: add the new pepper as `current`, keep the old ids. Users move to it on next login
   (`needsRehash` is true for an old id).
@@ -213,4 +214,6 @@ export class AppModule {}
 - A stored hash is accepted up to m = 262144 KiB and t = 16 (`maxStoredMemoryKiB`,
   `maxStoredPasses`), so a tampered row cannot force a huge allocation.
 - Hashes from other argon2id libraries verify if they pass the strict PHC parse; non-ASCII passwords
-  hashed elsewhere without NFKC normalization may never verify (those users reset).
+  hashed elsewhere without NFKC normalization may never verify (those users reset). They carry no
+  `pv`, so with `peppers` configured they need `allowUnpepperedHashes: true` during the migration
+  (otherwise they verify `false`); `needsRehash` is true for them, so rehash on login, then remove it.

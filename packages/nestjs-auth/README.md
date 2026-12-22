@@ -81,7 +81,7 @@ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
       // Ed25519 PKCS#8 PEM (or an EC / RSA key, or a JWK JSON string)
       keys: [{ privateKey: process.env.JWT_PRIVATE_KEY! }],
       issuer: 'https://auth.example.com',
-      audience: 'orders-api',                  // unique per service
+      audience: 'orders-api',                  // every resource server must expect this same value
       accessTokenExpiresIn: '15m',
       refreshTokenExpiresIn: '7d',
     }),
@@ -206,7 +206,7 @@ Static keys come from configuration, so a rotation is a sequence of deploys:
 1. Add the new key with `status: 'next'` (public key is enough, but give the private key so the next deploy only flips statuses). Deploy.
 2. Wait at least 15 minutes: a resource server caches the JWKS for up to 10 minutes and the endpoint is cached for 5 more (`Cache-Control: max-age=300`). Now every client knows the new key.
 3. Promote the new key to `active` and set the old one to `retiring`. Deploy. New tokens are signed with the new key and already accepted everywhere.
-4. After the longest access-token lifetime (`accessTokenExpiresIn` plus `clockToleranceSec`) remove the `retiring` key and deploy. Refresh tokens are opaque, not signed, so they do not depend on the key.
+4. Once `accessTokenExpiresIn` plus the largest `clockToleranceSec` of any verifier (resource servers set their own) has passed since the last issuer instance stopped signing with the old key (a rolling deploy ends later than it starts), remove the `retiring` key and deploy. Refresh tokens are opaque, not signed, so they do not depend on the key.
 
 Do not rotate again within 15 minutes of step 1: a back-to-back rotation promotes a key that clients have not seen yet, which defeats the `next` pre-publication. Keep the rotation interval well above the client JWKS cache time.
 

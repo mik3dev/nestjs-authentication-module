@@ -32,12 +32,23 @@ export class AppModule {}
 From DI or env, with the issuer's denylist (see section 4):
 
 ```ts
+import { Module } from '@nestjs/common';
 import { AuthenticationClientModule, type TokenRevocationStore } from '@mik3dev/nestjs-auth';
 
-// Provided (and exported) by a module of yours: the store the issuer writes revocations to.
+/** Your client for the store the issuer writes revocations to (Redis, SQL). */
+declare const sharedRevocationStore: TokenRevocationStore;
+
 export const REVOCATION_STORE = Symbol('REVOCATION_STORE');
 
+// The factory's tokens must be visible to it: import the module that exports them (or make it @Global()).
+@Module({
+  providers: [{ provide: REVOCATION_STORE, useValue: sharedRevocationStore }],
+  exports: [REVOCATION_STORE],
+})
+export class StoresModule {}
+
 export const authClient = AuthenticationClientModule.registerAsync({
+  imports: [StoresModule],
   inject: [REVOCATION_STORE],
   useFactory: (revocationStore: TokenRevocationStore) => ({
     jwksUrl: process.env.JWKS_URL ?? '',
