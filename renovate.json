@@ -1,6 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
+  "dependencyDashboard": false,
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
   "lockFileMaintenance": { "enabled": false },
@@ -41,10 +42,10 @@
       "allowedVersions": "<7"
     },
     {
-      "description": "Docker majors (postgres for the examples and CI) wait for approval in the Dependency Dashboard.",
+      "description": "Docker majors (postgres for the examples and CI) are bumped by hand: no Dependency Dashboard issue to approve them in.",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["major"],
-      "dependencyDashboardApproval": true
+      "enabled": false
     }
   ]
 }
