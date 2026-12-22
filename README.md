@@ -154,6 +154,23 @@ The refresh-token store defaults to `MemoryRefreshTokenStore`, which is single-p
 
 Both modules are global and must be registered once per application. Registering the issuer and the resource-server module in the same app with the global guard on fails at `app.init()`: set `globalGuard: false` on one of them, or protect client-token routes with `@UseClientAuth()`. The [`@mik3dev/nestjs-auth` README](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) covers sessions, key rotation, revocation, cookies and CSRF, `validateUser`, the `/envelope` and `/password` subpaths, and the validation rules.
 
+## AI coding assistants
+
+The repo ships an agent skill, `nestjs-auth` (`skills/nestjs-auth`), that teaches coding assistants how to set up and use these packages. It works with Claude Code, Cursor, GitHub Copilot and the other agents the [skills CLI](https://github.com/vercel-labs/skills) supports.
+
+```bash
+# install into the agents you pick
+npx skills add mik3dev/nestjs-authentication-module
+
+# only Claude Code
+npx skills add mik3dev/nestjs-authentication-module -a claude-code
+
+# pin to a release
+npx skills add mik3dev/nestjs-authentication-module@v1.0.0-alpha.2
+```
+
+For public repos the skills CLI sends install telemetry (source repo, skill names, agents) to skills.sh. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to turn it off.
+
 ## Learn more
 
 - Package READMEs: [`nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth), [`auth-crypto`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-crypto), [`auth-password`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-password), [`auth-envelope`](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/auth-envelope)
