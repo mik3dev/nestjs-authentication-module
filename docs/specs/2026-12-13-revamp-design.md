@@ -1,7 +1,7 @@
 # Revamp design — `@mik3dev/nestjs-auth`
 
 - **Date:** 2026-12-13
-- **Status:** Approved (direction). Implementation plan per phase pending.
+- **Status:** Phases 1-7 implemented, released as `1.0.0-alpha.3`. The text below is the original design; where the code differs, or v1 work is still open, see §12 (reviewed 2026-12-22).
 - **Supersedes:** `nestjs-authentication-module@0.1.2-0`
 
 ## 1. Goals
@@ -192,5 +192,30 @@ Shared requirements for all methods: rate limiting hooks, audit events (`auth.lo
 ## 11. Open questions
 
 - ~~Native guard on `jose` vs keep Passport~~ Resolved in phase 2: native guards, no Passport.
-- Redis adapter for refresh/revocation stores in v1 or roadmap.
-- Migration guide from `nestjs-authentication-module@0.x` (likely brief: few users).
+- Redis adapter for refresh/revocation stores in v1 or roadmap. Still undecided; only memory stores ship, plus the Postgres stores in `examples/auth-server`.
+- ~~Migration guide from `nestjs-authentication-module@0.x`~~ Resolved: README section "Migrating from `nestjs-authentication-module`".
+
+## 12. Implementation status vs this design (2026-12-22)
+
+### 12.1 Where the code differs
+
+Unless noted otherwise, the code is the current behaviour and this design is out of date on these points.
+
+- **RSA size (§4.1):** keys under 2048 bits are refused and keys of 2048-3071 bits only log a warning. The 3072-bit minimum is not enforced.
+- **`nbf` (§6.2):** access tokens carry no `nbf`. It is a reserved claim (`RESERVED_CLAIMS`), so the caller cannot set it and the issuer never does.
+- **`@CurrentUser()` in RPC (§6.4):** it returns `undefined` in rpc contexts, and the auth pipeline answers 401 there. Only HTTP, GraphQL and socket.io are supported.
+- **Module API (§6.1):** the modules are `AuthenticationModule` / `AuthenticationClientModule`, with `register` / `registerAsync` instead of `AuthModule.forRoot` / `forRootAsync`.
+- **JWKS (§6.4):** it publishes `next` + `active` + `retiring` keys (the design text omits `next`).
+
+### 12.2 Still open for v1
+
+None of these are scheduled yet.
+
+1. **Stable `v1.0.0` (phase 7):** not released. This needs `changeset pre exit`, the `pre.json` / alpha-line guards in `scripts/publish.mjs` adjusted (see `docs/RELEASING.md`) and the public API frozen.
+2. **Property tests for the password generators (§7):** none exist.
+3. **Configurable JWKS path (§6.4):** the route is fixed at `/.well-known/jwks.json` (`jwks.controller.ts`) and cannot be moved or turned off.
+4. **File / env key adapters (§4.2):** not implemented. `importKey` takes PEM or JWK, and the app reads the file or the variable itself. Implement them or drop them from v1.
+5. **Redis store adapter (§11):** not decided whether it belongs to v1 or the roadmap.
+6. **Audit events and rate-limiting hooks (§10, shared requirements):** they are post-v1, but should be designed before the API freeze if they would change the signatures of `issueSession` / `refreshSession`. Adding them later is fine only if it can be done without a breaking change.
+7. **Per-algorithm test vectors (§7):** coverage not audited.
+
