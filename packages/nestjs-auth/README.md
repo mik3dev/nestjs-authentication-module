@@ -206,7 +206,7 @@ Static keys come from configuration, so a rotation is a sequence of deploys:
 1. Add the new key with `status: 'next'` (public key is enough, but give the private key so the next deploy only flips statuses). Deploy.
 2. Wait at least 15 minutes: a resource server caches the JWKS for up to 10 minutes and the endpoint is cached for 5 more (`Cache-Control: max-age=300`). Now every client knows the new key.
 3. Promote the new key to `active` and set the old one to `retiring`. Deploy. New tokens are signed with the new key and already accepted everywhere.
-4. After the longest token lifetime (the refresh token TTL, e.g. 7 days) remove the `retiring` key and deploy.
+4. After the longest access-token lifetime (`accessTokenExpiresIn` plus `clockToleranceSec`) remove the `retiring` key and deploy. Refresh tokens are opaque, not signed, so they do not depend on the key.
 
 Do not rotate again within 15 minutes of step 1: a back-to-back rotation promotes a key that clients have not seen yet, which defeats the `next` pre-publication. Keep the rotation interval well above the client JWKS cache time.
 
