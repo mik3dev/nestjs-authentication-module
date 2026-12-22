@@ -9,9 +9,44 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_LINES = 150;
 const MAX_DESCRIPTION = 1024;
 
+const ESCAPES = { n: '\n', t: '\t', '"': '"', '\\': '\\', '/': '/' };
+// A plain (unquoted) YAML scalar cannot start with an indicator; `- `, `? ` and `: ` start a node.
+const LEADING_INDICATOR = /^([[\]{}&*!|>'"%@`#,]|[-?:](\s|$))/;
+
+/**
+ * One flat YAML scalar, as strict as the skills CLI's YAML parser for what a SKILL.md uses.
+ * @returns {{ value: string } | { problem: string }} the problem never contains the value
+ */
+function parseScalar(raw) {
+  const q = raw[0];
+  if (q === '"' || q === "'") {
+    let out = '';
+    for (let i = 1; i < raw.length; i++) {
+      const c = raw[i];
+      if (q === '"' && c === '\\' && i + 1 < raw.length) {
+        out += ESCAPES[raw[++i]] ?? raw[i];
+      } else if (c === q && q === "'" && raw[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else if (c === q) {
+        if (raw.slice(i + 1).trim() !== '') return { problem: 'has text after its closing quote' };
+        return { value: out };
+      } else {
+        out += c;
+      }
+    }
+    return { problem: 'has an unclosed quote' };
+  }
+  if (LEADING_INDICATOR.test(raw)) return { problem: 'starts with a YAML indicator (quote it)' };
+  if (/:(\s|$)/.test(raw)) return { problem: 'contains ": " (quote it)' };
+  if (/\s#/.test(raw)) return { problem: 'contains " #" (quote it)' };
+  return { value: raw };
+}
+
 /**
  * Flat `key: value` frontmatter between the first two `---` lines, or null.
- * `multiline` lists keys whose value is a block scalar or spans indented lines.
+ * `multiline` lists keys whose value is a block scalar or spans indented lines; `problems` holds
+ * duplicate keys and values the skills CLI would reject (messages carry key names only).
  */
 function parseFrontmatter(text) {
   const lines = text.split(/\r?\n/);
@@ -20,6 +55,7 @@ function parseFrontmatter(text) {
   if (end === -1) return null;
   const fields = {};
   const multiline = new Set();
+  const problems = [];
   let current = null;
   for (const line of lines.slice(1, end)) {
     if (/^\s+\S/.test(line)) {
@@ -29,13 +65,22 @@ function parseFrontmatter(text) {
     const m = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
     if (!m) continue;
     current = m[1];
-    let value = m[2].trim();
-    if (/^[>|][+-]?\d*$/.test(value)) multiline.add(current);
-    const q = value[0];
-    if ((q === '"' || q === "'") && value.length >= 2 && value.endsWith(q)) value = value.slice(1, -1);
-    fields[current] = value;
+    if (Object.hasOwn(fields, current)) problems.push(`frontmatter key "${current}" is duplicated`);
+    const raw = m[2].trim();
+    if (/^[>|][+-]?\d*$/.test(raw)) {
+      multiline.add(current);
+      fields[current] = raw;
+      continue;
+    }
+    const parsed = raw === '' ? { value: '' } : parseScalar(raw);
+    if ('problem' in parsed) {
+      problems.push(`frontmatter "${current}" value ${parsed.problem}`);
+      fields[current] = undefined;
+    } else {
+      fields[current] = parsed.value;
+    }
   }
-  return { fields, multiline };
+  return { fields, multiline, problems };
 }
 
 /** Markdown link targets outside fenced code blocks, in order. */
@@ -59,14 +104,20 @@ export function checkSkillDir(dir) {
   if (!parsed) {
     errors.push(`${name}/SKILL.md: missing or unclosed frontmatter`);
   } else {
-    const { fields: fm, multiline } = parsed;
+    const { fields: fm, multiline, problems } = parsed;
+    for (const p of problems) errors.push(`${name}/SKILL.md: ${p}`);
+    const invalid = new Set(Object.keys(fm).filter((k) => fm[k] === undefined));
     for (const key of Object.keys(fm)) {
       if (key !== 'name' && key !== 'description') errors.push(`${name}/SKILL.md: unexpected frontmatter key "${key}"`);
     }
-    if (fm.name !== name) errors.push(`${name}/SKILL.md: frontmatter name does not match the directory`);
-    if (multiline.has('description')) errors.push(`${name}/SKILL.md: description must be a single line`);
-    else if (!fm.description) errors.push(`${name}/SKILL.md: frontmatter description is empty`);
-    else if (fm.description.length > MAX_DESCRIPTION) {
+    if (!invalid.has('name') && fm.name !== name) errors.push(`${name}/SKILL.md: frontmatter name does not match the directory`);
+    if (invalid.has('description')) {
+      // reported above with the problem
+    } else if (multiline.has('description')) {
+      errors.push(`${name}/SKILL.md: description must be a single line`);
+    } else if (!fm.description) {
+      errors.push(`${name}/SKILL.md: frontmatter description is empty`);
+    } else if (fm.description.length > MAX_DESCRIPTION) {
       errors.push(`${name}/SKILL.md: description is over ${MAX_DESCRIPTION} characters`);
     }
   }

@@ -135,6 +135,59 @@ test('folded, literal and multiline descriptions are errors', () => {
   }
 });
 
+const fm = (body) => `---\n${body}---\n\n[i](references/issuer.md)\n`;
+const SECRETS = ['SECRETVAL', 'use: when', 'x #y'];
+
+test('a duplicate frontmatter key is an error naming the key only', () => {
+  const errs = errorsFor({ skill: fm('name: demo\nname: demo\ndescription: SECRETVAL\n') });
+  assert.ok(errs.some((e) => e.includes('duplicate') && e.includes('name')), errs.join('|'));
+  assert.ok(errs.every((e) => !e.includes('SECRETVAL')));
+});
+
+test('unquoted values the skills CLI rejects are errors', () => {
+  for (const body of [
+    'name: demo\ndescription: use: when x\n',
+    'name: demo\ndescription: SECRETVAL x #y\n',
+    ...['[', ']', '{', '}', '&', '*', '!', '|', '>', "'", '"', '%', '@', '`'].map(
+      (c) => `name: demo\ndescription: ${c}SECRETVAL\n`,
+    ),
+  ]) {
+    const errs = errorsFor({ skill: fm(body) });
+    assert.ok(errs.length > 0, body);
+    assert.ok(errs.every((e) => !SECRETS.some((v) => e.includes(v))), errs.join('|'));
+  }
+});
+
+test('a quoted value must end at its closing quote', () => {
+  for (const body of [
+    'name: demo\ndescription: "a" SECRETVAL\n',
+    "name: demo\ndescription: 'a' SECRETVAL\n",
+    'name: demo\ndescription: "SECRETVAL\n',
+    'name: demo\ndescription: "a \\" SECRETVAL\n',
+    "name: demo\ndescription: 'it''s' SECRETVAL\n",
+  ]) {
+    const errs = errorsFor({ skill: fm(body) });
+    assert.ok(errs.length > 0, body);
+    assert.ok(errs.every((e) => !e.includes('SECRETVAL')), errs.join('|'));
+  }
+});
+
+test('quoted values may contain ": ", " #" and escaped quotes', () => {
+  for (const body of [
+    'name: demo\ndescription: "Use when: setting up auth #1"\n',
+    "name: demo\ndescription: 'Use when: it''s auth'\n",
+    'name: demo\ndescription: "say \\"hi\\": now"\n',
+    'name: "demo"\ndescription: d\n',
+  ]) {
+    assert.deepEqual(errorsFor({ skill: fm(body) }), [], body);
+  }
+});
+
+test('a single-quoted value unescapes doubled quotes', () => {
+  // name must equal the directory after unescaping
+  assert.deepEqual(errorsFor({ name: "it's", skill: fm("name: 'it''s'\ndescription: d\n"), refs: { 'issuer.md': '#' } }), []);
+});
+
 test('the real skills/nestjs-auth tree has no errors', () => {
   const dir = fileURLToPath(new URL('../skills/nestjs-auth', import.meta.url));
   assert.deepEqual(checkSkillDir(dir), []);
