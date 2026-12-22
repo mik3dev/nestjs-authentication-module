@@ -92,9 +92,13 @@ test('renovate.json holds TypeScript below 7 (decorator metadata, swc and TypeDo
   assert.equal(rule.allowedVersions, '<7');
 });
 
-test('renovate.json needs dashboard approval for docker majors (postgres in examples and CI)', () => {
+test('renovate.json opens no Dependency Dashboard issue (it shows on the npm package page)', () => {
+  assert.equal(config.dependencyDashboard, false);
+});
+
+test('renovate.json disables docker majors (postgres in examples and CI), bumped by hand', () => {
   const rule = rules.find((r) => r.matchDatasources?.includes('docker'));
   assert.ok(rule, 'docker rule');
   assert.deepEqual(rule.matchUpdateTypes, ['major']);
-  assert.equal(rule.dependencyDashboardApproval, true);
+  assert.equal(rule.enabled, false);
 });
