@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkSkillDir } from './check-skills.mjs';
 
 const GOOD = (name = 'demo') =>
@@ -132,4 +133,9 @@ test('folded, literal and multiline descriptions are errors', () => {
     assert.ok(errs.some((e) => e.includes('single line')), fm);
     assert.ok(errs.every((e) => !e.includes('folded text') && !e.includes('second line')), fm);
   }
+});
+
+test('the real skills/nestjs-auth tree has no errors', () => {
+  const dir = fileURLToPath(new URL('../skills/nestjs-auth', import.meta.url));
+  assert.deepEqual(checkSkillDir(dir), []);
 });
