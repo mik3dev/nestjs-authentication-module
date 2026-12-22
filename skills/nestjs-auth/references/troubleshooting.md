@@ -1,3 +1,166 @@
 # Troubleshooting
 
 Covers boot errors and warnings with their exact messages and the fix for each.
+
+Search this file for the exact text of the message. `<x>` marks a part filled in at runtime. Never
+"fix" an error by weakening a check (turning off the global guard, CSRF, https or the `typ` rule).
+
+## 1. Module options (boot)
+
+Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` or
+`[AuthenticationClientModule] Invalid options: <message>`. They name the option, never its value.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `options must be an object` | `register()` got no object, or a `registerAsync` factory returned none | Return the options object from the factory |
+| `<field> must be a non-empty string` | `issuer` or `audience` missing, empty or whitespace | Set both, on both modules, to the same values |
+| `<field> must be a positive whole number of seconds or a timespan string like "15m"` | `accessTokenExpiresIn`, `refreshTokenExpiresIn` or `sessionMaxAge` missing, zero, fractional, or a digit-only string such as `"900"` | Use `900` or `'15m'` |
+| `<field> must be a boolean` | `globalGuard`, `allowGenericTyp` or `allowInsecureJwksUrl` is not a boolean (often the env string `"false"`) | Parse env to a real boolean |
+| `exactly one of keys or keyStore must be provided` | Issuer got both or neither | Pass one (keys-and-rotation.md) |
+| `exactly one of keys or jwksUrl must be provided` | Resource server got both or neither | Pass one (resource-server.md) |
+| `keys must be a non-empty array of key objects` | `keys` empty or not objects | Pass `[{ privateKey }]` (issuer) / `[{ publicKey }]` (client) |
+| `keys must be public keys only (privateKey is not allowed on a resource server)` | A `privateKey` on `AuthenticationClientModule` | Give it the public key only; never ship the signing key to verifiers |
+| `keyStore must expose getActiveSigningKey() and getVerificationKeys()` | Not a `KeyStore` | Implement both methods |
+| `refreshTokenStore must expose save(), consume(), revokeFamily() and revokeSubject()` | Incomplete store | Implement the full port (issuer.md section 4) |
+| `revocationStore must expose revoke() and isRevoked()` | Incomplete store | Implement both |
+| `clockToleranceSec must be a finite number between 0 and 300` | Out of range | Use 0-300; fix the clocks instead of raising it |
+| `extractors must be a non-empty array of functions` | Empty, sparse or non-function entries | Pass extractor functions (`fromBearerHeader`, `fromCookie(...)`) |
+| `validateUser must be a function` | Wrong type | Pass a function |
+| `algorithms must be a non-empty subset of Ed25519, ES256, ES384, PS256, RS256, ML-DSA-65` | Unknown algorithm (`HS256`, `EdDSA`, ...) | Use the allow-list; `EdDSA` is `Ed25519` |
+| `jwksUrl must be a valid URL` | Unparseable or empty `jwksUrl` | Set the full URL |
+| `jwksUrl must use https (set allowInsecureJwksUrl: true only for local http development)` | `http:` (or another scheme) | Use https; `allowInsecureJwksUrl: true` only for local http |
+| `allowGenericTyp is an AuthenticationClientModule option` | Set on the issuer (even `undefined`) | Remove it from the issuer |
+| `allowMissingTokenUse was removed; use allowGenericTyp` | Old option on the client (even `undefined`) | Remove it; use `allowGenericTyp: true` only for third-party tokens |
+
+## 2. Registration and guards (boot)
+
+| Message | Cause | Fix |
+|---|---|---|
+| `<Module> is registered more than once in this application; register it once (it is global)` | A second `register` / `registerAsync` of `AuthenticationModule`, `AuthenticationClientModule`, `PasswordModule` or `EnvelopeModule` (often in a feature module) | Register once in the root module; feature modules need no import |
+| `AuthenticationModule and AuthenticationClientModule both install the global guard; set globalGuard: false on one of them` | Both modules with the default global guard (thrown at `app.init()` / `listen()`) | `globalGuard: false` on one; mark its routes `@UseClientAuth()` / `@UseIssuerAuth()` (routes-and-guards.md section 5) |
+| Nest's "can't resolve dependencies" for `JwtAuthGuard` | `JwtAuthGuard` used in an app without `AuthenticationModule` | Use `JwtClientAuthGuard` in a resource server |
+| Nest's "can't resolve dependencies" naming `ENVELOPE` or `PasswordService` | `EnvelopeModule` / `PasswordModule` not registered | Register it once in the root module |
+
+## 3. Keys (boot)
+
+`KeyError` messages name the field only and never contain key material.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `<field> must be a non-empty PEM or JWK JSON string` | Key missing or empty (often an unset env var) | Load the key; fail fast on a missing variable |
+| `<field> contains literal "\n" sequences; replace them with real newlines` | PEM from env with escaped newlines | Store real newlines, or base64-encode the PEM and decode it |
+| `<field> is not a valid PEM or JWK key` | Corrupt key, wrong format, or an ML-DSA PEM on a Node that cannot parse it | Check the PEM / JWK; for ML-DSA set `alg: 'ML-DSA-65'` to get the real cause |
+| `<field> must be a public key; it contains private key material` | A private key passed as `publicKey` | Export the public key (SPKI) |
+| `key type or curve is not supported` | Key type outside the allow-list (for example secp256k1, X25519) | Use Ed25519, P-256, P-384, RSA or ML-DSA-65 |
+| `alg is not an allowed signing algorithm` | `alg` outside the allow-list | Use an allow-listed `alg` |
+| `key does not match alg <alg>` | `alg` set but the key is another type or curve | Fix `alg` or omit it (inferred) |
+| `RSA modulus is <n> bits; at least 2048 required` | RSA < 2048 | Generate RSA 3072+ (or switch to Ed25519) |
+| `status must be one of next, active, retiring` | Typo in `status` | Use one of the three |
+| `either privateKey or publicKey is required` | Empty `KeyInput` | Give one |
+| `privateKey does not match publicKey` | Mismatched pair in one entry | Fix the pair, or pass only `privateKey` |
+| `kid of the privateKey JWK does not match kid of the publicKey JWK` | Two JWKs with different `kid` | Make them equal, or set `KeyInput.kid` |
+| `kid must be a non-empty string of at most 256 characters` | Bad explicit `kid` | Fix or remove it |
+| `duplicate kid: the same key is configured twice` | Two entries share a `kid` | Remove the duplicate |
+| `duplicate key: the same key is configured under two kids` | One key listed twice with different kids | Remove one entry |
+| `at least one key is required` | `StaticKeyStore.create([])` | Pass keys |
+| `exactly one active key is required, found <n>` | Zero or several `active` keys | Exactly one `active`; others `next` / `retiring` |
+| `the active key requires a privateKey to sign` | Active key given as public key only | Give its `privateKey` |
+| `keyStore has duplicate verification kids` | Custom store returns a kid twice | Deduplicate |
+| `keyStore active key is not among its verification keys` | Custom store's active key not in `getVerificationKeys()` | Include it |
+| `keyStore active key requires a privateKey to sign` | Custom store's active key lacks `privateKey` | Return the private key for the active key |
+| `gracePeriodMs must be a finite number greater than 0` | `MemoryKeyStore.generate` without a valid grace | Set it >= access TTL + clock tolerance |
+| `ML-DSA-65 requires Node >= 24.7.0` | ML-DSA key or generation on a Node / OpenSSL without ML-DSA | Node >= 24.7.0 with OpenSSL >= 3.5, or another algorithm |
+
+## 4. Boot warnings
+
+| Warning | Cause | Fix |
+|---|---|---|
+| `Using in-memory refresh token store: sessions are not shared across instances and are lost on restart` | No `refreshTokenStore` | Fine for one dev process; production with more than one issuer instance needs a shared store with atomic `consume` |
+| `Cookie extractor without allowedOrigins: browsers that do not send Sec-Fetch-Site will be refused` | `fromCookie(name)` with CSRF on and no origins | `fromCookie(name, { allowedOrigins: ['https://app.example.com'] })` |
+| `ML-DSA-65 access tokens are about 4.7 KB or more, above the 4096-byte cookie limit; prefer the Authorization header` | ML-DSA key plus a cookie extractor | Send tokens in the `Authorization` header |
+| `Key <kid>: RSA modulus is <n> bits; 3072 or more is recommended` | RSA 2048-3071 | Rotate to RSA 3072+ or Ed25519 |
+| `NestJS 11 does not run global guards on WebSocket gateways, so these handlers are not authenticated: <gateways>. Add @UseGuards(JwtAuthGuard) (or JwtClientAuthGuard) to each gateway, or mark public handlers @Public()` | Nest 11, global guard on, a gateway handler neither guarded nor `@Public()` | Do what it says (routes-and-guards.md section 8) |
+| Same, starting `Could not read the @nestjs/core version; NestJS 11 does not run global guards on WebSocket gateways` | `@nestjs/core/package.json` unreadable (bundler) | Guard the gateways as above; it fails safe |
+
+## 5. Class load (decorators, extractors)
+
+| Message | Cause | Fix |
+|---|---|---|
+| `@Public() cannot be combined with @Roles, @Scopes, @RequireAmr, @UseClientAuth or @UseIssuerAuth` | Both on a method, a class, or across a base class | Remove `@Public()` (the route needs auth) or the requirement |
+| `@UseClientAuth() and @UseIssuerAuth() cannot be combined` | Both markers on one route / class chain | Keep one |
+| `<decorator> can only decorate methods or classes` | Auth decorator on a getter, setter, property or parameter | Move it to the method or class |
+| `<Roles/Scopes/RequireAmr> needs at least one non-empty string` | Decorator with no values, an empty value, or a scope with whitespace | Pass values |
+| `invalid allowed origin` | `allowedOrigins` entry not a canonical http(s) origin (path, trailing slash, wildcard, default port) | Use `new URL(o).origin` form, e.g. `https://app.example.com` |
+| `invalid cookie name` | Cookie name outside RFC 6265 token chars | Use a plain name such as `__Host-access_token` |
+
+## 6. Runtime errors
+
+| Message | Cause | Fix |
+|---|---|---|
+| `invalid session subject` | `issueSession` / `revokeAllSessions` with an empty or non-string subject | Pass the user id string |
+| `invalid amr` | `amr` missing or empty | `{ amr: ['pwd'] }` |
+| `invalid authTimeSec` | Not a non-negative integer (seconds) | Use epoch seconds, or omit |
+| `invalid scope` | Empty, or a list item with whitespace | A string, or a list of single scopes |
+| `invalid roles` | Not an array of non-empty strings | Fix the list |
+| `invalid claims` | Non-JSON value (`Date`, class, `undefined`, `NaN`), depth > 32, or > 4 KiB | Plain JSON values; keep claims small |
+| `revocationStore is not configured` | `revokeAccessToken` without `revocationStore` | Configure the store (issuer and resource servers) or drop the call |
+| `payload must have jti and exp` | `revokeAccessToken` with something other than the verified payload | Pass `@CurrentUser()` / `request.user` from a guarded route |
+| `validateUser must return an object, true, or a falsy value` | `validateUser` returned a number, string or array (500) | Return an object, `true`, or `false` |
+| `expiresAt must be a finite number` | `MemoryTokenRevocationStore.revoke` with a bad time | Pass epoch ms |
+| `Error generating JWKS: <error>` (error log, 500) | The key store threw while serving the JWKS | Fix the key store |
+
+## 7. Runtime warnings
+
+| Warning | Cause | Fix |
+|---|---|---|
+| `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
+| `Revocation check failed` | `revocationStore.isRevoked` threw; requests are 401 | Fix the store's availability |
+| `Key resolution failed` | The key store threw during verification; requests are 401 | Fix / cache the custom `KeyStore` |
+| `JWKS refresh failed: <reason>` | A resource server's JWKS fetch failed (cold start too); cached keys stay in use, else 401 | See reasons below |
+
+`<reason>` is one of: `JWKS request failed` (network, DNS, timeout, TLS, a redirect: redirects are refused),
+`JWKS request returned HTTP <status>` (wrong URL or path, global prefix), `JWKS response has no body`,
+`JWKS response exceeds the size limit` (> 64 KiB), `JWKS response could not be read`,
+`JWKS response is not JSON`, `JWKS response has no keys array`, `JWKS has no usable keys` (keys
+without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for such providers),
+`ML-DSA-65 key skipped: requires Node >= 24.7.0` (upgrade Node).
+
+## 8. Password and envelope errors
+
+| Message | Cause | Fix |
+|---|---|---|
+| `@mik3dev/auth-password requires Node >= 24.7.0 (crypto.argon2)` | Node too old | Node >= 24.7.0 |
+| `@mik3dev/auth-envelope requires Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM)` | Node or its OpenSSL too old | Node >= 24.7.0 built with OpenSSL >= 3.5 |
+| `invalid password module options` | Unknown top-level key (only `hasher`, `policy`, `breachCheck`), or non-boolean `zeroSecrets` | Fix the keys |
+| `invalid password hasher options` | Unknown key, out-of-range cost, bad pepper (< 32 bytes, all zero, bad id, no / two `current`), or a pepper zeroed before the hasher copied it | Fix the option; do not `fill(0)` the pepper in the factory |
+| `invalid password policy options` | Unknown key, `maxLength` outside 64-1024 or below `minLength` | Fix the policy |
+| `invalid breach checker options` | Unknown key or wrong type in `breachCheck` | Fix the options |
+| `invalid password generator options` | Bad `length`, `alphabet`, `words` or `separator` | Use the documented bounds |
+| `invalid password service` | `PasswordService` built without the module (listed in a feature module's `providers`) | Remove it from `providers`; inject the one `PasswordModule` provides |
+| `invalid password` | `hash()` of an empty, lone-surrogate or > 1024-byte password | Run `check()` first |
+| `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`) | Retry later, or accept fail-open |
+| `invalid envelope options` | Bad KEK list (size, id, mode, no / two `current`, all-zero or zeroed key, both `secretKey` and `publicKey`, invalid X-Wing public key), unknown key, or non-boolean `zeroSecrets` | Fix the KEKs; do not `fill(0)` them in the factory |
+| `envelope open failed` | Wrong context, tampered or truncated value, unknown / seal-only kid, removed KEK | Check the context string and that the value's KEK is still in `keks` |
+| `envelope context must be 1-256 printable ASCII characters` | Bad `seal` context | Use ASCII like `data:users.totp:42` |
+| `envelope plaintext must be 1-65536 bytes` | Empty or too large plaintext | Seal secrets only; split or use another tool for bulk data |
+| `envelope plaintext must be a well-formed string or a Uint8Array` | Wrong type or lone surrogates | Pass a `Buffer` or valid string |
+
+## 9. Unexpected 401 / 403 (no message, by design)
+
+401 checklist:
+
+1. Route should be open? Add `@Public()` (and no per-route guard, which ignores it).
+2. Token sent where the extractors look (`Authorization: Bearer <jwt>`, or the cookie / handshake you
+   configured)? Explicit `extractors` replace the defaults.
+3. `issuer` and `audience` identical on issuer and resource server?
+4. Token from another issuer (no `typ: at+jwt`, no `jti`)? `allowGenericTyp: true` on the client.
+5. Header `alg` in `algorithms`, `kid` present (remote JWKS)? Look for `JWKS refresh failed`.
+6. Expired, or clocks skewed? `clockToleranceSec` (max 300).
+7. Revoked `jti`, or `Revocation check failed` / `Key resolution failed` in the logs?
+8. `validateUser` returned a falsy value? GraphQL without `context: ({ req }) => ({ req })`? A
+   subscription? An rpc handler?
+9. Refresh: every refresh failure is 401; look for `Refresh token reuse detected`.
+
+403: a `@Roles` / `@Scopes` / `@RequireAmr` requirement failed (claims are frozen at login: re-login
+after a role change), or the CSRF check refused a cookie-borne token on an unsafe method (check
+`Origin` against `allowedOrigins`).

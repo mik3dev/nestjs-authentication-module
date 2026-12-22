@@ -53,9 +53,10 @@ Breaking any of these is a security bug or a boot failure. Follow them even if t
    role, permission or password change, call `revokeAllSessions(subject)`. Access tokens already issued
    stay valid until `exp` unless `revokeAccessToken(payload)` is called, which needs the same
    `revocationStore` set on the issuer and on every resource server.
-8. The in-memory refresh and revocation stores are single-process and lost on restart. Production with
-   more than one instance (or separate resource servers) needs a shared `RefreshTokenStore` whose
-   `consume` is atomic per token hash, and a shared `TokenRevocationStore` read by every verifier.
+8. The in-memory refresh and revocation stores are single-process and lost on restart. More than one
+   issuer instance needs one shared `RefreshTokenStore` whose `consume` is atomic per token hash. More
+   than one verifier (issuer instances, resource servers or their replicas) needs one shared
+   `TokenRevocationStore` that every verifier reads and the issuer writes.
 9. A `fromCookie` extractor has CSRF on: an unsafe request (POST, PUT, ...) carrying the cookie passes
    only with `Sec-Fetch-Site: same-origin` or an `Origin` exactly equal to an `allowedOrigins` entry.
    List the front-end origins there (boot warns when it is empty). Never set `csrf: false` for a browser app.
