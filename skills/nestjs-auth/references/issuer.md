@@ -1,3 +1,268 @@
 # Issuer
 
 Covers `AuthenticationModule`, issuing, refreshing and revoking sessions, the refresh and revocation store contracts, and the JWKS endpoint.
+
+The issuer is the app that logs users in. It signs access tokens, hands out opaque refresh tokens and
+publishes its public keys at `GET /.well-known/jwks.json`. A service that only checks tokens is a
+resource server: see resource-server.md.
+
+Full app: https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server
+
+## 1. Register the module
+
+Register `AuthenticationModule` once, in the root module. It is global: `AuthenticationService`,
+`JwtAuthGuard` and the global guard work in every feature module without importing it again.
+
+```ts
+import { generateKeyPairSync } from 'node:crypto';
+import { Module } from '@nestjs/common';
+import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+
+// Dev only: a fresh Ed25519 key per boot, so every token dies on restart. In production read the
+// PEM from a secret manager, or seal it (see envelope.md), and keep a stable key with rotation.
+const { privateKey } = generateKeyPairSync('ed25519', {
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+
+@Module({
+  imports: [
+    AuthenticationModule.register({
+      keys: [{ privateKey }],
+      issuer: 'https://auth.example.com',
+      audience: 'example-api',
+      accessTokenExpiresIn: '15m',
+      refreshTokenExpiresIn: '7d',
+      sessionMaxAge: '30d',
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+With configuration from DI, use `registerAsync({ imports?, inject?, useFactory })`. The factory runs
+once at boot; its result is validated like `register()` input.
+
+```ts
+import { AuthenticationModule, type RefreshTokenStore, type TokenRevocationStore } from '@mik3dev/nestjs-auth';
+
+// Provided (and exported) by a module of yours, for example backed by Redis or SQL.
+export const REFRESH_TOKEN_STORE = Symbol('REFRESH_TOKEN_STORE');
+export const REVOCATION_STORE = Symbol('REVOCATION_STORE');
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value === '') throw new Error(`missing env ${name}`);
+  return value;
+}
+
+export const auth = AuthenticationModule.registerAsync({
+  inject: [REFRESH_TOKEN_STORE, REVOCATION_STORE],
+  useFactory: (refreshTokenStore: RefreshTokenStore, revocationStore: TokenRevocationStore) => ({
+    keys: [{ privateKey: requireEnv('JWT_PRIVATE_KEY') }],
+    issuer: requireEnv('JWT_ISSUER'),
+    audience: requireEnv('JWT_AUDIENCE'),
+    accessTokenExpiresIn: '15m',
+    refreshTokenExpiresIn: '7d',
+    sessionMaxAge: '30d',
+    refreshTokenStore,
+    revocationStore,
+  }),
+});
+```
+
+### Options (`AuthModuleOptions`)
+
+| Option | Required | Default | Notes |
+|---|---|---|---|
+| `keys` | one of `keys` / `keyStore` | | `KeyInput[]`; exactly one `active` key with a `privateKey` (keys-and-rotation.md) |
+| `keyStore` | one of `keys` / `keyStore` | | A `KeyStore` such as `MemoryKeyStore` or your KMS adapter |
+| `issuer` | yes | | `iss` claim; non-empty string |
+| `audience` | yes | | `aud` claim; every resource server must expect this exact value |
+| `accessTokenExpiresIn` | yes | | Whole seconds (`900`) or a timespan (`'15m'`). A digit-only string (`'900'`) fails boot |
+| `refreshTokenExpiresIn` | yes | | Sliding lifetime of each refresh token |
+| `sessionMaxAge` | no | no cap | Absolute cap on a session across refreshes; also caps access-token `exp` |
+| `refreshTokenStore` | no | `MemoryRefreshTokenStore` (boot warning) | See section 4 |
+| `revocationStore` | no | none | Enables `revokeAccessToken` and the `jti` check |
+| `clockToleranceSec` | no | `0` | Max `300` |
+| `globalGuard` | no | `true` | `false` makes the global guard a no-op (routes-and-guards.md) |
+| `extractors` | no | Bearer (http), handshake (socket.io) | Replaces the defaults everywhere |
+| `validateUser` | no | none | Maps the verified payload to `request.user` |
+
+- `allowGenericTyp` is a client-only option: setting it here, even to `undefined`, fails boot.
+- Every shape error throws at boot as `[AuthenticationModule] Invalid options: <message>`
+  (troubleshooting.md).
+- Set `sessionMaxAge`. Without it a refresh token used once per `refreshTokenExpiresIn` slides forever
+  and carries the login-time roles forever.
+
+## 2. Sessions
+
+| Method | Does | Fails with |
+|---|---|---|
+| `issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })` | Starts a session (one refresh family); returns `Session` | plain `Error` on bad input (a 500: a bug, not a 401) |
+| `refreshSession(refreshToken)` | Consumes the token, returns a new `Session` in the same family | `401 Unauthorized` for every token failure |
+| `revokeSession(refreshToken)` | Logout: revokes the token's family | never for a bad token (silent no-op) |
+| `revokeAllSessions(subject)` | Revokes every session of the subject existing now | `Error('invalid session subject')` |
+| `revokeAccessToken(payload)` | Denies one access token by `jti` until `exp` + 300 s | `Error('revocationStore is not configured')`, `Error('payload must have jti and exp')` |
+
+`Session` = `{ accessToken, refreshToken, tokenType: 'Bearer', expiresIn, refreshExpiresIn }`
+(lifetimes in seconds).
+
+`issueSession` rules:
+
+- `amr` is required and non-empty (RFC 8176, for example `['pwd']`, `['pwd', 'otp']`).
+- `scope` is a string or a list of strings without whitespace (joined with spaces). `roles` is a
+  string array.
+- `claims` must be JSON values (no `Date`, class instance, `undefined`, `NaN`), depth <= 32, at most
+  4 KiB as UTF-8 JSON after reserved names are dropped, else `Error('invalid claims')`.
+- These names are reserved and silently dropped from `claims`: `iss`, `aud`, `sub`, `exp`, `iat`,
+  `nbf`, `jti`, `amr`, `auth_time`, `scope`, `roles`, `token_use`. The service sets them itself
+  (never `nbf` or `token_use`).
+- Call it only after your own credential check. The library never sees passwords (passwords.md).
+
+```ts
+import { Body, Controller, Get, HttpCode, Post, UnauthorizedException } from '@nestjs/common';
+import { AuthenticationService, CurrentUser, Public, type JwtPayload, type Session } from '@mik3dev/nestjs-auth';
+
+/** Your credential check (see passwords.md); undefined when the credentials are wrong. */
+declare function verifyCredentials(email: string, password: string): Promise<{ id: string; roles: string[] } | undefined>;
+
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly auth: AuthenticationService) {}
+
+  @Public()
+  @HttpCode(200)
+  @Post('login')
+  async login(@Body('email') email: string, @Body('password') password: string): Promise<Session> {
+    const user = await verifyCredentials(email, password);
+    if (!user) throw new UnauthorizedException();
+    return this.auth.issueSession(user.id, { amr: ['pwd'], roles: user.roles });
+  }
+
+  @Public() // the refresh token is the credential here; rate-limit this route
+  @HttpCode(200)
+  @Post('refresh')
+  refresh(@Body('refresh_token') refreshToken: string): Promise<Session> {
+    return this.auth.refreshSession(refreshToken);
+  }
+
+  @HttpCode(204) // behind the global guard: needs the access token
+  @Post('logout')
+  async logout(@Body('refresh_token') refreshToken: string, @CurrentUser() user: JwtPayload): Promise<void> {
+    await this.auth.revokeSession(refreshToken);
+    await this.auth.revokeAccessToken(user); // only with revocationStore configured
+  }
+
+  @HttpCode(204)
+  @Post('logout-all')
+  async logoutAll(@CurrentUser() user: JwtPayload): Promise<void> {
+    if (!user.sub) throw new UnauthorizedException();
+    await this.auth.revokeAllSessions(user.sub);
+    await this.auth.revokeAccessToken(user);
+  }
+
+  @Get('me')
+  me(@CurrentUser() user: JwtPayload): JwtPayload {
+    return user;
+  }
+}
+```
+
+### Refresh rules
+
+- Refresh tokens are opaque: 32 random bytes in base64url (43 chars). Not JWTs; there is no refresh
+  guard. The store only ever sees their SHA-256 hex.
+- Single use and sliding: each `refreshSession` burns the token and returns a successor that lives
+  `refreshTokenExpiresIn`, capped by `sessionMaxAge`. A refresh with less than 1 s left to the session
+  deadline is 401.
+- Reuse detection is strict: presenting an already-used token revokes the whole family and logs warn
+  `Refresh token reuse detected`. Two concurrent refreshes with one token therefore log the user out.
+  Make clients serialize refreshes (one in flight, others wait for its result).
+- Every token failure (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`) is the same
+  401. Store and key-store errors propagate unchanged (not 401).
+- The signing key is fetched before the token is consumed, so a key-store outage does not burn it. Any
+  failure after the consume burns it: the user must log in again.
+- Rate-limit `/auth/refresh` and `/auth/login` yourself (for example `@nestjs/throttler`); the library
+  does not.
+
+### Session data is frozen at login
+
+`amr`, `auth_time`, `scope`, `roles` and `claims` are stored with the family and copied into every
+refreshed access token. After a role, permission, password or ban change:
+
+1. Call `revokeAllSessions(subject)`: no refresh succeeds after that; the user logs in again.
+2. Access tokens already issued stay valid until `exp`. To cut them off, call
+   `revokeAccessToken(payload)` for each one you know of (needs `revocationStore`), or check the user
+   in `validateUser` on every request (routes-and-guards.md), or keep `accessTokenExpiresIn` short.
+
+`revokeAllSessions` covers sessions that exist at call time; a later login is unaffected.
+
+## 3. Logout window and access-token revocation
+
+`revokeSession` / `revokeAllSessions` end refresh tokens only. An access token stays valid until its
+`exp` unless:
+
+1. `revocationStore` is set on the issuer **and the same store (or one that sees the issuer's writes)
+   is set on every resource server** (`AuthenticationClientModule` option of the same name), and
+2. you call `revokeAccessToken(request.user)`. It needs a non-empty `jti` and a finite `exp`, and
+   denies the `jti` until `exp` + 300 s (the maximum `clockToleranceSec`).
+
+Every guard then checks the store by `jti` after the token's claims. If the store throws, the request
+is 401 and warn `Revocation check failed` is logged (at most once per 30 s per verifier).
+`revokeAccessToken` does not touch refresh tokens: call `revokeSession` too.
+
+## 4. Stores
+
+Both are ports. Pass your own implementation (Redis, SQL); Postgres versions are in the example app:
+https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/storage/pg
+
+`RefreshTokenStore` (all times epoch ms):
+
+| Method | Contract |
+|---|---|
+| `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }`. A record saved into an already revoked family must consume as `invalid` |
+| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId }`. Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
+| `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |
+| `revokeSubject(subject)` | Revoke the families of `subject` that exist at call time, not later logins |
+
+- Implement `consume` as one atomic operation: a single conditional `UPDATE ... WHERE consumed_at IS
+  NULL ... RETURNING` in SQL, or a Lua script / `WATCH`-`MULTI` in Redis. A read-then-write is a race
+  that lets a stolen token be refreshed twice.
+- Keep a consumed token as a marker (family, subject, expiry) until it would have expired, so a replay
+  is reported as `reused` (family revoked) instead of `invalid`.
+
+`TokenRevocationStore`: `revoke(jti, expiresAt)` (finite epoch ms; the entry may be forgotten after it)
+and `isRevoked(jti, now)` (true while revoked and `now < expiresAt`).
+
+When you need shared stores:
+
+- `RefreshTokenStore`: only the issuer uses it. One issuer process can use memory (every session is
+  lost on restart). More than one issuer instance needs one shared store with an atomic `consume`.
+- `TokenRevocationStore`: every verifier reads it. One process that both issues and verifies can use
+  memory. More than one verifier (issuer instances, resource servers, or their replicas) needs one
+  shared store that all of them read and the issuer writes.
+
+`MemoryRefreshTokenStore` and `MemoryTokenRevocationStore` are per process and lost on restart. The
+issuer logs a boot warning when `refreshTokenStore` is defaulted. There is no default revocation store.
+
+## 5. JWKS endpoint
+
+- `GET /.well-known/jwks.json` is registered by the module (controller `JwksController`), is
+  `@Public()` and answers `Cache-Control: public, max-age=300`.
+- It publishes the `next`, `active` and `retiring` public keys, recomputed on each request, so a
+  rotation shows at once. A key-store error is logged as `Error generating JWKS: ...` and answered 500.
+- `app.setGlobalPrefix()` applies to it like any controller: point the resource servers' `jwksUrl` at
+  the prefixed path or exclude the route from the prefix.
+- Rotation and key choice: keys-and-rotation.md.
+
+## 6. Checklist
+
+- [ ] One `AuthenticationModule` registration, in the root module.
+- [ ] Login, refresh, signup and health routes are `@Public()`; everything else stays guarded.
+- [ ] `sessionMaxAge` set; `accessTokenExpiresIn` short (minutes).
+- [ ] Shared `refreshTokenStore` with atomic `consume` once there is more than one issuer instance.
+- [ ] Same `revocationStore` on the issuer and every resource server, if you revoke access tokens.
+- [ ] `revokeAllSessions` after role / password changes.
+- [ ] Login and refresh are rate-limited; clients serialize refreshes.
+- [ ] Unknown user at login: `verifyDummy` before the 401 (passwords.md).
