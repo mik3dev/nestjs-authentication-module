@@ -1,5 +1,9 @@
 # @mik3dev/auth-password
 
+## 1.0.0-alpha.3
+
+No changes in this release.
+
 ## 1.0.0-alpha.2
 
 No changes in this release.
