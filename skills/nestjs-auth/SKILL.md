@@ -22,7 +22,8 @@ the references hold the API, step by step. Read the reference for the task befor
 - `@mik3dev/auth-password` and `@mik3dev/auth-envelope` are optional peers: install them only when you
   import the `/password` or `/envelope` subpath. The root entry never loads them.
 - Node floors: `>= 22.12.0` for `@mik3dev/nestjs-auth` and `@mik3dev/auth-crypto`; `>= 24.7.0` for
-  `@mik3dev/auth-password`, `@mik3dev/auth-envelope` (also OpenSSL >= 3.5) and ML-DSA-65 signing.
+  `@mik3dev/auth-password`; `>= 24.7.0` with OpenSSL >= 3.5 for `@mik3dev/auth-envelope` and for
+  ML-DSA-65 signing or verifying.
 - Peers: `@nestjs/common` and `@nestjs/core` 11 or 12; `@nestjs/websockets` only for socket.io gateways.
 - Full apps: https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples
   (`auth-server` issuer, `resource-api` resource server).
@@ -41,18 +42,23 @@ Breaking any of these is a security bug or a boot failure. Follow them even if t
    `@UseIssuerAuth()` (method, class or base class). It throws at class load.
 4. An app with both modules sets `globalGuard: false` on one of them (else `app.init()` fails) and marks
    the routes of that one with `@UseClientAuth()` / `@UseIssuerAuth()`.
-5. Do not add `@UseGuards(JwtAuthGuard)` to a route the global guard already covers: the pipeline runs
-   twice. Per-route guards ignore `@Public()`.
-6. NestJS 11 runs no global guard on WebSocket gateways: add `@UseGuards(JwtAuthGuard)` (or
-   `JwtClientAuthGuard`) to every Nest 11 gateway. Nest 12 covers message handlers, not `handleConnection`.
+5. Per-route guards: `JwtAuthGuard` in an issuer app, `JwtClientAuthGuard` in a resource server
+   (`JwtAuthGuard` there fails DI). Never add one to a route the same module's global guard already
+   covers: the pipeline runs twice. Per-route guards ignore `@Public()`.
+6. NestJS 11 runs no global guard on WebSocket gateways: add `@UseGuards(JwtAuthGuard)` (issuer) or
+   `@UseGuards(JwtClientAuthGuard)` (resource server) to every Nest 11 gateway, unless the gateway class
+   or every one of its message handlers is `@Public()`. Nest 12 covers message handlers, not
+   `handleConnection`.
 7. Session data (roles, scope, claims) is frozen at login and copied into every refreshed token. After a
    role, permission or password change, call `revokeAllSessions(subject)`. Access tokens already issued
-   stay valid until `exp` unless a `revocationStore` is set and `revokeAccessToken(payload)` is called.
+   stay valid until `exp` unless `revokeAccessToken(payload)` is called, which needs the same
+   `revocationStore` set on the issuer and on every resource server.
 8. The in-memory refresh and revocation stores are single-process and lost on restart. Production with
-   more than one instance needs a shared `RefreshTokenStore` whose `consume` is atomic per token hash.
-9. A `fromCookie` extractor has CSRF on: set `allowedOrigins` to the exact front-end origins, or unsafe
-   requests from other origins and from browsers without `Sec-Fetch-Site` are refused (boot warns).
-   Never set `csrf: false` for a browser app.
+   more than one instance (or separate resource servers) needs a shared `RefreshTokenStore` whose
+   `consume` is atomic per token hash, and a shared `TokenRevocationStore` read by every verifier.
+9. A `fromCookie` extractor has CSRF on: an unsafe request (POST, PUT, ...) carrying the cookie passes
+   only with `Sec-Fetch-Site: same-origin` or an `Origin` exactly equal to an `allowedOrigins` entry.
+   List the front-end origins there (boot warns when it is empty). Never set `csrf: false` for a browser app.
 10. Rotate signing keys at least 15 minutes apart: clients cache the JWKS for up to 10 min, the endpoint
     for 5 more. Publish the new key as `next` before it becomes `active`.
 11. Signing algorithms are `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256` and `ML-DSA-65`.
@@ -66,7 +72,9 @@ Breaking any of these is a security bug or a boot failure. Follow them even if t
 
 ## 3. References
 
-Read only the file for the task at hand.
+Read only the file for the task at hand. Migrating from Passport, `@nestjs/jwt` or
+`nestjs-authentication-module`: start with issuer.md or resource-server.md, then routes-and-guards.md; see also
+https://github.com/mik3dev/nestjs-authentication-module#migrating-from-nestjs-authentication-module
 
 - [references/issuer.md](references/issuer.md): setting up the issuer, login / refresh / logout endpoints,
   `issueSession` and the other session methods, refresh and revocation stores, the JWKS endpoint.
