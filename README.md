@@ -152,7 +152,7 @@ export class OrdersModule {}
 
 The refresh-token store defaults to `MemoryRefreshTokenStore`, which is single-process (the issuer warns at boot): production needs a persistent `refreshTokenStore`, plus a `revocationStore` if you want to revoke access tokens before `exp`.
 
-Both modules are global and must be registered once per application. Registering the issuer and the resource-server module in the same app with the global guard on fails at `app.init()`: set `globalGuard: false` on one of them, or protect client-token routes with `@UseClientAuth()`. The [`@mik3dev/nestjs-auth` README](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) covers sessions, key rotation, revocation, cookies and CSRF, `validateUser`, the `/envelope` and `/password` subpaths, and the validation rules.
+Both modules are global and must be registered once per application. Registering the issuer and the resource-server module in the same app with the global guard on fails at `app.init()`: set `globalGuard: false` on one of them and mark that module's routes `@UseClientAuth()` / `@UseIssuerAuth()`. The [`@mik3dev/nestjs-auth` README](https://github.com/mik3dev/nestjs-authentication-module/tree/main/packages/nestjs-auth) covers sessions, key rotation, revocation, cookies and CSRF, `validateUser`, the `/envelope` and `/password` subpaths, and the validation rules.
 
 ## AI coding assistants
 
@@ -165,8 +165,9 @@ npx skills add mik3dev/nestjs-authentication-module
 # only Claude Code
 npx skills add mik3dev/nestjs-authentication-module -a claude-code
 
-# pin to a release
-npx skills add mik3dev/nestjs-authentication-module@v1.0.0-alpha.2
+# pin to a release tag that includes the skill (the first release after
+# v1.0.0-alpha.2 adds it) or to a full commit SHA
+npx skills add mik3dev/nestjs-authentication-module@<tag-or-sha>
 ```
 
 For public repos the skills CLI sends install telemetry (source repo, skill names, agents) to skills.sh. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to turn it off.

@@ -150,6 +150,8 @@ the existing `<!-- snippet:skip -->` marker, sparingly.
 - **Hygiene scope:** every `skills/**/*.md`, frontmatter and `references/` included.
 - **Pinning:** release tags already exist (`v1.0.0-alpha.2` was created by `publish.yml`'s tag job), so the
   README documents the pinned form now, with `v1.0.0-alpha.2` as the example.
+  Corrected in the final review: `v1.0.0-alpha.2` has no `skills/`, so the README shows `@<tag-or-sha>` (a
+  release tag that includes the skill, or a full commit SHA).
 
 ## Left to the builder
 
