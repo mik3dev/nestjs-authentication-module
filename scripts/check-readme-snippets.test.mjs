@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GENERATED_MARKER, extractSnippets, readmeFiles } from './check-readme-snippets.mjs';
@@ -130,7 +130,7 @@ describe('check-readme-snippets multi-file mode (--out)', () => {
   it('writes distinct names per source file', async () => {
     const dir = tree({ 'a/x.md': ts('a1();') + ts('a2();'), 'b/x.md': ts('b1();') });
     try {
-      const r = await run(dir, '--out', 'out', 'a/x.md', 'b/x.md');
+      const r = await run(dir, '--out', 'out', 'a', 'b');
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(outputs(join(dir, 'out')), ['a-x-1.ts', 'a-x-2.ts', 'b-x-1.ts']);
       const first = readFileSync(join(dir, 'out', 'a-x-1.ts'), 'utf8');
@@ -200,9 +200,9 @@ describe('check-readme-snippets multi-file mode (--out)', () => {
   });
 
   it('fails on two sources that map to one output name', async () => {
-    const dir = tree({ 'a/b-c.md': ts('x();'), 'a-b/c.md': ts('y();') });
+    const dir = tree({ 'x/b-c.md': ts('x();'), 'x-b/c.md': ts('y();') });
     try {
-      const r = await run(dir, '--out', 'out', 'a/b-c.md', 'a-b/c.md');
+      const r = await run(dir, '--out', 'out', 'x', 'x-b');
       assert.equal(r.status, 1);
       assert.match(r.stderr, /output name collision/);
     } finally {
@@ -235,11 +235,84 @@ describe('check-readme-snippets multi-file mode (--out)', () => {
     }
   });
 
+  it('names outputs from the argument, not the cwd: same names from two cwds', async () => {
+    const dir = tree({ 'skills/nestjs-auth/SKILL.md': ts('s();'), 'skills/nestjs-auth/references/issuer.md': ts('i();'), 'skills/one.md': ts('o();'), 'deep/er/.keep': '' });
+    try {
+      const want = ['nestjs-auth-SKILL-1.ts', 'nestjs-auth-references-issuer-1.ts', 'one-1.ts'];
+      const a = await run(dir, '--out', join(dir, 'out-a'), 'skills/nestjs-auth', 'skills/one.md');
+      assert.equal(a.status, 0, a.stderr);
+      const b = await run(join(dir, 'deep', 'er'), '--out', join(dir, 'out-b'), '../../skills/nestjs-auth', join(dir, 'skills', 'one.md'));
+      assert.equal(b.status, 0, b.stderr);
+      assert.deepEqual(outputs(join(dir, 'out-a')), want);
+      assert.deepEqual(outputs(join(dir, 'out-b')), want);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('follows a symlink to a .md file inside a directory argument', async () => {
+    const dir = tree({ 'shared/real.md': ts('r();'), 'skill/SKILL.md': ts('s();') });
+    try {
+      symlinkSync(join(dir, 'shared', 'real.md'), join(dir, 'skill', 'linked.md'));
+      const r = await run(dir, '--out', 'out', 'skill');
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(outputs(join(dir, 'out')), ['skill-SKILL-1.ts', 'skill-linked-1.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails, one line, on a symlinked directory or a dangling .md symlink inside a directory argument', async () => {
+    for (const kind of ['dir', 'dangling']) {
+      const dir = tree({ 'shared/sub/x.md': ts('x();'), 'skill/SKILL.md': ts('s();') });
+      try {
+        if (kind === 'dir') symlinkSync(join(dir, 'shared', 'sub'), join(dir, 'skill', 'refs'));
+        else symlinkSync(join(dir, 'nowhere.md'), join(dir, 'skill', 'gone.md'));
+        const r = await run(dir, '--out', 'out', 'skill');
+        assert.equal(r.status, 1, kind);
+        assert.match(r.stderr, /symlink/, kind);
+        assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('prints usage (exit 2) for --out without files, a bad flag, or several files without --out', async () => {
     for (const args of [['--out', 'out'], ['--out'], ['--nope', 'a.md'], ['--allow-empty', 'a.md'], ['a.md', 'b.md']]) {
       const r = await run(tmpdir(), ...args);
       assert.equal(r.status, 2, args.join(' '));
       assert.match(r.stderr, /^usage: /);
+    }
+  });
+});
+
+describe('check-readme-snippets README mode, end to end', () => {
+  // README mode writes to <script dir>/../tests/readme-snippets/src, so run a copy of the script in a temp tree
+  it('writes snippet-<n>.ts, removes stale snippets, keeps other files', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const dir = mkdtempSync(join(tmpdir(), 'readme-mode-'));
+    try {
+      mkdirSync(join(dir, 'scripts'));
+      copyFileSync(fileURLToPath(new URL('./check-readme-snippets.mjs', import.meta.url)), join(dir, 'scripts', 'check-readme-snippets.mjs'));
+      const out = join(dir, 'tests', 'readme-snippets', 'src');
+      mkdirSync(out, { recursive: true });
+      writeFileSync(join(out, 'snippet-9.ts'), 'stale();\n');
+      writeFileSync(join(out, 'keep.ts'), 'keep();\n');
+      writeFileSync(join(dir, 'README.md'), ['# R', `${fence}ts`, 'a();', fence, `${fence}bash`, 'x', fence, `${fence}ts`, 'b();', fence].join('\n'));
+      const r = spawnSync(process.execPath, [join(dir, 'scripts', 'check-readme-snippets.mjs'), 'README.md'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), 'extracted 2 snippet(s) from README.md');
+      assert.deepEqual(readdirSync(out).sort(), ['keep.ts', 'snippet-1.ts', 'snippet-2.ts']);
+      assert.equal(readFileSync(join(out, 'snippet-1.ts'), 'utf8'), 'a();\n\nexport {};\n');
+      assert.equal(readFileSync(join(out, 'snippet-2.ts'), 'utf8'), 'b();\n\nexport {};\n');
+      writeFileSync(join(dir, 'README.md'), '# nothing\n');
+      const empty = spawnSync(process.execPath, [join(dir, 'scripts', 'check-readme-snippets.mjs'), 'README.md'], { cwd: dir, encoding: 'utf8' });
+      assert.equal(empty.status, 1);
+      assert.equal(empty.stderr.trim(), 'check-readme-snippets: no ts snippets found');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

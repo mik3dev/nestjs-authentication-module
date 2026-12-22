@@ -4,9 +4,11 @@
 // README mode: node scripts/check-readme-snippets.mjs <markdown>
 //   writes tests/readme-snippets/src/snippet-<n>.ts; a file without ts blocks fails (`no ts snippets found`).
 // Multi-file mode: node scripts/check-readme-snippets.mjs --out <dir> [--allow-empty] <markdown or dir>...
-//   a directory argument stands for every `.md` under it (recursive, sorted), so no shell glob is needed.
-//   Each block goes to <dir>/<source>-<n>.ts, <source> being the file's path relative to the cwd (leading `..`
-//   dropped, `.md` stripped, separators -> `-`, other unsafe characters -> `_`). Two sources with one name fail.
+//   a directory argument stands for every `.md` under it (recursive, sorted), so no shell glob is needed; a
+//   symlink to a regular `.md` file is followed, a symlinked directory or a dangling `.md` symlink fails.
+//   Each block goes to <dir>/<source>-<n>.ts, independent of the cwd: <source> is the directory argument's
+//   basename plus the file's path under it, or a file argument's own basename (`.md` stripped, separators ->
+//   `-`, other unsafe characters -> `_`). Two sources with one name fail.
 //   Every file ends with GENERATED_MARKER; files in <dir> carrying it that this run does not write are removed,
 //   other files are kept and never overwritten. `--allow-empty` lets a file with zero ts blocks pass.
 //
@@ -15,8 +17,8 @@
 // lowercased, so `ts title="a.ts"` and `TS` work. `ts` and `typescript` are extracted;
 // tsx, mts, cts, typescriptreact and `ts{1}`-style attached attributes throw, since they would otherwise
 // be dropped unchecked. Every other language (including ones that merely start with `ts`) is ignored.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKIP = '<!-- snippet:skip -->';
@@ -85,22 +87,35 @@ function readmeMain(file) {
   console.log(`extracted ${snippets.length} snippet(s) from ${file}`);
 }
 
-/** the markdown files an argument stands for: itself, or every `.md` under a directory (sorted) */
+const safeName = parts => parts.join('-').replace(/\.md$/i, '').replace(/[^A-Za-z0-9_-]/g, '_');
+
+/** the markdown files an argument stands for, each with its output base name: the file itself, or every
+ * `.md` under a directory (sorted), named from the directory's basename and the path under it */
 function markdownFiles(arg) {
   const abs = resolve(arg);
   if (!existsSync(abs)) throw new Error(`cannot read ${arg}`);
-  if (!statSync(abs).isDirectory()) return [abs];
-  const found = readdirSync(abs, { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && /\.md$/i.test(entry.name))
-    .map(entry => join(entry.parentPath, entry.name))
-    .sort();
+  if (!statSync(abs).isDirectory()) return [{ file: abs, base: safeName([basename(abs)]) }];
+  const found = [];
+  for (const entry of readdirSync(abs, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    if (entry.isSymbolicLink()) {
+      // recursive readdir does not descend into a linked directory: refuse rather than skip its files
+      let target;
+      try {
+        target = statSync(path);
+      } catch {
+        if (/\.md$/i.test(entry.name)) throw new Error(`dangling symlink: ${relative(abs, path)}`);
+        continue;
+      }
+      if (target.isDirectory()) throw new Error(`symlinked directory is not followed: ${relative(abs, path)}`);
+      if (!target.isFile() || !/\.md$/i.test(entry.name)) continue;
+    } else if (!entry.isFile() || !/\.md$/i.test(entry.name)) {
+      continue;
+    }
+    found.push(path);
+  }
   if (found.length === 0) throw new Error(`no markdown files in ${arg}`);
-  return found;
-}
-
-function sourceName(abs) {
-  const parts = relative(process.cwd(), abs).split(sep).filter(part => part !== '..' && part !== '.' && part !== '');
-  return parts.join('-').replace(/\.md$/i, '').replace(/[^A-Za-z0-9_-]/g, '_');
+  return found.sort().map(file => ({ file, base: safeName([basename(abs), ...relative(abs, file).split(sep)]) }));
 }
 
 const isGenerated = path => {
@@ -112,9 +127,11 @@ const isGenerated = path => {
 };
 
 function multiMain({ out, allowEmpty, inputs }) {
-  const files = [...new Set(inputs.flatMap(markdownFiles))];
+  // a file reached through two arguments is extracted once, under the first argument's name
+  const sources = new Map();
+  for (const { file, base } of inputs.flatMap(markdownFiles)) if (!sources.has(file)) sources.set(file, base);
   const outputs = new Map();
-  for (const file of files) {
+  for (const [file, base] of sources) {
     const shown = relative(process.cwd(), file);
     let snippets;
     try {
@@ -123,7 +140,6 @@ function multiMain({ out, allowEmpty, inputs }) {
       throw new Error(`${shown}: ${err?.code === 'ENOENT' ? 'cannot read the markdown file' : err.message}`, { cause: err });
     }
     if (snippets.length === 0 && !allowEmpty) throw new Error(`no ts snippets found: ${shown}`);
-    const base = sourceName(file);
     snippets.forEach((snippet, i) => {
       const name = `${base}-${i + 1}.ts`;
       if (outputs.has(name)) throw new Error(`output name collision: ${name}`);
@@ -140,7 +156,7 @@ function multiMain({ out, allowEmpty, inputs }) {
     if (name.endsWith('.ts') && !outputs.has(name) && isGenerated(join(outDir, name))) rmSync(join(outDir, name));
   }
   for (const [name, content] of outputs) writeFileSync(join(outDir, name), content);
-  console.log(`extracted ${outputs.size} snippet(s) from ${files.length} file(s)`);
+  console.log(`extracted ${outputs.size} snippet(s) from ${sources.size} file(s)`);
 }
 
 /** @returns {{ mode: 'readme', file: string } | { mode: 'multi', out: string, allowEmpty: boolean, inputs: string[] } | null} */
@@ -165,7 +181,16 @@ function parseArgs(argv) {
   return inputs.length > 0 ? { mode: 'multi', out, allowEmpty, inputs } : null;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// compare real paths: import.meta.url is the resolved file, argv[1] may go through a symlink (macOS /var)
+const isMain = () => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+};
+
+if (isMain()) {
   const argv = process.argv.slice(2);
   const args = parseArgs(argv);
   if (!args) {
