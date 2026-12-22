@@ -120,23 +120,46 @@ redeployed.
   `Key resolution failed` (at most once per 30 s). At boot a custom store is checked: unique kids, the
   active key among the verification keys, and the active key has a `privateKey`.
 
+Create the store in an async provider factory, not with a top-level `await` (CommonJS, the Nest 11
+default, has none), and hand it to `registerAsync` through DI so rotation code can inject the same store:
+
 ```ts
+import { Global, Inject, Injectable, Module } from '@nestjs/common';
 import { MemoryKeyStore, AuthenticationModule } from '@mik3dev/nestjs-auth';
 
-const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 20 * 60_000 }); // >= access TTL + tolerance
+@Global()
+@Module({
+  providers: [
+    {
+      provide: MemoryKeyStore,
+      useFactory: () => MemoryKeyStore.generate({ gracePeriodMs: 20 * 60_000 }), // >= access TTL + tolerance
+    },
+  ],
+  exports: [MemoryKeyStore],
+})
+export class KeysModule {}
 
-export const auth = AuthenticationModule.register({
-  keyStore,
-  issuer: 'https://auth.example.com',
-  audience: 'example-api',
-  accessTokenExpiresIn: '15m',
-  refreshTokenExpiresIn: '7d',
+export const auth = AuthenticationModule.registerAsync({
+  imports: [KeysModule],
+  inject: [MemoryKeyStore],
+  useFactory: (keyStore: MemoryKeyStore) => ({
+    keyStore,
+    issuer: 'https://auth.example.com',
+    audience: 'example-api',
+    accessTokenExpiresIn: '15m',
+    refreshTokenExpiresIn: '7d',
+  }),
 });
 
-// Call from an admin endpoint or a scheduler, never more often than every 15 minutes.
-export async function rotateSigningKey(): Promise<string> {
-  const active = await keyStore.rotate();
-  return active.kid;
+@Injectable()
+export class KeyRotationService {
+  constructor(@Inject(MemoryKeyStore) private readonly keyStore: MemoryKeyStore) {}
+
+  // Call from an admin endpoint or a scheduler, never more often than every 15 minutes.
+  async rotateSigningKey(): Promise<string> {
+    const active = await this.keyStore.rotate();
+    return active.kid;
+  }
 }
 ```
 

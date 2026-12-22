@@ -226,8 +226,8 @@ CSRF check for a cookie-borne token:
   when `fromCookie` is called. A bad cookie name throws `invalid cookie name`.
 - CSRF on and no `allowedOrigins` boots with a warning (`Cookie extractor without allowedOrigins: browsers that do
   not send Sec-Fetch-Site will be refused`). List the front-end origins.
-- `csrf: false` disables the check. Never for a browser app unless the cookie is `SameSite=Strict` or
-  another CSRF defence exists.
+- `csrf: false` disables the check. Never for a browser app unless every auth cookie is `SameSite=Strict`
+  or another CSRF defence is in place.
 - **Only an extractor returned by `fromCookie` and passed directly in `extractors` is CSRF-checked.**
   The guard recognises it by its `cookie` property. A wrapper (`req => cookieExtractor(req)`), or a
   custom extractor reading `req.cookies`, silently gets no CSRF check.

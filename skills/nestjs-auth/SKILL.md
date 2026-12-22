@@ -59,7 +59,8 @@ Breaking any of these is a security bug or a boot failure. Follow them even if t
    `TokenRevocationStore` that every verifier reads and the issuer writes.
 9. A `fromCookie` extractor has CSRF on: an unsafe request (POST, PUT, ...) carrying the cookie passes
    only with `Sec-Fetch-Site: same-origin` or an `Origin` exactly equal to an `allowedOrigins` entry.
-   List the front-end origins there (boot warns when it is empty). Never set `csrf: false` for a browser app.
+   List the front-end origins there (boot warns when it is empty). Never set `csrf: false` for a browser app
+   unless every auth cookie is `SameSite=Strict` or another CSRF defence is in place.
 10. Rotate signing keys at least 15 minutes apart: clients cache the JWKS for up to 10 min, the endpoint
     for 5 more. Publish the new key as `next` before it becomes `active`.
 11. Signing algorithms are `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256` and `ML-DSA-65`.

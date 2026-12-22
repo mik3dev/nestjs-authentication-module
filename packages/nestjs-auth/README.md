@@ -214,12 +214,45 @@ Revocation: after you remove a key, resource servers may keep honouring it for u
 
 #### `MemoryKeyStore`
 
-```typescript
-import { MemoryKeyStore } from '@mik3dev/nestjs-auth';
+Create it in an async provider factory (CommonJS, the Nest 11 default, has no top-level `await`) and pass it to `registerAsync`, so rotation code can inject the same store:
 
-const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 }); // alg defaults to Ed25519
-AuthenticationModule.register({ keyStore, issuer, audience, accessTokenExpiresIn: '15m', refreshTokenExpiresIn: '7d' });
-await keyStore.rotate(); // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
+```typescript
+import { Global, Inject, Injectable, Module } from '@nestjs/common';
+import { AuthenticationModule, MemoryKeyStore } from '@mik3dev/nestjs-auth';
+
+@Global()
+@Module({
+  providers: [
+    {
+      provide: MemoryKeyStore,
+      useFactory: () => MemoryKeyStore.generate({ gracePeriodMs: 7 * 24 * 3_600_000 }), // alg defaults to Ed25519
+    },
+  ],
+  exports: [MemoryKeyStore],
+})
+export class KeysModule {}
+
+export const auth = AuthenticationModule.registerAsync({
+  imports: [KeysModule],
+  inject: [MemoryKeyStore],
+  useFactory: (keyStore: MemoryKeyStore) => ({
+    keyStore,
+    issuer: 'https://auth.example.com',
+    audience: 'example-api',
+    accessTokenExpiresIn: '15m',
+    refreshTokenExpiresIn: '7d',
+  }),
+});
+
+@Injectable()
+export class KeyRotationService {
+  constructor(@Inject(MemoryKeyStore) private readonly keyStore: MemoryKeyStore) {}
+
+  async rotate(): Promise<string> {
+    // the `next` key becomes `active`, the old one `retiring` until gracePeriodMs passes
+    return (await this.keyStore.rotate()).kid;
+  }
+}
 ```
 
 Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
