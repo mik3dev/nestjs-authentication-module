@@ -1,6 +1,6 @@
 {
   "name": "@mik3dev/nestjs-auth",
-  "version": "1.0.0-alpha.3",
+  "version": "1.0.0-alpha.4",
   "description": "Security-first authentication toolkit for NestJS",
   "license": "MIT",
   "author": "mik3dev",

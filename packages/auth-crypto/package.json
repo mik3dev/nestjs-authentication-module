@@ -1,6 +1,6 @@
 {
   "name": "@mik3dev/auth-crypto",
-  "version": "1.0.0-alpha.3",
+  "version": "1.0.0-alpha.4",
   "description": "Framework-agnostic JWT key management and signing primitives (jose)",
   "license": "MIT",
   "author": "mik3dev",
