@@ -1,7 +1,7 @@
 # Revamp design — `@mik3dev/nestjs-auth`
 
 - **Date:** 2026-12-13
-- **Status:** Phases 1-7 implemented, released as `1.0.0-alpha.3`. The text below is the original design; where the code differs, or v1 work is still open, see §12 (reviewed 2026-12-26). §13 and §14 are the designs still to be built.
+- **Status:** Phases 1-7 implemented, released as `1.0.0-alpha.3`. The text below is the original design; where the code differs, or v1 work is still open, see §12 (reviewed 2026-12-26). §13 is the design still to be built.
 - **Supersedes:** `nestjs-authentication-module@0.1.2-0`
 
 ## 1. Goals
@@ -192,7 +192,7 @@ Shared requirements for all methods: audit events through the port in §13 (whic
 ## 11. Open questions
 
 - ~~Native guard on `jose` vs keep Passport~~ Resolved in phase 2: native guards, no Passport.
-- ~~Redis adapter for refresh/revocation stores in v1 or roadmap~~ Resolved 2026-12-26: in v1, as the `/redis` subpath of `@mik3dev/nestjs-auth` (§14).
+- ~~Redis adapter for refresh/revocation stores in v1 or roadmap~~ Resolved 2026-12-26: neither. The app provides its shared store (§14).
 - ~~Migration guide from `nestjs-authentication-module@0.x`~~ Resolved: README section "Migrating from `nestjs-authentication-module`".
 
 ## 12. Implementation status vs this design (2026-12-26)
@@ -215,7 +215,7 @@ Tracking issue: #39.
 2. **Property tests for the password generators (§7):** open (#33).
 3. **Configurable JWKS path (§6.4):** reduced to turning the route off, `jwksRoute: false` (#34). An app that needs another path serves `toPublicJwks` from its own controller.
 4. **File / env key adapters (§4.2):** dropped (#35). `importKey` and `keys` take a PEM or JWK string, so `privateKey: process.env.JWT_PRIVATE_KEY` is all an adapter would do.
-5. **Redis stores (§11):** in v1, designed in §14 (#36).
+5. **Redis stores (§11):** not part of the library; the app provides them (§14, #36).
 6. **Audit events and rate limiting (§10):** designed in §13 (#37). Nothing there changes `issueSession` / `refreshSession`, so it can land before or after the freeze.
 7. **Per-algorithm test vectors (§7):** open (#38). Argon2id, AES-KW and X-Wing have fixed vectors; the six JWS algorithms only have round trips.
 
@@ -259,49 +259,17 @@ The option is new and optional, the `subject` field is optional, and no existing
 
 No hook in the core. Login and refresh are the app's routes, so a limiter (`@nestjs/throttler` or a gateway) goes there, and at login it must run **before** `PasswordService.verify`, which is expensive by design. Future packages that own a secret with few digits (`auth-otp`) bring their own attempt limit.
 
-## 14. Redis stores (design)
+## 14. Shared session stores belong to the app
 
-### 14.1 Shape
+The library defines the ports (`RefreshTokenStore`, `TokenRevocationStore`), says what each method must guarantee and ships in-memory implementations for development and single-instance services. Where sessions live in production (Redis, Postgres, anything else), the server, the client and its credentials are the app's choice, passed in as `refreshTokenStore` / `revocationStore`.
 
-A subpath, `@mik3dev/nestjs-auth/redis`, not a fifth npm package: it needs no dependency of its own, and a new package would mean a manual first publish and another trusted publisher.
+So no Redis code ships in v1. `examples/auth-server/src/storage` has the reference: working Postgres stores and the contract tests (`store.contract.ts`) that any implementation should pass. If several apps end up writing the same Redis store, it can be added later as an optional subpath without a breaking change.
 
-```ts
-import { RedisRefreshTokenStore, RedisTokenRevocationStore, type RedisEval } from '@mik3dev/nestjs-auth/redis';
+What a Redis implementation has to get right:
 
-type RedisEval = (script: string, keys: string[], args: string[]) => Promise<unknown>;
-
-const run: RedisEval = (script, keys, args) => redis.eval(script, keys.length, ...keys, ...args); // ioredis
-const run: RedisEval = (script, keys, args) => client.eval(script, { keys, arguments: args });    // node-redis
-
-refreshTokenStore: new RedisRefreshTokenStore(run),
-revocationStore: new RedisTokenRevocationStore(run),
-```
-
-The app owns the client (URL, TLS, credentials, retries, shutdown). Both stores take `{ prefix }`, default `{mik3dev-auth}:`.
-
-### 14.2 Data
-
-| Key | Holds | Lives until |
-|---|---|---|
-| `t:<token hash>` | family, subject, expiries, session JSON; the session is dropped on consume | expiry, or 5 min after its last use if later |
-| `f:<family id>` | revoked flag, latest expiry | the longest-lived token of the family, plus the same 5 min |
-| `s:<subject>` | sorted set of family ids by expiry | its longest-lived family |
-| `j:<jti>` | expiry of a revoked access token | that expiry |
-
-- Every operation that decides something is one Lua script, which Redis runs atomically. `consume` first reads the token's family (it never changes) and then runs a script on the declared `t:` and `f:` keys, so exactly one of many concurrent calls gets `ok`.
-- Expiry is decided against the `now` the service passes, as in the other stores. The Redis TTL only cleans up, with a 5 min margin for clock differences.
-- **Fails closed:** a token whose `f:` key is missing is `invalid`, so losing that key ends the session instead of forgetting that it was revoked.
-- The session JSON is stored and returned as an opaque string. Only token hashes are stored, never tokens.
-
-### 14.3 Limits to document
-
-- **Cluster:** a script can only touch one hash slot, so the default prefix has a hash tag and all auth keys live on one shard. A custom `prefix` needs its own tag there.
-- **Eviction:** use `maxmemory-policy noeviction`. An evicted `j:` key makes a revoked access token valid again until it expires.
-- **Failover:** replication is asynchronous, so a failover can lose the last writes: a just-consumed refresh token could be accepted once more, or a just-made revocation be lost. An app that cannot accept that uses a store on a transactional database (the Postgres stores in `examples/auth-server`).
-- **Outage:** same as any store. A refresh gets the store's error (not a 401), and a configured revocation check answers 401.
-
-### 14.4 Tests
-
-- The store contract in `examples/auth-server/src/storage/store.contract.ts` (already run against memory and Postgres) moves to a shared place and runs against a real Redis, with both `ioredis` and `node-redis`.
-- Extra cases: 20 concurrent consumes from separate connections, a missing `f:` key, TTLs set on every key, a cluster-mode run with the default prefix.
-- CI gets a digest-pinned Redis service, like the Postgres one. Without `REDIS_URL` the suite is skipped locally, never in CI.
+- **Atomic `consume`:** mark the token and read its state in one Lua script. A `GET` followed by a `SET` lets two concurrent calls both succeed.
+- **Expiry:** decide against the `now` argument. Use the Redis TTL only to clean up, later than the real expiry.
+- **Revoked families:** keep the revoked mark at least as long as any token of the family, plus a few minutes for a refresh in flight.
+- **Cluster:** a script can only touch one hash slot, so its keys need a shared hash tag.
+- **Eviction:** use `maxmemory-policy noeviction`. An evicted revocation makes the token valid again.
+- **Failover:** replication is asynchronous, so the last writes can be lost: a just-used refresh token could be accepted once more. An app that cannot accept that uses a transactional database.
