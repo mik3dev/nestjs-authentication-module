@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-The project is in alpha. Only the latest `1.0.0-alpha.N` release (npm tag `alpha`) of the four packages receives security fixes. The four packages are versioned together.
+The project is in alpha. Only the latest `1.0.0-alpha.N` release (npm tag `latest`) of the four packages receives security fixes. The four packages are versioned together.
 
 | Version | Supported |
 |---|---|

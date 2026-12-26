@@ -58,8 +58,8 @@ if (args[0] === 'publish') {
 process.exit(9);
 `;
 
-/** A fixture repo (scripts copied, four packages at VERSION, pre mode) plus a bin dir with the stubs. */
-function fixture({ pre = '{"mode":"pre","tag":"alpha"}', changesets = {}, skipPkg } = {}) {
+/** A fixture repo (scripts copied, four packages at `version`, pre mode) plus a bin dir with the stubs. */
+function fixture({ pre = '{"mode":"pre","tag":"alpha"}', changesets = {}, skipPkg, version = VERSION } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'publish-cli-'));
   mkdirSync(join(root, 'scripts'));
   for (const f of ['publish.mjs', 'check-pack.mjs']) copyFileSync(join(HERE, f), join(root, 'scripts', f));
@@ -71,7 +71,7 @@ function fixture({ pre = '{"mode":"pre","tag":"alpha"}', changesets = {}, skipPk
   for (const dir of Object.values(DIRS)) {
     mkdirSync(join(root, 'packages', dir), { recursive: true });
     if (dir === skipPkg) continue;
-    const manifest = { name: `@mik3dev/${dir}`, version: VERSION, publishConfig: { access: 'public', provenance: true } };
+    const manifest = { name: `@mik3dev/${dir}`, version, publishConfig: { access: 'public', provenance: true } };
     writeFileSync(join(root, 'packages', dir, 'package.json'), JSON.stringify(manifest));
   }
   const bin = join(root, 'bin');
@@ -224,6 +224,25 @@ withFixture('cli: --publish-dir checks each version, then publishes in order wit
   const pubs = calls.filter((c) => c[0] === 'publish');
   assert.deepEqual(pubs.map((c) => c[1]), plan.map((p) => join(dir, p.file)));
   for (const c of pubs) assert.deepEqual(c.slice(2), ['--provenance', '--access', 'public', '--tag', 'latest', REGISTRY, '--@mik3dev:registry=https://registry.npmjs.org/', '--ignore-scripts']);
+});
+
+withFixture('cli: a stable version is planned, packed and published to latest', { pre: null, version: '1.0.0' }, (fx) => {
+  const dry = run(fx, ['--dry-run']);
+  assert.equal(dry.status, 0, dry.out);
+  assert.equal(dry.out.match(/would publish @mik3dev\/[a-z-]+@1\.0\.0 --tag latest/g).length, 4);
+  const { dir, plan } = packed(fx);
+  assert.deepEqual([...new Set(plan.map((p) => p.version))], ['1.0.0']);
+  const r = run(fx, ['--publish-dir', dir], { GITHUB_ACTIONS: 'true' });
+  assert.equal(r.status, 0, r.out);
+  const pubs = npmCalls(fx).filter((c) => c[0] === 'publish');
+  assert.deepEqual(pubs.map((c) => c[1]), plan.map((p) => join(dir, p.file)));
+  for (const c of pubs) assert.equal(c[c.indexOf('--tag') + 1], 'latest');
+});
+
+withFixture('cli: a pre.json holding null is not a missing file', { pre: 'null', version: '1.0.0' }, (fx) => {
+  const r = run(fx, ['--dry-run']);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /merge the Version Packages PR/);
 });
 
 withFixture('cli: --publish-dir skips a version on npm with the same bytes and fails on other bytes', {}, (fx) => {

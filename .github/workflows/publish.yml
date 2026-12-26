@@ -30,7 +30,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
-      # Fails fast while a changeset is pending (Version Packages PR not merged), outside pre mode or when the
+      # Fails fast while a changeset is pending (Version Packages PR not merged), between `pre exit` and that PR, or when the
       # versions are off. No network.
       - run: node scripts/publish.mjs --dry-run
       - run: pnpm lint

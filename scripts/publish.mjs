@@ -24,9 +24,10 @@ const PKG_DIRS = {
   '@mik3dev/nestjs-auth': 'packages/nestjs-auth',
 };
 const ALPHA_LINE = /^1\.0\.0-alpha\.\d+$/;
-/** Leaving pre mode (1.0.0) needs a different dist-tag: change it here then (docs/RELEASING.md). */
-// ponytail: alphas publish straight to `latest` (OIDC trusted publishing cannot run `npm dist-tag`); go back to
-// `alpha` for prereleases once a stable version owns `latest` (docs/RELEASING.md section 7).
+const STABLE_LINE = /^[1-9]\d*\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+/** Stable versions, and the alphas of 1.0.0: OIDC trusted publishing cannot run `npm dist-tag` to move it later. */
+// ponytail: a prerelease after 1.0.0 (1.1.0-alpha.0) must not take `latest` from a stable version, so ALPHA_LINE
+// refuses it; to publish one, widen ALPHA_LINE and give it its own dist-tag (docs/RELEASING.md section 8).
 const DIST_TAG = 'latest';
 const NPM_FLOOR = [11, 5, 1];
 const PLAN_FILE = 'release-plan.json';
@@ -91,7 +92,7 @@ export function checkPublishConfig(manifest) {
 
 /**
  * The packages to publish, in `PUBLISH_ORDER`, without those whose version is already on the registry.
- * Throws unless `pkgs` is exactly the fixed group at one version (and, in pre mode, `1.0.0-alpha.N`).
+ * Throws unless `pkgs` is exactly the fixed group at one version: `1.0.0-alpha.N` in pre mode, else a stable `X.Y.Z`.
  */
 export function planPublish(pkgs, published, { preMode = true } = {}) {
   const byName = new Map(pkgs.map((p) => [p.name, p]));
@@ -101,20 +102,22 @@ export function planPublish(pkgs, published, { preMode = true } = {}) {
   const versions = new Set(pkgs.map((p) => p.version));
   if (versions.size !== 1) throw new Error('versions differ in the fixed group');
   const [version] = versions;
-  if (preMode && !ALPHA_LINE.test(version)) throw new Error(`version is not 1.0.0-alpha.N: ${version}`);
+  const [line, label] = preMode ? [ALPHA_LINE, '1.0.0-alpha.N'] : [STABLE_LINE, 'a stable X.Y.Z'];
+  if (!line.test(version)) throw new Error(`version is not ${label}: ${version}`);
   return PUBLISH_ORDER.map((name) => ({ name, version })).filter((p) => !published(p.name, p.version));
 }
 
 /**
- * The guards every mode runs: no pending changeset, `.changeset/pre.json` in pre mode (fails closed:
- * leaving pre mode is not supported yet), the fixed-group version rules. Returns the full plan.
+ * The guards every mode runs: no pending changeset, and the fixed-group version rules for the pre state. `preState`
+ * is `.changeset/pre.json`, or null when the file does not exist: `changeset version` deletes it when it leaves pre
+ * mode, so no file = the stable line. Any other state (after `changeset pre exit`) fails. Returns the full plan.
  */
 export function releaseGuard({ changesetFiles, readChangeset, preState, pkgs }) {
   const pending = pendingChangesets(changesetFiles, readChangeset);
   if (pending.length > 0) throw new Error(`pending changesets (merge the Version Packages PR first): ${pending.join(', ')}`);
-  if (preState === null || preState === undefined) throw new Error('.changeset/pre.json is missing: leaving pre mode is not supported yet');
-  if (preState.mode !== 'pre') throw new Error('changesets is not in pre mode: leaving pre mode is not supported yet');
-  return planPublish(pkgs, () => false, { preMode: true });
+  const preMode = preState !== null;
+  if (preMode && preState?.mode !== 'pre') throw new Error('.changeset/pre.json is not in pre mode: merge the Version Packages PR first');
+  return planPublish(pkgs, () => false, { preMode });
 }
 
 /** Reads an `npm view <name>@<version> version` result: true = published, false = not (404 / empty), else throws. */
@@ -339,7 +342,8 @@ function readRepo(root) {
   return {
     changesetFiles: readdirSync(join(root, '.changeset')).map((f) => `.changeset/${f}`),
     readChangeset: (file) => readFileSync(join(root, file), 'utf8'),
-    preState: existsSync(preFile) ? JSON.parse(readFileSync(preFile, 'utf8')) : null,
+    // null means "no file" to releaseGuard, so a file that holds `null` must not read as one.
+    preState: existsSync(preFile) ? (JSON.parse(readFileSync(preFile, 'utf8')) ?? undefined) : null,
     pkgs: Object.values(PKG_DIRS).map((dir) => {
       const { name, version } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
       return { name, version };
