@@ -211,7 +211,7 @@ Unless noted otherwise, the code is the current behaviour and this design is out
 
 Tracking issue: #39.
 
-1. **Stable `v1.0.0` (phase 7):** open. The version PR check accepts leaving pre mode (#32, done). Still needed: the `pre.json` / alpha-line guards in `scripts/publish.mjs` (see `docs/RELEASING.md`). The public API was reviewed (§15).
+1. **Stable `v1.0.0` (phase 7):** open. The version PR check accepts leaving pre mode (#32, done). `scripts/publish.mjs` accepts stable versions. The public API was reviewed (§15). What is left is the release itself (`docs/RELEASING.md` section 7).
 2. **Property tests for the password generators (§7):** done (#33). They found that an alphabet whose symbols merge under NFKC gave shorter passwords; such alphabets are now rejected.
 3. **Configurable JWKS path (§6.4):** reduced to turning the route off, `jwksRoute: false` (#34). An app that needs another path serves `toPublicJwks` from its own controller.
 4. **File / env key adapters (§4.2):** dropped (#35). `importKey` and `keys` take a PEM or JWK string, so `privateKey: process.env.JWT_PRIVATE_KEY` is all an adapter would do.

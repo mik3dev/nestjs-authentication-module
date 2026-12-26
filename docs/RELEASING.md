@@ -117,10 +117,10 @@ The `view` must print the message.
 ## 6. Regular release
 
 1. Land changes with a changeset each (`pnpm changeset`; CI's changeset check enforces it).
-2. `release-pr.yml` keeps the "Version Packages" PR current. Before merging it: **close and reopen it** (mandatory: the PR is pushed with `GITHUB_TOKEN`, so CI, the `version-pr` shape check included, runs only after a reopen), wait for green checks, review it (all four packages on one `1.0.0-alpha.N`, only versions / CHANGELOGs / `.changeset/`, **no `.github/` change**, `Version Packages PR shape` green), merge it.
+2. `release-pr.yml` keeps the "Version Packages" PR current. Before merging it: **close and reopen it** (mandatory: the PR is pushed with `GITHUB_TOKEN`, so CI, the `version-pr` shape check included, runs only after a reopen), wait for green checks, review it (all four packages on one version, only versions / CHANGELOGs / `.changeset/`, **no `.github/` change**, `Version Packages PR shape` green), merge it.
 3. Actions > Publish > Run workflow from `main`. Approver check before approving `npm-publish` (within 24 h, the artifact retention): note the run's commit (`<sha>`), then `git fetch --tags && git log --oneline v<previous>..<sha>` must show only the PRs you merged since the last release, and `git diff v<previous>..<sha>` must hold nothing you did not review. Then approve.
    An empty changeset (`pnpm changeset --empty`, used by PRs with no release impact) has no release in its front matter. `release-pr.yml` opens no PR for it alone (the action skips "all changesets are empty") and `publish.mjs` does not count it as pending, so it does not block a publish; it stays in `.changeset/` until the next Version Packages PR consumes it with the real changesets. A changeset whose front matter cannot be parsed strictly counts as pending (fail closed).
-4. Check provenance and the dist-tag on npmjs.com (`latest` = this version on all four packages), the `v<version>` tag and the GitHub prerelease. Workflow releases publish with `--tag latest` (`DIST_TAG` in `scripts/publish.mjs`) because trusted publishing (OIDC) authorizes `npm publish` only, not `npm dist-tag`; while every version is an alpha, the newest one is the right `latest`. The `alpha` dist-tag stays at `1.0.0-alpha.1` (the last version published with it).
+4. Check provenance and the dist-tag on npmjs.com (`latest` = this version on all four packages), the `v<version>` tag and the GitHub release (a prerelease for an alpha). Workflow releases publish with `--tag latest` (`DIST_TAG` in `scripts/publish.mjs`) because trusted publishing (OIDC) authorizes `npm publish` only, not `npm dist-tag`; while every version is an alpha, the newest one is the right `latest`. The `alpha` dist-tag stays at `1.0.0-alpha.1` (the last version published with it).
 
 ### Version Packages PR has no CI until reopened
 
@@ -134,9 +134,20 @@ If `publish` fails midway (network, one package rejected), already-published ver
 
 ## 7. Leaving pre mode (`1.0.0`)
 
-When you decide to go stable:
+`publish.mjs` already accepts it: with `.changeset/pre.json` in pre mode it publishes only `1.0.0-alpha.N`; without the file, only a stable `X.Y.Z`. Between the two PRs below it refuses to publish.
 
-1. `pnpm changeset pre exit`, commit, merge that PR to `main`; the next Version Packages PR produces `1.0.0`. It deletes `.changeset/pre.json` and every `.changeset/pre/*.md`: `Version Packages PR shape` accepts that only when `pre.json` on `main` already says `"mode": "exit"`, so never run `pre exit` inside the Version Packages PR.
-2. In `scripts/publish.mjs`: `DIST_TAG` is already `latest` (alpha releases use it too, section 6); keep it for stable releases. Prereleases published after a stable version must go back to a non-`latest` tag (`alpha` / `next`), with the `publishArgs` assertions in `scripts/publish.test.mjs` / `publish.cli.test.mjs` (`check-workflows` pins none). `publish.mjs` fails closed outside pre mode (the `pre.json` and `1.0.0-alpha.N` version-line guards), so adjust those guards in the same change.
-3. Merge the Version Packages PR, run `publish.yml`.
-4. Check that `latest` is `1.0.0` on all four packages (it is, since `DIST_TAG` is `latest`).
+If you want one more alpha first, release it (section 6) before step 1: once step 1 is merged, the next version is `1.0.0`.
+
+1. Open a PR that ends the alpha:
+   - `pnpm changeset pre exit` (sets `"mode": "exit"` in `.changeset/pre.json`).
+   - Edit `.changeset/pre/*.md`: Changesets repeats those texts in the `1.0.0` changelog. Rewrite "First alpha of the v1 revamp" (`v1-revamp.md`) and delete the files that only make sense between alphas, but always keep that one: with no changeset left, no Version Packages PR opens. The pending `.changeset/*.md` are repeated too.
+   - Remove the alpha notices, which npm would show on `1.0.0`: the status line of `README.md` and of the four package READMEs, the skill install command in `README.md` (pin `v1.0.0`), the supported versions in `SECURITY.md`, and the versions in `.changeset/README.md`, `CLAUDE.md` and the first paragraph of this file.
+2. Merge it to `main`. The Version Packages PR now brings `1.0.0` and deletes `.changeset/pre.json` and every `.changeset/pre/*.md`. `Version Packages PR shape` accepts that only when `pre.json` on `main` already says `"mode": "exit"`, so never run `pre exit` inside the Version Packages PR.
+3. Continue as in section 6 from step 2: close and reopen that PR, review it (all four packages at `1.0.0`), merge it, run `publish.yml`, check it before approving.
+4. Check that `latest` is `1.0.0` on all four packages and that the GitHub release is not marked as a prerelease.
+
+## 8. After `1.0.0`
+
+Releases follow section 6. The changesets decide the version, and what needs a `major` is in the README ("Versioning").
+
+Prereleases are refused on purpose: `1.1.0-alpha.0` published with `--tag latest` would replace the stable version for everyone who installs without a version. To publish one, first change `scripts/publish.mjs` in a PR: accept the version in `ALPHA_LINE` and give it its own dist-tag (`alpha` or `next`) instead of `DIST_TAG`, with the tests in `scripts/publish.test.mjs` and `scripts/publish.cli.test.mjs`. Then `pnpm changeset pre enter alpha` (or `next`) starts the prerelease line, and `pnpm changeset pre exit` ends it as in section 7.

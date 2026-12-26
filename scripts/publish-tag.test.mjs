@@ -45,14 +45,14 @@ if (a[0] === 'release' && a[1] === 'create') process.exit(0);
 process.exit(9);
 `;
 
-function fixture() {
+function fixture(version) {
   const root = mkdtempSync(join(tmpdir(), 'publish-tag-'));
   mkdirSync(join(root, 'scripts'));
   copyFileSync(join(HERE, 'release-notes.mjs'), join(root, 'scripts', 'release-notes.mjs'));
   for (const d of ['auth-crypto', 'auth-password', 'auth-envelope', 'nestjs-auth']) {
     mkdirSync(join(root, 'packages', d), { recursive: true });
-    writeFileSync(join(root, 'packages', d, 'package.json'), JSON.stringify({ name: `@mik3dev/${d}`, version: VERSION }));
-    writeFileSync(join(root, 'packages', d, 'CHANGELOG.md'), `# @mik3dev/${d}\n\n## ${VERSION}\n\n### Patch Changes\n\n- x\n`);
+    writeFileSync(join(root, 'packages', d, 'package.json'), JSON.stringify({ name: `@mik3dev/${d}`, version }));
+    writeFileSync(join(root, 'packages', d, 'CHANGELOG.md'), `# @mik3dev/${d}\n\n## ${version}\n\n### Patch Changes\n\n- x\n`);
   }
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -62,8 +62,8 @@ function fixture() {
   return root;
 }
 
-function runStep(env) {
-  const root = fixture();
+function runStep(env, version = VERSION) {
+  const root = fixture(version);
   try {
     const r = spawnSync('bash', [join(root, 'step.sh')], {
       cwd: root,
@@ -95,6 +95,13 @@ test('tag step: no tag yet creates the prerelease at GITHUB_SHA', () => {
   assert.equal(r.created.length, 1);
   assert.deepEqual(r.created[0].slice(0, 5), ['release', 'create', `v${VERSION}`, '--target', SHA]);
   assert.ok(r.created[0].includes('--prerelease'));
+});
+
+test('tag step: a stable version is a normal release, not a prerelease', () => {
+  const r = runStep({}, '1.0.0');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(r.created[0].slice(0, 5), ['release', 'create', 'v1.0.0', '--target', SHA]);
+  assert.ok(!r.created[0].includes('--prerelease'));
 });
 
 test('tag step: a tag at GITHUB_SHA with its release skips', () => {

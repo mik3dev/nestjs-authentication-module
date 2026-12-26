@@ -52,8 +52,11 @@ test('planPublish throws on a version outside 1.0.0-alpha.N in pre mode', () => 
   assert.throws(() => planPublish(at('1.0.0'), none, { preMode: true }), /version is not 1\.0\.0-alpha\.N/);
 });
 
-test('planPublish skips the alpha line check outside pre mode', () => {
-  assert.equal(planPublish(at('1.0.0'), none, { preMode: false }).length, 4);
+test('planPublish outside pre mode accepts only a stable version', () => {
+  for (const v of ['1.0.0', '1.0.1', '1.10.0', '2.0.0', '12.3.45']) assert.deepEqual(planPublish(at(v), none, { preMode: false }), at(v));
+  for (const v of ['1.0.0-alpha.4', '1.1.0-beta.0', '0.9.0', '1.0', '1.0.0+build', '01.0.0', '1.0.0\n', 'latest']) {
+    assert.throws(() => planPublish(at(v), none, { preMode: false }), /version is not a stable X\.Y\.Z/, v);
+  }
 });
 
 test('planPublish throws when a package of the group is missing or unknown', () => {
@@ -80,7 +83,7 @@ test('parseViewResult: printed version = published, empty = not, E404 = not, oth
   assert.throws(() => parseViewResult({ status: 0, stdout: '9.9.9\n', stderr: '' }, '1.0.0-alpha.1'), /npm view failed/);
 });
 
-test('publishArgs: npm publish of the tarball with provenance, public access, the alpha tag, a pinned registry, no scripts', () => {
+test('publishArgs: npm publish of the tarball with provenance, public access, the latest tag, a pinned registry, no scripts', () => {
   assert.deepEqual(publishArgs('/t/x.tgz'), [
     'publish',
     '/t/x.tgz',
@@ -121,9 +124,25 @@ test('releaseGuard refuses a pending changeset', () => {
   assert.throws(() => releaseGuard(base({ changesetFiles: [...CLEAN, '.changeset/x.md'] })), /pending changesets/);
 });
 
-test('releaseGuard fails closed without .changeset/pre.json or outside pre mode', () => {
-  assert.throws(() => releaseGuard(base({ preState: null })), /pre\.json/);
-  assert.throws(() => releaseGuard(base({ preState: { mode: 'exit', tag: 'alpha' } })), /pre mode/);
+test('releaseGuard returns the full plan for a stable tree (no .changeset/pre.json)', () => {
+  assert.deepEqual(releaseGuard(base({ preState: null, pkgs: at('1.0.0') })), at('1.0.0'));
+});
+
+test('releaseGuard refuses a version that does not match the pre state', () => {
+  assert.throws(() => releaseGuard(base({ preState: null })), /version is not a stable X\.Y\.Z: 1\.0\.0-alpha\.1/);
+  assert.throws(() => releaseGuard(base({ pkgs: at('1.0.0') })), /version is not 1\.0\.0-alpha\.N: 1\.0\.0/);
+});
+
+test('releaseGuard refuses a pre.json that is not in pre mode, whatever the version', () => {
+  for (const preState of [{ mode: 'exit', tag: 'alpha' }, {}, undefined, 'pre']) {
+    for (const v of ['1.0.0-alpha.1', '1.0.0']) {
+      assert.throws(() => releaseGuard(base({ preState, pkgs: at(v) })), /merge the Version Packages PR/, `${JSON.stringify(preState)} ${v}`);
+    }
+  }
+});
+
+test('releaseGuard refuses a pending changeset on the stable line too', () => {
+  assert.throws(() => releaseGuard(base({ preState: null, pkgs: at('1.0.0'), changesetFiles: [...CLEAN, '.changeset/x.md'] })), /pending changesets/);
 });
 
 test('releaseGuard refuses versions outside the group rules', () => {
@@ -268,7 +287,8 @@ const refuses = (name, over) =>
 refuses('outside GitHub Actions', { env: {} });
 refuses('npm older than 11.5.1', { npmVersion: '11.5.0' });
 refuses('a pending changeset', { changesetFiles: ['.changeset/x.md'] });
-refuses('a missing pre.json', { preState: null });
+refuses('an alpha version without pre.json', { preState: null });
+refuses('a tree between `pre exit` and the Version Packages PR', { preState: { mode: 'exit', tag: 'alpha' } });
 refuses('a tarball whose hash changed', { hash: (f) => (f === 'nestjs-auth.tgz' ? 'other' : `sha-${f}`) });
 refuses('a plan out of order', { plan: [...goodPlan()].reverse() });
 refuses('a plan missing a package', { plan: goodPlan().slice(1) });
