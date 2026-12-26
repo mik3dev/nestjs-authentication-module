@@ -49,6 +49,12 @@ export interface AuthModuleOptions {
    * an access token stays valid until `exp`. Use a shared store in clustered deployments.
    */
   revocationStore?: TokenRevocationStore;
+  /**
+   * Serve `GET /.well-known/jwks.json`. Default true. With `false` the route does not exist:
+   * publish `toPublicJwks(await keyStore.getVerificationKeys())` yourself if any resource server
+   * uses a `jwksUrl`. With `registerAsync`, set it next to `useFactory`.
+   */
+  jwksRoute?: boolean;
   /** Clock skew allowed when validating `exp` / `nbf`, in seconds. Default 0, max 300. */
   clockToleranceSec?: number;
   /** Register the default-on global guard (`@Public()` opts routes out). Default true. */
@@ -123,6 +129,11 @@ export interface AuthClientModuleOptions {
 
 /** Async options for `AuthenticationModule.registerAsync`. */
 export interface AuthModuleAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
+  /**
+   * Serve `GET /.well-known/jwks.json`. Default true. Static, because Nest registers controllers
+   * before the factory runs: a factory that returns `jwksRoute` fails boot.
+   */
+  jwksRoute?: boolean;
   /** Factory that builds the options; it runs once at boot, with the `inject` providers as arguments. */
   useFactory: (...args: any[]) => Promise<AuthModuleOptions> | AuthModuleOptions;
   /** Providers passed to `useFactory`. */
