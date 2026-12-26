@@ -222,6 +222,41 @@ test('checkVersionPr refuses a manifest or lockfile change beyond versions', () 
   assert.ok(checkVersionPr(files(['M', '.changeset/config.json']), deps()).length > 0);
 });
 
+const PRE_STATE_DELETIONS = files(['D', '.changeset/pre.json'], ['D', '.changeset/pre/v1-revamp.md'], ['D', '.changeset/pre/jose-6-3-1.md']);
+/** deps whose base revision has this pre.json text (null = no file) and whose PR head has `after` (null = deleted). */
+const preDeps = (before, after = null) => deps({ before: (p) => (p === '.changeset/pre.json' ? before : pkg('1.0.0-alpha.3')), after: (p) => (p === '.changeset/pre.json' ? after : pkg('1.0.0')) });
+
+test('checkVersionPr accepts the 1.0.0 PR that deletes the pre state once the base is in exit mode', () => {
+  const changes = [...PRE_STATE_DELETIONS, ...files(['M', 'packages/nestjs-auth/package.json'], ['M', 'packages/nestjs-auth/CHANGELOG.md'], ['D', '.changeset/new-fix.md'])];
+  assert.deepEqual(checkVersionPr(changes, preDeps('{"mode":"exit","tag":"alpha"}')), []);
+});
+
+test('checkVersionPr refuses deleting the pre state unless the base itself is in exit mode', () => {
+  for (const [what, before, after] of [
+    ['base in pre mode', '{"mode":"pre","tag":"alpha"}', null],
+    ['only the PR switches to exit', '{"mode":"pre","tag":"alpha"}', '{"mode":"exit","tag":"alpha"}'],
+    ['no pre.json on the base', null, null],
+    ['unparsable pre.json on the base', '{nope', null],
+  ]) {
+    const v = checkVersionPr(PRE_STATE_DELETIONS, preDeps(before, after));
+    assert.equal(v.length, PRE_STATE_DELETIONS.length, `${what}: ${v}`);
+  }
+});
+
+test('checkVersionPr in exit mode still refuses any other .changeset change', () => {
+  const exit = preDeps('{"mode":"exit","tag":"alpha"}');
+  for (const entry of [
+    ['D', '.changeset/config.json'],
+    ['D', '.changeset/README.md'],
+    ['D', '.changeset/pre/evil.json'],
+    ['D', '.changeset/pre/a/b.md'],
+    ['D', '.changeset/pre.json', '120000', '000000'],
+    ['M', '.changeset/pre.json'],
+  ]) {
+    assert.equal(checkVersionPr(files(entry), exit).length, 1, entry.join(' '));
+  }
+});
+
 test('check-version-pr CLI: usage, a release-shaped diff passes and a source change fails (real git)', () => {
   const script = fileURLToPath(new URL('./check-version-pr.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'version-pr-'));
