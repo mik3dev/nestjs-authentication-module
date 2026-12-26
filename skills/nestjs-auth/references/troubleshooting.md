@@ -15,7 +15,8 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `options must be an object` | `register()` got no object, or a `registerAsync` factory returned none | Return the options object from the factory |
 | `<field> must be a non-empty string` | `issuer` or `audience` missing, empty or whitespace | Set both, on both modules, to the same values |
 | `<field> must be a positive whole number of seconds or a timespan string like "15m"` | `accessTokenExpiresIn`, `refreshTokenExpiresIn` or `sessionMaxAge` missing, zero, fractional, or a digit-only string such as `"900"` | Use `900` or `'15m'` |
-| `<field> must be a boolean` | `globalGuard`, `allowGenericTyp` or `allowInsecureJwksUrl` is not a boolean (often the env string `"false"`) | Parse env to a real boolean |
+| `<field> must be a boolean` | `globalGuard`, `jwksRoute`, `allowGenericTyp` or `allowInsecureJwksUrl` is not a boolean (often the env string `"false"`) | Parse env to a real boolean |
+| `jwksRoute must be set next to useFactory, not returned by it` | The `registerAsync` factory returned `jwksRoute`; Nest registers controllers before it runs | `registerAsync({ jwksRoute: false, useFactory })` |
 | `exactly one of keys or keyStore must be provided` | Issuer got both or neither | Pass one (keys-and-rotation.md) |
 | `exactly one of keys or jwksUrl must be provided` | Resource server got both or neither | Pass one (resource-server.md) |
 | `keys must be a non-empty array of key objects` | `keys` empty or not objects | Pass `[{ privateKey }]` (issuer) / `[{ publicKey }]` (client) |

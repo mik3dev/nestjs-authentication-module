@@ -15,14 +15,35 @@ class InvalidOptionsError extends Error {
   }
 }
 
+const failIssuer: Fail = message => {
+  throw new InvalidOptionsError('AuthenticationModule', message);
+};
+
+/**
+ * Validates the static fields of the issuer's `registerAsync` options. Nest registers controllers
+ * before the factory runs, so `jwksRoute` cannot come from its result.
+ */
+export function assertAuthModuleAsyncOptions(options: unknown): void {
+  optionalBoolean(asObject(options, failIssuer), 'jwksRoute', failIssuer);
+}
+
+/** Validates what the issuer's `useFactory` returned: `jwksRoute` there would silently do nothing. */
+export function assertAuthModuleFactoryResult(
+  options: unknown,
+): asserts options is AuthModuleOptions {
+  assertAuthModuleOptions(options);
+  // Own (even undefined) or inherited, such as a getter of a config class.
+  if (Object.hasOwn(options, 'jwksRoute') || options.jwksRoute !== undefined) {
+    failIssuer('jwksRoute must be set next to useFactory, not returned by it');
+  }
+}
+
 /**
  * Validates the shape of issuer options. Throws with the name of the offending option and
  * never echoes values. Key contents are imported, and rejected, at boot by auth-crypto.
  */
 export function assertAuthModuleOptions(options: unknown): asserts options is AuthModuleOptions {
-  const fail: Fail = message => {
-    throw new InvalidOptionsError('AuthenticationModule', message);
-  };
+  const fail = failIssuer;
   const o = asObject(options, fail);
 
   // A client-only option on the issuer would silently do nothing: say where it belongs.
@@ -38,6 +59,7 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   if (o.refreshTokenStore !== undefined) requireRefreshTokenStore(o.refreshTokenStore, fail);
   optionalClockTolerance(o, fail);
   if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
+  optionalBoolean(o, 'jwksRoute', fail);
 
   if ((o.keys === undefined) === (o.keyStore === undefined)) {
     fail('exactly one of keys or keyStore must be provided');

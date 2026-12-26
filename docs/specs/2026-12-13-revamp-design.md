@@ -130,7 +130,7 @@ Every authentication method — password today, OTP/passkey/OAuth later — ends
 
 ### 6.4 Nest surface
 
-- `/.well-known/jwks.json` controller (optional, configurable path), publishes active + retiring keys, cache headers.
+- `/.well-known/jwks.json` controller (optional: `jwksRoute: false` removes it; no configurable path, an app that needs one serves `toPublicJwks` from its own controller), publishes active + retiring keys, cache headers.
 - Guards: global `AuthGuard` + `@Public()`, `@Roles()`, `@Scopes()`, `@RequireAmr()`.
 - Extractors: `Authorization: Bearer` (default), cookie (`httpOnly`), custom.
 - `@CurrentUser()` works in HTTP, GraphQL, WebSocket and RPC contexts.

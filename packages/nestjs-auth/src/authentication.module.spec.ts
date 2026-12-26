@@ -6,6 +6,7 @@ import { AuthenticationClientModule } from './authentication-client.module';
 import { Public } from './decorators';
 import { fromCookie } from './verification/extractors';
 import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
+import { toPublicJwks } from './index';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard } from './guards';
@@ -390,6 +391,113 @@ describe('AuthenticationModule global guard', () => {
     ];
     await withApp(imports, async app => {
       await request(app.getHttpServer()).get('/plain').expect(200);
+    });
+  });
+
+  describe('jwksRoute: false', () => {
+    const JWKS = '/.well-known/jwks.json';
+    const off = {
+      register: () => AuthenticationModule.register({ ...serverOptions, jwksRoute: false }),
+      registerAsync: () =>
+        AuthenticationModule.registerAsync({ jwksRoute: false, useFactory: () => serverOptions }),
+    };
+
+    it.each(['register', 'registerAsync'] as const)(
+      '%s: no JWKS route, tokens are still issued and accepted',
+      async how => {
+        await withApp([off[how]()], async app => {
+          await request(app.getHttpServer()).get(JWKS).expect(404);
+          const { accessToken } = await app
+            .get(AuthenticationService)
+            .issueSession('u1', { amr: ['pwd'] });
+          await request(app.getHttpServer())
+            .get('/plain')
+            .set('Authorization', `Bearer ${accessToken}`)
+            .expect(200);
+        });
+      },
+    );
+
+    it('the app can serve the same path itself with toPublicJwks', async () => {
+      const keyStore = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+      @Public()
+      @Controller('.well-known')
+      class OwnJwksController {
+        @Get('jwks.json')
+        async jwks() {
+          return { own: true, ...toPublicJwks(await keyStore.getVerificationKeys()) };
+        }
+      }
+      @Module({ controllers: [OwnJwksController] })
+      class OwnJwksModule {}
+
+      const auth = AuthenticationModule.register({
+        ...serverOptions,
+        keys: undefined,
+        keyStore,
+        jwksRoute: false,
+      });
+      await withApp([auth, OwnJwksModule], async app => {
+        const { body } = await request(app.getHttpServer()).get(JWKS).expect(200);
+        const active = await keyStore.getActiveSigningKey();
+        expect(body).toMatchObject({ own: true });
+        expect((body as { keys: { kid: string }[] }).keys.map(k => k.kid)).toContain(active.kid);
+      });
+    });
+
+    it.each([undefined, true])(
+      '%s keeps the route with register and registerAsync',
+      async value => {
+        for (const auth of [
+          AuthenticationModule.register({ ...serverOptions, jwksRoute: value }),
+          AuthenticationModule.registerAsync({ jwksRoute: value, useFactory: () => serverOptions }),
+        ]) {
+          await withApp([auth], async app => {
+            await request(app.getHttpServer()).get(JWKS).expect(200);
+          });
+        }
+      },
+    );
+
+    it.each(['false', 0, null])('a non-boolean (%j) throws at registration', value => {
+      const message = 'jwksRoute must be a boolean';
+      expect(() =>
+        AuthenticationModule.register({ ...serverOptions, jwksRoute: value as never }),
+      ).toThrow(message);
+      expect(() =>
+        AuthenticationModule.registerAsync({
+          jwksRoute: value as never,
+          useFactory: () => serverOptions,
+        }),
+      ).toThrow(message);
+    });
+
+    it.each([true, false, undefined])(
+      'returned by the factory (%s) fails boot instead of doing nothing',
+      async value => {
+        await expect(
+          boot([
+            AuthenticationModule.registerAsync({
+              useFactory: () => ({ ...serverOptions, jwksRoute: value }),
+            }),
+          ]),
+        ).rejects.toThrow('jwksRoute must be set next to useFactory, not returned by it');
+      },
+    );
+
+    it('inherited from a config class, it fails boot too', async () => {
+      class Config {
+        get jwksRoute() {
+          return false;
+        }
+      }
+      await expect(
+        boot([
+          AuthenticationModule.registerAsync({
+            useFactory: () => Object.assign(new Config(), serverOptions),
+          }),
+        ]),
+      ).rejects.toThrow('jwksRoute must be set next to useFactory, not returned by it');
     });
   });
 
