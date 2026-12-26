@@ -1,7 +1,5 @@
 import { AMR_KEY, ROLES_KEY, SCOPES_KEY, authMetadata } from './metadata-keys';
 
-export { AMR_KEY, ROLES_KEY, SCOPES_KEY };
-
 function validated(name: string, values: unknown[], noWhitespace = false): string[] {
   const ok =
     values.length > 0 &&

@@ -34,6 +34,13 @@ describe('toSessionData', () => {
     expect(() => toSessionData('u1', undefined as never, NOW)).toThrow(new Error('invalid amr'));
   });
 
+  it('names a mistyped option instead of dropping it', () => {
+    const login = { amr: ['pwd'], role: ['admin'] };
+    expect(() => toSessionData('u1', login, NOW)).toThrow(
+      new Error('unknown session option "role"'),
+    );
+  });
+
   it.each([[-1], [1.5], ['1'], [Number.MAX_SAFE_INTEGER + 1], [Number.NaN]])(
     'rejects authTimeSec %j',
     authTimeSec => {
@@ -170,7 +177,7 @@ describe('toSessionData', () => {
     expect(toSessionData('u1', { amr: ['pwd'], claims }, NOW).claims).toEqual({ tenant: 't1' });
   });
 
-  it('reserves token_use and the session claims', () => {
+  it('reserves the claims the service sets and the names kept for later', () => {
     expect([...RESERVED_CLAIMS].sort()).toEqual(
       [
         'iss',
@@ -185,6 +192,9 @@ describe('toSessionData', () => {
         'scope',
         'roles',
         'token_use',
+        'sid',
+        'client_id',
+        'cnf',
       ].sort(),
     );
   });

@@ -5,7 +5,7 @@
 
 Security-first JWT authentication for [NestJS](https://nestjs.com) 11 and 12: an issuer module that signs short-lived access tokens and rotates opaque refresh tokens, a resource-server module that validates them (locally or through a remote JWKS), and native guards and decorators, with framework-agnostic packages for password hashing and envelope encryption. No Passport, no `@nestjs/jwt`, one runtime crypto dependency (`jose`).
 
-Status: **alpha** (`1.0.0-alpha.N`, published under the `alpha` dist-tag). The API can still change between alphas.
+Status: **alpha** (`1.0.0-alpha.N`, published to npm as `latest` until there is a stable version). The API can still change between alphas; see [Versioning](#versioning) for what `1.0.0` will guarantee.
 
 ## Packages
 
@@ -171,6 +171,26 @@ npx skills add mik3dev/nestjs-authentication-module@v1.0.0-alpha.3
 ```
 
 For public repos the skills CLI sends install telemetry (source repo, skill names, agents) to skills.sh. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to turn it off.
+
+## Versioning
+
+The four packages are released together with the same version. From `1.0.0` on they follow [semver](https://semver.org): a breaking change to anything in the first list needs a new major version.
+
+**Stable:**
+
+- What the packages and the `/envelope` and `/password` subpaths export: names, options, default values and types.
+- The documented behaviour: HTTP status codes, boot validation, the claims of the access token, and what `KeyStore`, `RefreshTokenStore` and `TokenRevocationStore` must do. A method added to one of these interfaces is optional.
+- Stored data: password hashes and sealed values written by one `1.x` version can be read by the later ones.
+- Support for the Node.js and NestJS versions that their own projects still maintain. Dropping one that reached its end of life can be a minor version.
+
+**Not covered, can change in a minor or patch version:**
+
+- The text of errors and log lines. Rely on the error class, the HTTP status or the documented codes (such as `problems` in the password check).
+- The constructors of the classes that Nest builds (`AuthenticationService`, `PasswordService`, the guards, the modules, `JwksController`). Get them by injection.
+- New members of open lists: `AuthEvent` types, password `problems`, access-token claims, signing algorithms. Give a `switch` over them a `default`, and do not rely on having listed them all. `algorithms` defaults to every supported algorithm; set it if you want a fixed list.
+- Anything a package does not export.
+
+A security fix may, in any version, reject input that was accepted before or raise a security default such as the argon2id cost or the minimum key size. The changelog says so when it happens.
 
 ## Learn more
 

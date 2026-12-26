@@ -5,6 +5,7 @@ import {
   AuthenticationModule,
   fromBearerHeader,
   fromCookie,
+  type JwtPayload,
   type RefreshTokenStore,
   type TokenRevocationStore,
 } from '@mik3dev/nestjs-auth';
@@ -93,8 +94,8 @@ export class AppModule {
             sessionMaxAge: config.sessionMaxAgeSec,
             refreshTokenStore,
             revocationStore,
-            validateUser: async (payload: { sub?: string }) => {
-              const user = payload.sub ? await users.findById(payload.sub) : undefined;
+            validateUser: async (payload: JwtPayload) => {
+              const user = await users.findById(payload.sub);
               return user !== undefined && !user.banned;
             },
           }),

@@ -23,6 +23,7 @@ const store = await StaticKeyStore.create([
 ```
 
 - `kid` precedence: the `kid` option, then a string `kid` in the JWK JSON, then the thumbprint. An empty, non-string or longer than 256 characters `kid` is a `KeyError`.
+- Unknown fields and options are refused with a `KeyError` that names them (`unknown key field "statuss"`, `unknown option "algo"`): `importKey`, `StaticKeyStore.create`, `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` and `verifyJwt`. An instance of a class of yours is not checked for unknown names.
 - Key states: `next` (published, does not sign yet), `active` (signs and verifies), `retiring` (verifies only). Removing a key revokes it.
 - RSA keys below 2048 bits are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })` creates an `active` and a `next` key; `rotate()` promotes `next`, retires the old key for `gracePeriodMs` and publishes a fresh `next`. A `retiring` key never keeps its `privateKey`. Keys live in memory only: lost on restart, not shared across instances.
@@ -64,7 +65,7 @@ const at = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: '15m
 await verifyJwt(at, resolver, { issuer, audience, algorithms: SIGNING_ALGORITHMS, typ: { values: ['at+jwt'] } });
 ```
 
-`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. Failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the resolver itself fails (a key store throws), the cause name is `KeyResolutionError`; a `RemoteJwks` with no usable cached set gives `JwksUnavailable`. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
+`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. An unknown option is a `KeyError` (a mistyped `typ` would otherwise skip that check). Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the resolver itself fails (a key store throws), the cause name is `KeyResolutionError`; a `RemoteJwks` with no usable cached set gives `JwksUnavailable`. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
 
 ## Remote JWKS
 
@@ -94,3 +95,7 @@ Notes:
 - The token must carry a `kid`. Keys without `kid`, with `alg` missing or outside `algorithms`, with `use` other than `sig`, with `key_ops` lacking `verify`, with private members, or with a duplicate `kid` are skipped. Some providers (for example Microsoft Entra ID) omit `alg` from their JWKS; use local keys for those.
 - Redirects are refused. A response with no usable keys is a failure, never an empty success.
 - Rotation interval must exceed the client cache time (10 min cache + any HTTP cache on the endpoint, at least 15 min in total): rotating faster defeats the `next` pre-publication.
+
+## Versioning
+
+See [Versioning](https://github.com/mik3dev/nestjs-authentication-module#versioning): exported names, options, defaults and types are stable from `1.0.0` on; error texts are not. Rely on `KeyError` / `TokenError`.

@@ -1,12 +1,13 @@
 import type { KeyObject } from 'node:crypto';
 import { isSigningAlgorithm, SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
 import { KeyError, TokenError } from './errors';
+import { assertKnownOptions } from './known-options';
 import { PRIVATE_MEMBERS } from './jwk-members';
 import { importKey } from './keys';
 import { ML_DSA_GATE_MESSAGE } from './ml-dsa';
 import type { JwsHeaderLike, KeyResolver } from './jwt';
 
-/** Options for `RemoteJwks`. */
+/** Options for `RemoteJwks`. Unknown options are rejected. */
 export interface RemoteJwksOptions {
   /** Algorithms a fetched key and a token header may use. Default: the whole allow-list. */
   algorithms?: readonly SigningAlgorithm[];
@@ -42,6 +43,20 @@ export interface RemoteJwksOptions {
   /** fetch, injectable for tests. */
   fetch?: typeof globalThis.fetch;
 }
+
+/** The type makes a missing or extra name a compile error. */
+const REMOTE_JWKS_OPTIONS: Record<keyof RemoteJwksOptions, true> = {
+  algorithms: true,
+  cooldownMs: true,
+  maxAgeMs: true,
+  maxStaleMs: true,
+  timeoutMs: true,
+  maxBytes: true,
+  onRefreshError: true,
+  allowInsecureUrl: true,
+  now: true,
+  fetch: true,
+};
 
 interface CachedKey {
   readonly alg: SigningAlgorithm;
@@ -111,6 +126,7 @@ export class RemoteJwks {
     private readonly url: string,
     options: RemoteJwksOptions = {},
   ) {
+    assertKnownOptions(options, REMOTE_JWKS_OPTIONS);
     if (!URL.canParse(url)) throw new KeyError('url must be a valid URL');
     const { protocol } = new URL(url);
     if (protocol !== 'https:' && !(protocol === 'http:' && options.allowInsecureUrl === true)) {

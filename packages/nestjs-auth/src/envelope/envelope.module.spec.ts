@@ -297,6 +297,19 @@ describe.skipIf(!envelopeSupported())('EnvelopeModule', () => {
     await app.close();
   });
 
+  it('registerAsync rejects an unknown option without running the factory', async () => {
+    let calls = 0;
+    const typo = {
+      zeroSecret: false,
+      useFactory: () => {
+        calls += 1;
+        return { keks: [aesKek()] };
+      },
+    };
+    await expect(boot(EnvelopeModule.registerAsync(typo))).rejects.toThrow(/^invalid envelope options$/);
+    expect(calls).toBe(0);
+  });
+
   it.each([null, 0, 'false', {}])(
     'registerAsync rejects a non-boolean zeroSecrets (%s) without running the factory',
     async zeroSecrets => {

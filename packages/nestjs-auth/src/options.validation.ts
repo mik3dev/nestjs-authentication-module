@@ -1,6 +1,12 @@
 import { SIGNING_ALGORITHMS } from '@mik3dev/auth-crypto';
-import type { AuthClientModuleOptions, AuthModuleOptions } from './interfaces';
+import type {
+  AuthClientModuleAsyncOptions,
+  AuthClientModuleOptions,
+  AuthModuleAsyncOptions,
+  AuthModuleOptions,
+} from './interfaces';
 import { toSeconds } from './sessions/duration';
+import { findUnknownOption, quoteOption } from './unknown-options';
 
 /** Upper bound for `clockToleranceSec`: more skew than this hides a broken clock. */
 export const MAX_CLOCK_TOLERANCE_SEC = 300;
@@ -18,13 +24,79 @@ class InvalidOptionsError extends Error {
 const failIssuer: Fail = message => {
   throw new InvalidOptionsError('AuthenticationModule', message);
 };
+const failClient: Fail = message => {
+  throw new InvalidOptionsError('AuthenticationClientModule', message);
+};
+
+// Every option of each call. The types make a missing or extra name a compile error.
+const ISSUER_OPTIONS: Record<keyof AuthModuleOptions, true> = {
+  keys: true,
+  keyStore: true,
+  issuer: true,
+  audience: true,
+  accessTokenExpiresIn: true,
+  refreshTokenExpiresIn: true,
+  sessionMaxAge: true,
+  refreshTokenStore: true,
+  revocationStore: true,
+  onAuthEvent: true,
+  jwksRoute: true,
+  clockToleranceSec: true,
+  globalGuard: true,
+  extractors: true,
+  validateUser: true,
+};
+const CLIENT_OPTIONS: Record<keyof AuthClientModuleOptions, true> = {
+  keys: true,
+  jwksUrl: true,
+  allowInsecureJwksUrl: true,
+  algorithms: true,
+  allowGenericTyp: true,
+  issuer: true,
+  audience: true,
+  clockToleranceSec: true,
+  globalGuard: true,
+  extractors: true,
+  validateUser: true,
+  revocationStore: true,
+};
+const CLIENT_ASYNC_OPTIONS: Record<keyof AuthClientModuleAsyncOptions, true> = {
+  imports: true,
+  inject: true,
+  useFactory: true,
+};
+const ISSUER_ASYNC_OPTIONS: Record<keyof AuthModuleAsyncOptions, true> = {
+  ...CLIENT_ASYNC_OPTIONS,
+  jwksRoute: true,
+};
+
+/**
+ * Rejects an own option outside `known`, which would silently do nothing. When it is one of
+ * `misplaced`, the message says where it belongs.
+ */
+function rejectUnknown(o: Fields, known: object, misplaced: object, where: string, fail: Fail) {
+  const name = findUnknownOption(o, known);
+  if (name === undefined) return;
+  if (Object.hasOwn(misplaced, name)) fail(`${String(name)} ${where}`);
+  fail(`unknown option${quoteOption(name)}`);
+}
+
+const FROM_FACTORY = 'must be returned by useFactory, not set next to it';
 
 /**
  * Validates the static fields of the issuer's `registerAsync` options. Nest registers controllers
  * before the factory runs, so `jwksRoute` cannot come from its result.
  */
 export function assertAuthModuleAsyncOptions(options: unknown): void {
-  optionalBoolean(asObject(options, failIssuer), 'jwksRoute', failIssuer);
+  const o = asObject(options, failIssuer);
+  rejectUnknown(o, ISSUER_ASYNC_OPTIONS, ISSUER_OPTIONS, FROM_FACTORY, failIssuer);
+  optionalBoolean(o, 'jwksRoute', failIssuer);
+}
+
+/** Validates the static fields of the resource server's `registerAsync` options. */
+export function assertAuthClientModuleAsyncOptions(options: unknown): void {
+  const o = asObject(options, failClient);
+  rejectUnknown(o, CLIENT_ASYNC_OPTIONS, CLIENT_OPTIONS, FROM_FACTORY, failClient);
 }
 
 /** Validates what the issuer's `useFactory` returned: `jwksRoute` there would silently do nothing. */
@@ -46,10 +118,13 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   const fail = failIssuer;
   const o = asObject(options, fail);
 
-  // A client-only option on the issuer would silently do nothing: say where it belongs.
-  if (Object.hasOwn(o, 'allowGenericTyp')) {
-    fail('allowGenericTyp is an AuthenticationClientModule option');
-  }
+  rejectUnknown(
+    o,
+    ISSUER_OPTIONS,
+    CLIENT_OPTIONS,
+    'is an AuthenticationClientModule option',
+    fail,
+  );
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   requireGuardOptions(o, fail);
@@ -75,15 +150,14 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
 export function assertAuthClientModuleOptions(
   options: unknown,
 ): asserts options is AuthClientModuleOptions {
-  const fail: Fail = message => {
-    throw new InvalidOptionsError('AuthenticationClientModule', message);
-  };
+  const fail = failClient;
   const o = asObject(options, fail);
 
   // Removed option: fail loudly instead of ignoring it, whatever its value.
   if (Object.hasOwn(o, 'allowMissingTokenUse')) {
     fail('allowMissingTokenUse was removed; use allowGenericTyp');
   }
+  rejectUnknown(o, CLIENT_OPTIONS, ISSUER_OPTIONS, 'is an AuthenticationModule option', fail);
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   requireGuardOptions(o, fail);

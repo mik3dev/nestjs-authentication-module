@@ -3,7 +3,7 @@ import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { decodeProtectedHeader, SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
-import { TokenError } from './errors';
+import { KeyError, TokenError } from './errors';
 import { signJwt, keyStoreResolver, localKeyResolver, verifyJwt, type VerifyOptions } from './jwt';
 import { importKey, type ManagedKey } from './keys';
 import { MemoryKeyStore } from './key-store';
@@ -174,6 +174,26 @@ describe('verifyJwt', () => {
     expect(err.name).toBe('TokenError');
     expect(err.message).toBe('Invalid token');
     expect(err.cause).toEqual(expect.objectContaining({ name: expect.any(String) }));
+  });
+});
+
+describe('unknown token options', () => {
+  // Not fresh literals, so TypeScript does not report the extra property either.
+  it('verifyJwt refuses a mistyped `typ` instead of skipping the check', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await signJwt(key, { sub: 'u1' }, { issuer: ISS, audience: AUD, expiresIn: 60 });
+    const options = { ...opts(key), type: { values: ['at+jwt'] } };
+    await expect(verifyJwt(token, localKeyResolver([key]), options)).rejects.toThrow(
+      new KeyError('unknown option "type"'),
+    );
+  });
+
+  it('signJwt refuses a mistyped option', async () => {
+    const key = await keyFor('Ed25519');
+    const options = { issuer: ISS, audience: AUD, expiresIn: 60, jwtid: 'j1' };
+    await expect(signJwt(key, { sub: 'u1' }, options)).rejects.toThrow(
+      new KeyError('unknown option "jwtid"'),
+    );
   });
 });
 

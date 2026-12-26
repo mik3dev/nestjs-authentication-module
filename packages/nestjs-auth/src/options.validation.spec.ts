@@ -1,5 +1,12 @@
-import { describe, it, expect } from 'vitest';
-import { assertAuthClientModuleOptions, assertAuthModuleOptions } from './options.validation';
+import { describe, it, expect, vi } from 'vitest';
+import { AuthenticationClientModule } from './authentication-client.module';
+import { AuthenticationModule } from './authentication.module';
+import {
+  assertAuthClientModuleAsyncOptions,
+  assertAuthClientModuleOptions,
+  assertAuthModuleAsyncOptions,
+  assertAuthModuleOptions,
+} from './options.validation';
 
 // Shape checks only: key contents are imported (and rejected) at boot by auth-crypto.
 const key = { privateKey: 'pem placeholder, parsed later by importKey' };
@@ -337,5 +344,124 @@ describe('guard options (both modules)', () => {
     const ok = { globalGuard: false, extractors: [() => undefined], validateUser: () => true };
     expect(() => assertAuthModuleOptions({ ...server, ...ok })).not.toThrow();
     expect(() => assertAuthClientModuleOptions({ ...client, ...ok })).not.toThrow();
+  });
+});
+
+describe('unknown options', () => {
+  const useFactory = (): unknown => server;
+
+  it.each([
+    ['issuer', () => assertAuthModuleOptions({ ...server, sessionMaxAgee: '30d' }), 'sessionMaxAgee'],
+    ['issuer, undefined', () => assertAuthModuleOptions({ ...server, isuer: undefined }), 'isuer'],
+    ['client', () => assertAuthClientModuleOptions({ ...client, revocationstore: {} }), 'revocationstore'],
+    ['issuer async', () => assertAuthModuleAsyncOptions({ useFactory, imprts: [] }), 'imprts'],
+    ['client async', () => assertAuthClientModuleAsyncOptions({ useFactory, useClass: Map }), 'useClass'],
+  ])('names a mistyped option (%s)', (_case, run, name) => {
+    expect(run).toThrow(`Invalid options: unknown option "${name}"`);
+  });
+
+  it('reports the unknown name before the option it was meant to be', () => {
+    const { issuer, ...rest } = server;
+    expect(() => assertAuthModuleOptions({ ...rest, isuer: issuer })).toThrow('unknown option "isuer"');
+  });
+
+  it('says where an option of the other module belongs', () => {
+    expect(() => assertAuthModuleOptions({ ...server, jwksUrl })).toThrow(
+      '[AuthenticationModule] Invalid options: jwksUrl is an AuthenticationClientModule option',
+    );
+    expect(() =>
+      assertAuthClientModuleOptions({ ...client, onAuthEvent: () => undefined }),
+    ).toThrow(
+      '[AuthenticationClientModule] Invalid options: onAuthEvent is an AuthenticationModule option',
+    );
+  });
+
+  it('says that a module option next to useFactory must come from it', () => {
+    expect(() => assertAuthModuleAsyncOptions({ useFactory, globalGuard: false })).toThrow(
+      '[AuthenticationModule] Invalid options: globalGuard must be returned by useFactory, not set next to it',
+    );
+    expect(() => assertAuthClientModuleAsyncOptions({ useFactory, globalGuard: false })).toThrow(
+      '[AuthenticationClientModule] Invalid options: globalGuard must be returned by useFactory, not set next to it',
+    );
+  });
+
+  it.each([
+    ['issuer', AuthenticationModule],
+    ['client', AuthenticationClientModule],
+  ])('registerAsync itself refuses it, before the factory runs (%s)', (_case, module) => {
+    const factory = vi.fn();
+    const options = { useFactory: factory, globalGuard: false };
+    expect(() => module.registerAsync(options)).toThrow('globalGuard must be returned by useFactory');
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a symbol', Symbol('s3cret')],
+    ['as long as a base64url key', 'A'.repeat(43)],
+    ['a PEM line', '-----BEGIN'],
+  ])('does not print a name that is not an option name (%s)', (_case, name) => {
+    let message = '';
+    try {
+      assertAuthModuleOptions({ ...server, [name]: 1 });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe('[AuthenticationModule] Invalid options: unknown option');
+  });
+
+  it('accepts every option of each module, and the async wrappers', () => {
+    const shared = {
+      issuer: 'auth-service',
+      audience: 'orders-api',
+      clockToleranceSec: 5,
+      globalGuard: true,
+      extractors: [() => undefined],
+      validateUser: () => true,
+      revocationStore: { revoke: () => undefined, isRevoked: () => false },
+    };
+    const method = (): void => undefined;
+    expect(() =>
+      assertAuthModuleOptions({
+        ...shared,
+        keys: undefined,
+        keyStore: store,
+        accessTokenExpiresIn: 900,
+        refreshTokenExpiresIn: '7d',
+        sessionMaxAge: '30d',
+        refreshTokenStore: {
+          save: method,
+          consume: method,
+          revokeFamily: method,
+          revokeSubject: method,
+        },
+        onAuthEvent: method,
+        jwksRoute: false,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertAuthClientModuleOptions({
+        ...shared,
+        keys: undefined,
+        jwksUrl,
+        allowInsecureJwksUrl: false,
+        algorithms: ['Ed25519'],
+        allowGenericTyp: false,
+      }),
+    ).not.toThrow();
+    const wrapper = { useFactory, inject: [], imports: [] };
+    expect(() => assertAuthModuleAsyncOptions({ ...wrapper, jwksRoute: true })).not.toThrow();
+    expect(() => assertAuthClientModuleAsyncOptions(wrapper)).not.toThrow();
+  });
+
+  it('accepts a config class with state of its own', () => {
+    class Config {
+      private readonly env = { ISSUER: 'auth-service' };
+      readonly audience = 'orders-api';
+      readonly keys = client.keys;
+      get issuer(): string {
+        return this.env.ISSUER;
+      }
+    }
+    expect(() => assertAuthClientModuleOptions(new Config())).not.toThrow();
   });
 });

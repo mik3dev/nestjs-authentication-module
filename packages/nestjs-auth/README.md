@@ -34,6 +34,14 @@ Change the import path, then check the breaking changes:
 + import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 ```
 
+Breaking changes since `1.0.0-alpha.3`:
+
+- **Unknown options fail boot.** A mistyped option used to be ignored: `sessionMaxAgee: '30d'` left sessions without a cap. Now both modules, their `registerAsync` wrappers, `fromCookie`, the entries of `keys` and `MemoryKeyStore.generate` reject it by name (see [Validation](#validation)). `issueSession` does the same when it is called.
+- **The password policy asks for 15 characters by default**, not 8 (`PasswordModule`, `checkPassword`). NIST SP 800-63B-4 requires 15 when the password is the only factor. With a second factor, set `minLength: 8`. Existing hashes keep verifying.
+- `sid`, `client_id` and `cnf` are now reserved claims: `issueSession` drops them from `claims`, and a session that already carries them loses them at its next refresh. Rename yours.
+- `JwtPayload.sub` and `JwtPayload.exp` are no longer optional in the types: every accepted token has them. Checks such as `if (!user.sub)` can go; code that builds a `JwtPayload` by hand must set both.
+- `IS_PUBLIC_KEY`, `ROLES_KEY`, `SCOPES_KEY`, `AMR_KEY` and the type `AuthModuleKind` are no longer exported. They were internal and undocumented.
+
 Breaking changes since phase 3 (phase 4, Nest DX):
 
 - **Routes are closed by default.** Each module installs a global guard, so every route needs a valid token unless it carries `@Public()`. Add `@Public()` to login, refresh, health and any other open route, or set `globalGuard: false` to keep the old per-route behaviour (see [Protecting routes](#protecting-routes)).
@@ -152,7 +160,7 @@ export class AuthController {
 }
 ```
 
-`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON once reserved names are dropped), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those, for `nbf` and for `token_use` (reserved, never set) are dropped. Invalid input throws a plain `Error` (a programmer error, not a 401).
+`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON once reserved names are dropped), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those are dropped, and so are `nbf`, `token_use`, `sid`, `client_id` and `cnf` (reserved, never set). Invalid input, or an unknown option such as `role`, throws a plain `Error` (a programmer error, not a 401).
 
 Access tokens use RFC 9068's `typ: at+jwt` and `jti`, but not its full claim profile (no `client_id`).
 
@@ -218,7 +226,7 @@ AuthenticationModule.registerAsync({
 | `refresh.reused` | `refreshSession` got a used refresh token: possible theft. The library then revokes the session (no separate `session.revoked`) | `sessionId`, `subject?` |
 | `access_token.revoked` | `revokeAccessToken` | `jti`, `subject?` |
 
-- `sessionId` is the same from login to logout and grants nothing. Events never carry tokens, token hashes, custom claims or keys.
+- `sessionId` is the same from login to logout and grants nothing. It is the `familyId` that a `RefreshTokenStore` receives. Events never carry tokens, token hashes, custom claims or keys.
 - `subject` is missing on `refresh.reused` (and on a logout with an already used token) when a custom `RefreshTokenStore` does not return `subject` with `status: 'reused'`. The bundled store does.
 - The listener is **not awaited** and cannot fail a login: if it throws or rejects, the error is dropped and `Auth event listener failed` is logged at warn, at most once every 30 s. Handle errors inside it if you need them. Its synchronous part still runs inside the call, so keep it short.
 - It is called without a `this`: pass `event => audit.record(event)`, not `audit.record`.
@@ -650,7 +658,8 @@ Sealing protects the key at rest (in env vars, config or a database), not in mem
 | `check(password)` | The policy result (`PasswordCheckResult`), with the HIBP check when `breachCheck` is set |
 | `generatePassword(options?)`, `generatePassphrase(options?)` | Random passwords / EFF passphrases |
 
-- `hasher` and `policy` go to `createPasswordHasher` and `checkPassword`. Unknown top-level keys fail boot (only `hasher`, `policy`, `breachCheck`).
+- `hasher` and `policy` go to `createPasswordHasher` and `checkPassword`. Unknown top-level keys fail boot (only `hasher`, `policy`, `breachCheck`), and so do unknown keys next to `useFactory`.
+- The default policy asks for at least 15 characters. With a second factor, `policy: { minLength: 8 }` is enough.
 - Policy options are snapshotted at boot (arrays copied and frozen), and validated there with one `checkPassword` call that makes no network request, so a bad policy fails boot, not the first signup.
 - `breachCheck` is **off** by default (no network call). `breachCheck: {}` enables the HIBP k-anonymity check with its defaults (fail-open: a HIBP outage lets the password through; set `failClosed: true` to refuse instead). Its options go to `hibpBreachChecker`, built once at boot.
 - The resolved options (with the pepper) are not kept as a DI provider. The hasher keeps its own copy of the pepper, which it needs.
@@ -757,6 +766,8 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - a resource server's `keys` include a `privateKey` (it only verifies)
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
 - `refreshTokenStore` or `revocationStore` does not expose the port methods
+- an option is unknown (`unknown option "sessionMaxAgee"`), belongs to the other module (`jwksUrl is an AuthenticationClientModule option`) or is next to `useFactory` instead of returned by it (`globalGuard must be returned by useFactory, not set next to it`). It fails even when its value is `undefined`. An instance of a config class is not checked for unknown names, because it may have fields of its own (`EnvelopeModule` and `PasswordModule` do check it)
+- an entry of `keys` has an unknown field (`unknown key field "statuss"`)
 - `jwksRoute` is not a boolean (`jwksRoute must be a boolean`), or the `registerAsync` factory returns it (`jwksRoute must be set next to useFactory, not returned by it`)
 - `onAuthEvent` is not a function (`onAuthEvent must be a function`)
 - an `expiresIn` (including `sessionMaxAge` when set) is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
@@ -765,7 +776,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 
 Other throws happen elsewhere, not at module boot:
 
-- `fromCookie(...)` throws when it is called if an `allowedOrigins` entry is not a canonical origin.
+- `fromCookie(...)` throws when it is called if an option is unknown or an `allowedOrigins` entry is not a canonical origin.
 - `@Public()` combined with `@Roles()`, `@Scopes()` or `@RequireAmr()` throws when the class loads (`@Public() cannot be combined with @Roles, @Scopes, @RequireAmr, @UseClientAuth or @UseIssuerAuth`).
 - A `validateUser` that returns a non-object truthy value (a number, a string, an array) throws at request time (`validateUser must return an object, true, or a falsy value`, a 500).
 
@@ -828,6 +839,10 @@ Error messages name the offending option and never include key material.
 | `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |
 | `extractors` | `TokenExtractor[]?` | Replaces the default token sources in every context |
 | `validateUser` | `(payload, context) => object \| boolean \| null \| undefined` (or a Promise of it) | Maps the payload (a frozen copy) to `request.user`; falsy is 401 |
+
+## Versioning
+
+What a minor version can and cannot change is in [Versioning](https://github.com/mik3dev/nestjs-authentication-module#versioning). In short: exported names, options, defaults and types are stable from `1.0.0` on; error and log texts are not.
 
 ## Known limitations (planned)
 

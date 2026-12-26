@@ -90,7 +90,7 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
 
   it('registerAsync injects a config provider and runs the factory once', async () => {
     const CONFIG = Symbol('CONFIG');
-    @Module({ providers: [{ provide: CONFIG, useValue: 12 }], exports: [CONFIG] })
+    @Module({ providers: [{ provide: CONFIG, useValue: 20 }], exports: [CONFIG] })
     class ConfigModule {}
     let calls = 0;
     const app = await boot(
@@ -103,7 +103,7 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
         },
       }),
     );
-    expect((await app.get(PasswordService).check('elevenchars')).problems).toEqual(['too_short']);
+    expect((await app.get(PasswordService).check('nineteen characters')).problems).toEqual(['too_short']);
     expect(calls).toBe(1);
     await app.close();
   });
@@ -326,6 +326,19 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
     );
     expect(secret.every(b => b === 0)).toBe(true);
     await app.close();
+  });
+
+  it('registerAsync rejects an unknown option without running the factory', async () => {
+    let calls = 0;
+    const typo = {
+      zeroSecret: false,
+      useFactory: () => {
+        calls += 1;
+        return { hasher: FAST };
+      },
+    };
+    await expect(boot(PasswordModule.registerAsync(typo))).rejects.toThrow(/^invalid password module options$/);
+    expect(calls).toBe(0);
   });
 
   it.each([null, 0, 'false', {}])(

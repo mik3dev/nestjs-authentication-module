@@ -2,11 +2,11 @@ import type { ExecutionContext } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
 import {
   AMR_KEY,
+  AUTH_WITH_KEY,
+  IS_PUBLIC_KEY,
   ROLES_KEY,
   SCOPES_KEY,
-} from '../decorators/authorization.decorators';
-import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
-import { AUTH_WITH_KEY } from '../decorators/metadata-keys';
+} from '../decorators/metadata-keys';
 import type { JwtPayload } from '../interfaces';
 
 export interface Requirements {

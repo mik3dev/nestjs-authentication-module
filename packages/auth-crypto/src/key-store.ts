@@ -9,6 +9,7 @@ import {
   type SigningAlgorithm,
 } from './algorithms';
 import { KeyError } from './errors';
+import { assertKnownOptions } from './known-options';
 import { assertMlDsaSupported } from './ml-dsa';
 import { assertDistinctKeys, importKey, type KeyInput, type ManagedKey } from './keys';
 
@@ -93,6 +94,13 @@ export interface MemoryKeyStoreOptions {
   now?: () => number;
 }
 
+/** The type makes a missing or extra name a compile error. */
+const MEMORY_KEY_STORE_OPTIONS: Record<keyof MemoryKeyStoreOptions, true> = {
+  alg: true,
+  gracePeriodMs: true,
+  now: true,
+};
+
 interface RetiringEntry {
   readonly key: ManagedKey;
   readonly retiredAt: number;
@@ -149,9 +157,11 @@ export class MemoryKeyStore implements KeyStore {
 
   /**
    * Generates the first `active` and `next` keys and returns the store.
-   * Throws `KeyError` when `gracePeriodMs` is not a finite number greater than 0.
+   * Throws `KeyError` when `gracePeriodMs` is not a finite number greater than 0, and for an
+   * unknown option.
    */
   static async generate(options: MemoryKeyStoreOptions): Promise<MemoryKeyStore> {
+    assertKnownOptions(options, MEMORY_KEY_STORE_OPTIONS);
     const { gracePeriodMs } = options;
     if (
       typeof gracePeriodMs !== 'number' ||

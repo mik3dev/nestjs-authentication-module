@@ -5,11 +5,19 @@ import {
   fromCookie,
   fromSocketIoHandshake,
   isCookieExtractor,
+  type CookieExtractorOptions,
 } from './extractors';
 
 const req = (cookie: unknown) => ({ headers: { cookie } });
 
 describe('fromCookie', () => {
+  it('rejects an unknown option instead of ignoring it', () => {
+    const typo = { allowedOrigin: ['https://app.example'] };
+    expect(() => fromCookie('at', typo as CookieExtractorOptions)).toThrow(
+      'unknown cookie option "allowedOrigin"',
+    );
+  });
+
   it('reads the named cookie', () => {
     expect(fromCookie('at')(req('a=1; at=abc.def.ghi'))).toBe('abc.def.ghi');
   });

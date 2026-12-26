@@ -11,6 +11,7 @@ import { ModulesContainer } from '@nestjs/core';
 import { createEnvelope, type Envelope, type EnvelopeOptions } from '@mik3dev/auth-envelope';
 import { awaitFactoryResult } from '../factory-result';
 import { assertSingleRegistration } from '../single-registration';
+import { findUnknownOption } from '../unknown-options';
 import { zeroSecretFields } from '../zero-secrets';
 import { ENVELOPE } from './tokens';
 
@@ -36,6 +37,14 @@ export interface EnvelopeModuleAsyncOptions extends Pick<ModuleMetadata, 'import
   zeroSecrets?: boolean;
 }
 
+/** The type makes a missing or extra name a compile error. */
+const ASYNC_OPTIONS: Record<keyof EnvelopeModuleAsyncOptions, true> = {
+  imports: true,
+  inject: true,
+  useFactory: true,
+  zeroSecrets: true,
+};
+
 /** `@Inject(ENVELOPE)`: injects the module's `Envelope`. */
 export const InjectEnvelope = (): PropertyDecorator & ParameterDecorator => Inject(ENVELOPE);
 
@@ -60,10 +69,12 @@ export class EnvelopeModule {
   static registerAsync(opts: EnvelopeModuleAsyncOptions): DynamicModule {
     // Read once; validated at boot, before the factory runs.
     const zeroSecrets: unknown = opts.zeroSecrets;
+    const unknown = findUnknownOption(opts, ASYNC_OPTIONS);
     return EnvelopeModule.build(
       {
         provide: ENVELOPE,
         useFactory: async (...args: unknown[]): Promise<Envelope> => {
+          if (unknown !== undefined) return invalidOptions();
           if (zeroSecrets !== undefined && typeof zeroSecrets !== 'boolean') return invalidOptions();
           const options = await awaitFactoryResult(opts.useFactory(...args), invalidOptions);
           try {

@@ -11,7 +11,7 @@ import { passesCsrf } from '../verification/csrf';
 import type { TokenExtractor } from '../verification/extractors';
 import { extractorSet, type ExtractorSet, type TokenVerifier } from '../verification/token-verifier';
 import { authWith, isAuthorized, isPublic, readRequirements } from './authorize';
-import type { AuthModuleKind } from './use-auth.decorators';
+import type { AuthModuleKind } from '../decorators/metadata-keys';
 import { forgetSocketUser, resolveTarget } from './context';
 import { toWsDenial } from './ws-exception';
 

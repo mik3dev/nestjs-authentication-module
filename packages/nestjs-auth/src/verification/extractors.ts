@@ -1,3 +1,5 @@
+import { findUnknownOption, quoteOption } from '../unknown-options';
+
 /** Pulls the raw token out of a request; `undefined` when there is none. */
 export type TokenExtractor = (request: unknown) => string | undefined;
 
@@ -31,13 +33,19 @@ const TOKEN_VALUE = /^[A-Za-z0-9\-._~+/]+=*$/;
 /** RFC 6265 cookie-name (`token`). */
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
-/** Options for `fromCookie`. */
+/** Options for `fromCookie`. Unknown options are rejected. */
 export interface CookieExtractorOptions {
   /** Exact origins (`https://app.example`) whose requests may carry the cookie. */
   allowedOrigins?: string[];
   /** CSRF origin check for cookie-borne tokens; default true. */
   csrf?: boolean;
 }
+
+/** The type makes a missing or extra name a compile error. */
+const COOKIE_OPTIONS: Record<keyof CookieExtractorOptions, true> = {
+  allowedOrigins: true,
+  csrf: true,
+};
 
 /** A `TokenExtractor` that reads a cookie; the guard uses `cookie` to know the token is cookie-borne. */
 export interface CookieExtractor extends TokenExtractor {
@@ -72,6 +80,8 @@ function normalizeOrigin(origin: string): string {
  */
 export function fromCookie(name: string, options: CookieExtractorOptions = {}): CookieExtractor {
   if (typeof name !== 'string' || !COOKIE_NAME.test(name)) throw new Error('invalid cookie name');
+  const unknown = findUnknownOption(options, COOKIE_OPTIONS);
+  if (unknown !== undefined) throw new Error(`unknown cookie option${quoteOption(unknown)}`);
   const allowedOrigins = Object.freeze((options.allowedOrigins ?? []).map(normalizeOrigin));
   const cookie = Object.freeze({ csrf: options.csrf !== false, allowedOrigins });
 

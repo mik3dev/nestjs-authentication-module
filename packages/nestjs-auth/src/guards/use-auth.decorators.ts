@@ -4,12 +4,10 @@ import {
   MARKER_CONFLICT_MESSAGE,
   authMetadata,
   hasOtherValue,
+  type AuthModuleKind,
 } from '../decorators/metadata-keys';
 import { JwtAuthGuard } from './jwt.guard';
 import { JwtClientAuthGuard } from './jwt-client.guard';
-
-/** The module whose keys authenticate a route marked with `@UseClientAuth` / `@UseIssuerAuth`. */
-export type AuthModuleKind = 'issuer' | 'client';
 
 /**
  * Authenticates the route (or controller) with the resource-server module: runs

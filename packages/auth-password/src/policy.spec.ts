@@ -50,15 +50,20 @@ function underSpeciesPollution<T>(fn: () => T): ({ value: T } | { error: unknown
 describe('checkPassword malformed strings', () => {
   it('treats a lone surrogate like non-string input', async () => {
     const nonString = await checkPassword(42 as never);
-    expect(await checkPassword('\uD800abcdefgh')).toEqual(nonString);
-    expect(await checkPassword('abcdefgh\uDC00')).toEqual(nonString);
+    expect(await checkPassword('\uD800' + 'a'.repeat(20))).toEqual(nonString);
+    expect(await checkPassword('a'.repeat(20) + '\uDC00')).toEqual(nonString);
   });
 });
 
 describe('checkPassword length', () => {
-  it('rejects 7 code points and accepts 8', async () => {
-    expect(await checkPassword('a'.repeat(7))).toEqual({ ok: false, problems: ['too_short'] });
-    expect(await checkPassword('a'.repeat(8))).toEqual({ ok: true, problems: [] });
+  it('rejects 14 code points and accepts 15 by default', async () => {
+    expect(await checkPassword('a'.repeat(14))).toEqual({ ok: false, problems: ['too_short'] });
+    expect(await checkPassword('a'.repeat(15))).toEqual({ ok: true, problems: [] });
+  });
+
+  it('honours minLength below the default (logins with a second factor)', async () => {
+    expect((await checkPassword('a'.repeat(7), { minLength: 8 })).problems).toEqual(['too_short']);
+    expect((await checkPassword('a'.repeat(8), { minLength: 8 })).ok).toBe(true);
   });
 
   it('rejects 65 and accepts 64 by default', async () => {
@@ -71,22 +76,22 @@ describe('checkPassword length', () => {
   });
 
   it('counts code points, not UTF-16 units', async () => {
-    expect((await checkPassword('🔒'.repeat(8))).ok).toBe(true);
-    expect((await checkPassword('🔒'.repeat(7))).problems).toEqual(['too_short']);
+    expect((await checkPassword('🔒'.repeat(15))).ok).toBe(true);
+    expect((await checkPassword('🔒'.repeat(14))).problems).toEqual(['too_short']);
   });
 
   it('accepts spaces-only of sufficient length', async () => {
-    expect((await checkPassword(' '.repeat(8))).ok).toBe(true);
+    expect((await checkPassword(' '.repeat(15))).ok).toBe(true);
   });
 
   it('applies NFKC before counting', async () => {
-    // 'ﬁ' normalizes to 'fi' (2 code points): 4 of them = 8
-    expect((await checkPassword('ﬁ'.repeat(4))).ok).toBe(true);
-    expect((await checkPassword('ﬁ'.repeat(3))).problems).toEqual(['too_short']);
+    // 'ﬁ' normalizes to 'fi' (2 code points): 8 of them = 16
+    expect((await checkPassword('ﬁ'.repeat(8))).ok).toBe(true);
+    expect((await checkPassword('ﬁ'.repeat(7))).problems).toEqual(['too_short']);
   });
 
   it('treats non-strings as too_short', async () => {
-    for (const bad of [undefined, null, 12345678, {}, ['aaaaaaaa']]) {
+    for (const bad of [undefined, null, 123456789012345, {}, ['a'.repeat(15)]]) {
       expect(await checkPassword(bad as never)).toEqual({ ok: false, problems: ['too_short'] });
     }
   });
@@ -106,19 +111,19 @@ describe('checkPassword length', () => {
 
 describe('checkPassword forbiddenWords', () => {
   it('matches case-insensitively as a substring', async () => {
-    const r = await checkPassword('xxALICExxyy', { forbiddenWords: ['Alice'] });
+    const r = await checkPassword('xxxxALICExxyyyy', { forbiddenWords: ['Alice'] });
     expect(r).toEqual({ ok: false, problems: ['contains_forbidden_word'] });
   });
 
   it('ignores words shorter than 4 code points', async () => {
-    expect((await checkPassword('xxalxxyy', { forbiddenWords: ['al'] })).ok).toBe(true);
-    expect((await checkPassword('xxabcxxyy', { forbiddenWords: ['abc'] })).ok).toBe(true);
-    expect((await checkPassword('xxabcdxxyy', { forbiddenWords: ['abcd'] })).ok).toBe(false);
+    expect((await checkPassword('xxxxxxalxxxxyyyy', { forbiddenWords: ['al'] })).ok).toBe(true);
+    expect((await checkPassword('xxxxxabcxxxxyyyy', { forbiddenWords: ['abc'] })).ok).toBe(true);
+    expect((await checkPassword('xxxxabcdxxxxyyyy', { forbiddenWords: ['abcd'] })).ok).toBe(false);
   });
 
   it('counts code points for the minimum word length', async () => {
-    expect((await checkPassword('xx🔒🔒🔒xxyy', { forbiddenWords: ['🔒🔒🔒'] })).ok).toBe(true);
-    expect((await checkPassword('xx🔒🔒🔒🔒xxyy', { forbiddenWords: ['🔒🔒🔒🔒'] })).ok).toBe(false);
+    expect((await checkPassword('xxxxxx🔒🔒🔒xxyyyy', { forbiddenWords: ['🔒🔒🔒'] })).ok).toBe(true);
+    expect((await checkPassword('xxxxx🔒🔒🔒🔒xxyyyy', { forbiddenWords: ['🔒🔒🔒🔒'] })).ok).toBe(false);
   });
 
   it('normalizes words with NFKC', async () => {
@@ -164,7 +169,7 @@ describe('checkPassword breachChecker', () => {
   it('is not called when another problem exists', async () => {
     const isBreached = vi.fn().mockResolvedValue(true);
     await checkPassword('short', { breachChecker: { isBreached } });
-    await checkPassword('alicealice', {
+    await checkPassword('alicealicealice', {
       forbiddenWords: ['alice'],
       breachChecker: { isBreached },
     });
@@ -173,13 +178,13 @@ describe('checkPassword breachChecker', () => {
 
   it('adds breached when the checker says so', async () => {
     const isBreached = vi.fn().mockResolvedValue(true);
-    const r = await checkPassword('password1234', { breachChecker: { isBreached } });
+    const r = await checkPassword('password12345678', { breachChecker: { isBreached } });
     expect(r).toEqual({ ok: false, problems: ['breached'] });
     expect(isBreached).toHaveBeenCalledTimes(1);
   });
 
   it('is ok when not breached', async () => {
-    const r = await checkPassword('password1234', {
+    const r = await checkPassword('password12345678', {
       breachChecker: { isBreached: async () => false },
     });
     expect(r.ok).toBe(true);
@@ -187,7 +192,7 @@ describe('checkPassword breachChecker', () => {
 
   it('propagates a rejecting checker', async () => {
     await expect(
-      checkPassword('password1234', {
+      checkPassword('password12345678', {
         breachChecker: { isBreached: () => Promise.reject(new Error('breach check failed')) },
       }),
     ).rejects.toThrow('breach check failed');
@@ -200,8 +205,8 @@ describe('checkPassword options are own properties only', () => {
     proto.minLength = 50;
     proto.maxLength = 1; // invalid if it were read
     try {
-      await expect(checkPassword('abcdefghij', {})).resolves.toEqual({ ok: true, problems: [] });
-      await expect(checkPassword('abcdefghij')).resolves.toEqual({ ok: true, problems: [] });
+      await expect(checkPassword('abcdefghijklmnop', {})).resolves.toEqual({ ok: true, problems: [] });
+      await expect(checkPassword('abcdefghijklmnop')).resolves.toEqual({ ok: true, problems: [] });
     } finally {
       delete proto.minLength;
       delete proto.maxLength;
@@ -214,9 +219,9 @@ describe('checkPassword options are own properties only', () => {
         throw new Error('getter detail');
       },
     };
-    await expect(checkPassword('abcdefghij', getter)).rejects.toThrow(new Error(OPTIONS_ERROR));
+    await expect(checkPassword('abcdefghijklmnop', getter)).rejects.toThrow(new Error(OPTIONS_ERROR));
     const trap = new Proxy({}, { ownKeys: () => { throw new Error('trap detail'); } });
-    await expect(checkPassword('abcdefghij', trap)).rejects.toThrow(new Error(OPTIONS_ERROR));
+    await expect(checkPassword('abcdefghijklmnop', trap)).rejects.toThrow(new Error(OPTIONS_ERROR));
   });
 });
 
@@ -229,7 +234,7 @@ describe('checkPassword forbiddenWords hardening', () => {
           return Reflect.get(target, key, receiver);
         },
       });
-      await expect(checkPassword('abcdefghij', { forbiddenWords })).rejects.toThrow(
+      await expect(checkPassword('abcdefghijklmnop', { forbiddenWords })).rejects.toThrow(
         new Error(OPTIONS_ERROR),
       );
     }
@@ -239,7 +244,7 @@ describe('checkPassword forbiddenWords hardening', () => {
 describe('checkPassword under Array species pollution', () => {
   it('still applies forbidden words', async () => {
     const runs = underSpeciesPollution(() =>
-      checkPassword('xxALICExxyy', { forbiddenWords: ['Alice', 'abc'] }),
+      checkPassword('xxxxALICExxyyyy', { forbiddenWords: ['Alice', 'abc'] }),
     );
     const settled = await Promise.allSettled(
       runs.map((r) => ('value' in r ? r.value : Promise.reject(r.error))),
@@ -256,7 +261,7 @@ describe('checkPassword under Array species pollution', () => {
 describe('PasswordPolicyOptions types', () => {
   it('accepts readonly (as const) forbiddenWords (checked by tsc)', async () => {
     const forbiddenWords = ['Alice', 'example'] as const;
-    expect(await checkPassword('xxALICExxyy', { forbiddenWords })).toEqual({
+    expect(await checkPassword('xxxxALICExxyyyy', { forbiddenWords })).toEqual({
       ok: false,
       problems: ['contains_forbidden_word'],
     });
@@ -302,8 +307,8 @@ describe('checkPassword calls the validated isBreached', () => {
         return reads === 1 ? validated : swapped;
       },
     };
-    const result = await checkPassword('a'.repeat(10), { breachChecker });
-    expect(validated).toHaveBeenCalledWith('a'.repeat(10));
+    const result = await checkPassword('a'.repeat(15), { breachChecker });
+    expect(validated).toHaveBeenCalledWith('a'.repeat(15));
     expect(swapped).not.toHaveBeenCalled();
     expect(result).toEqual({ ok: false, problems: ['breached'] });
     expect(reads).toBe(1);
@@ -317,7 +322,7 @@ describe('checkPassword calls the validated isBreached', () => {
         return false;
       },
     };
-    await checkPassword('a'.repeat(10), { breachChecker: checker });
+    await checkPassword('a'.repeat(15), { breachChecker: checker });
     expect(checker.seen).toBe(checker);
   });
 });

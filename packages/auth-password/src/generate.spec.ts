@@ -244,7 +244,7 @@ describe('generator properties over random options', () => {
     expect(points.length, context).toBe(length);
     expect(points.every((c) => alphabet.includes(c)), context).toBe(true);
     expect(p.normalize('NFKC') === p, context).toBe(true);
-    if (length <= 64) expect(await checkPassword(p), context).toEqual({ ok: true, problems: [] });
+    if (length <= 64) expect(await checkPassword(p, { minLength: 8 }), context).toEqual({ ok: true, problems: [] });
   }
 
   it('generatePassword: exact length, only alphabet symbols, NFKC-stable, passes the policy', async () => {
@@ -254,6 +254,14 @@ describe('generator properties over random options', () => {
       const symbols = new Set([SAFE[0], SAFE[1]]); // at least two unique ones
       for (let j = 0; j < size; j++) symbols.add(SAFE[int(0, SAFE.length - 1)]);
       await expectGoodPassword(i % 2 ? int(8, 64) : int(8, 1024), [...symbols].join(''));
+    }
+  });
+
+  it('the defaults of both generators pass the default policy', async () => {
+    for (let i = 0; i < RUNS; i++) {
+      for (const p of [generatePassword(), generatePassphrase()]) {
+        expect(await checkPassword(p), p).toEqual({ ok: true, problems: [] });
+      }
     }
   });
 
@@ -289,7 +297,7 @@ describe('generator properties over random options', () => {
       expect(parts.length, context).toBe(count);
       expect(parts.every((w) => words.has(w)), context).toBe(true);
       if (Array.from(p.normalize('NFKC')).length <= 64) {
-        expect(await checkPassword(p), context).toEqual({ ok: true, problems: [] });
+        expect(await checkPassword(p, { minLength: 8 }), context).toEqual({ ok: true, problems: [] });
       }
     }
   });

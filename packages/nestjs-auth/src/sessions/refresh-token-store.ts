@@ -18,7 +18,7 @@ export interface SessionData {
 export interface RefreshTokenRecord {
   /** SHA-256 hex of the opaque token. */
   tokenHash: string;
-  /** Rotation family: every successor of a login shares it. */
+  /** Rotation family: every successor of a login shares it. The same value is `sessionId` in `AuthEvent`. */
   familyId: string;
   /** Epoch ms; the token is invalid at and after this instant. */
   expiresAt: number;

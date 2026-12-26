@@ -57,7 +57,7 @@ export class TokenVerifier {
       }
     }
     if (token === undefined || extractor === undefined) throw unauthorized();
-    let payload: JwtPayload;
+    let payload: Record<string, unknown>;
     try {
       payload = await verifyJwt(token, this.resolver, this.options);
     } catch (error) {

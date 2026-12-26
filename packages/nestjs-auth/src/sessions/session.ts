@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { findUnknownOption, quoteOption } from '../unknown-options';
 import type { SessionData } from './refresh-token-store';
 
 /** What the app knows about a login when it calls `issueSession`. */
@@ -16,10 +17,18 @@ export interface IssueSessionOptions {
    * arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON once reserved names are
    * dropped), otherwise `issueSession` throws `Error('invalid claims')`.
    * These names are reserved and dropped: `iss`, `aud`, `sub`, `exp`, `iat`, `nbf`, `jti`, `amr`,
-   * `auth_time`, `scope`, `roles`, `token_use`.
+   * `auth_time`, `scope`, `roles`, `token_use`, `sid`, `client_id`, `cnf`.
    */
   claims?: Record<string, unknown>;
 }
+
+const SESSION_OPTIONS: Record<keyof IssueSessionOptions, true> = {
+  amr: true,
+  authTimeSec: true,
+  scope: true,
+  roles: true,
+  claims: true,
+};
 
 /** Tokens returned by `issueSession` / `refreshSession`. Lifetimes are in seconds. */
 export interface Session {
@@ -37,7 +46,8 @@ export interface Session {
 
 /**
  * Claims set by the service; caller values are dropped. `token_use` is reserved so a caller
- * cannot mark our tokens the way generic-mode clients deny them.
+ * cannot mark our tokens the way generic-mode clients deny them; `sid`, `client_id` and `cnf`
+ * (session, OAuth client, key binding) so a later version can set them without a major release.
  * Keep in sync with the `IssueSessionOptions.claims` TSDoc.
  */
 export const RESERVED_CLAIMS: readonly string[] = Object.freeze([
@@ -53,6 +63,9 @@ export const RESERVED_CLAIMS: readonly string[] = Object.freeze([
   'scope',
   'roles',
   'token_use',
+  'sid',
+  'client_id',
+  'cnf',
 ]);
 
 /** 32 bytes in base64url (no padding). */
@@ -87,6 +100,8 @@ export function toSessionData(
   nowMs: number,
 ): SessionData {
   assertSubject(subject);
+  const unknown = findUnknownOption(opts ?? {}, SESSION_OPTIONS);
+  if (unknown !== undefined) throw new Error(`unknown session option${quoteOption(unknown)}`);
   const { amr, authTimeSec, scope, roles, claims } = (opts ?? {}) as Partial<IssueSessionOptions>;
   if (!isNonEmptyStringArray(amr)) throw new Error('invalid amr');
   if (authTimeSec !== undefined && !(Number.isSafeInteger(authTimeSec) && authTimeSec >= 0)) {

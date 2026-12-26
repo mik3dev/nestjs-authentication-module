@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { AuthenticationService, CurrentUser, Public, type JwtPayload, type Session } from '@mik3dev/nestjs-auth';
 import { LoginThrottlerGuard } from './login-throttler.guard.js';
@@ -10,12 +10,6 @@ async function revokeAll(revokes: ReadonlyArray<() => Promise<void>>): Promise<v
   const results = await Promise.allSettled(revokes.map((revoke) => revoke()));
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failed) throw failed.reason;
-}
-
-// Strict mode guarantees `sub`; this only narrows the type.
-function subjectOf(user: JwtPayload): string {
-  if (!user.sub) throw new UnauthorizedException();
-  return user.sub;
 }
 
 @Controller('auth')
@@ -58,7 +52,6 @@ export class AuthController {
   @HttpCode(204)
   @Post('logout-all')
   async logoutAll(@CurrentUser() user: JwtPayload): Promise<void> {
-    const subject = subjectOf(user);
-    await revokeAll([() => this.auth.revokeAllSessions(subject), () => this.auth.revokeAccessToken(user)]);
+    await revokeAll([() => this.auth.revokeAllSessions(user.sub), () => this.auth.revokeAccessToken(user)]);
   }
 }

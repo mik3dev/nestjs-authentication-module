@@ -26,7 +26,7 @@ import { PasswordModule } from '@mik3dev/nestjs-auth/password';
   imports: [
     PasswordModule.register({
       hasher: { passes: 3 }, // argon2id; defaults m=19456 KiB, t=2, p=1
-      policy: { minLength: 15 }, // NIST: 15+ when the password is the only factor
+      policy: { minLength: 15 }, // the default (NIST: password as the only factor); 8 behind a second factor
       breachCheck: {}, // HIBP k-anonymity check, fail-open; omit or false = no network call
     }),
   ],
@@ -39,7 +39,7 @@ export class AppModule {}
 | Key | Goes to | Notes |
 |---|---|---|
 | `hasher` | `createPasswordHasher` | `memoryKiB` (19456-1048576, default 19456), `passes` (2-64, default 2), `parallelism` (1-16, default 1), `peppers`, `allowUnpepperedHashes`, `maxConcurrency` (1-256), `maxStoredMemoryKiB`, `maxStoredPasses` |
-| `policy` | `checkPassword` | `minLength` (default 8), `maxLength` (64-1024, default 64), `forbiddenWords` |
+| `policy` | `checkPassword` | `minLength` (default 15), `maxLength` (64-1024, default 64), `forbiddenWords` |
 | `breachCheck` | `hibpBreachChecker` | Default off. `{}` = on with defaults; `{ failClosed: true, timeoutMs, minCount, onError }` |
 
 - Unknown keys fail boot, at every level (a typo such as `memoryKib` is an error, not a default).
@@ -135,7 +135,9 @@ export function checkForUser(password: string, username: string, email: string):
 }
 ```
 
-Policy is length only (NIST SP 800-63B): never add composition rules (digit, symbol, case).
+Policy is length only (NIST SP 800-63B): never add composition rules (digit, symbol, case). Keep the
+15-character minimum when the password is the only factor; `minLength: 8` is for logins that also ask
+for a second factor.
 
 ## 5. Peppers
 
