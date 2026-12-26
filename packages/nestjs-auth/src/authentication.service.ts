@@ -5,6 +5,7 @@ import { MAX_CLOCK_TOLERANCE_SEC } from './options.validation';
 import type { AuthModuleOptions, JwtPayload } from './interfaces';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
+import { authEventEmitter, type AuthEvent } from './sessions/auth-events';
 import { toSeconds } from './sessions/duration';
 import type { RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
 import {
@@ -31,6 +32,10 @@ const MIN_FAMILY_REMAINING_MS = 1000;
 /** Every refresh failure looks the same, so the endpoint is not an oracle. */
 const unauthorized = () => new UnauthorizedException('Unauthorized');
 
+/** Event field for a subject that comes from a custom store or the caller: only ever a string. */
+const subjectField = (subject: unknown): { subject?: string } =>
+  typeof subject === 'string' ? { subject } : {};
+
 /**
  * Issues sessions: a short-lived access token (signed by the key store's active key) plus an
  * opaque, single-use refresh token that rotates on every refresh. Store and key-store errors
@@ -39,6 +44,7 @@ const unauthorized = () => new UnauthorizedException('Unauthorized');
 @Injectable()
 export class AuthenticationService {
   private readonly logger = new Logger(AuthenticationService.name);
+  private readonly emit: (event: AuthEvent) => void;
 
   constructor(
     @Inject(AUTH_KEY_STORE) private readonly keyStore: KeyStore,
@@ -46,7 +52,9 @@ export class AuthenticationService {
     @Inject(AUTH_REFRESH_TOKEN_STORE) private readonly refreshTokens: RefreshTokenStore,
     @Inject(AUTH_CLOCK) private readonly clock: () => number,
     @Inject(AUTH_REVOCATION_STORE) private readonly revocation?: TokenRevocationStore,
-  ) {}
+  ) {
+    this.emit = authEventEmitter(options.onAuthEvent, this.logger, clock);
+  }
 
   /** Starts a session (one refresh family) after the app has authenticated `subject`. */
   async issueSession(subject: string, options: IssueSessionOptions): Promise<Session> {
@@ -55,7 +63,11 @@ export class AuthenticationService {
     const key = await this.keyStore.getActiveSigningKey();
     const maxAge = this.options.sessionMaxAge;
     const familyExpiresAt = maxAge === undefined ? undefined : now + toSeconds(maxAge) * 1000;
-    return this.issue(key, session, randomUUID(), familyExpiresAt, now);
+    const sessionId = randomUUID();
+    const issued = await this.issue(key, session, sessionId, familyExpiresAt, now);
+    const amr = [...session.amr];
+    this.emit({ type: 'session.issued', at: now, sessionId, subject, amr });
+    return issued;
   }
 
   /**
@@ -69,6 +81,9 @@ export class AuthenticationService {
     const now = this.clock();
     const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), now);
     if (result.status === 'reused') {
+      // Before the revoke: a store outage must not hide the detection.
+      const { familyId: sessionId, subject } = result;
+      this.emit({ type: 'refresh.reused', at: now, sessionId, ...subjectField(subject) });
       await this.refreshTokens.revokeFamily(result.familyId);
       this.logger.warn('Refresh token reuse detected');
       throw unauthorized();
@@ -83,21 +98,30 @@ export class AuthenticationService {
     ) {
       throw unauthorized();
     }
-    return this.issue(key, record.session, record.familyId, record.familyExpiresAt, now);
+    const { familyId: sessionId, session } = record;
+    const issued = await this.issue(key, session, sessionId, record.familyExpiresAt, now);
+    this.emit({ type: 'session.refreshed', at: now, sessionId, subject: session.subject });
+    return issued;
   }
 
   /** Logout: revokes the token's family. Malformed, unknown or expired tokens are a silent no-op. */
   async revokeSession(refreshToken: unknown): Promise<void> {
     if (!isRefreshTokenShape(refreshToken)) return;
-    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), this.clock());
-    if (result.status === 'ok') await this.refreshTokens.revokeFamily(result.record.familyId);
-    else if (result.status === 'reused') await this.refreshTokens.revokeFamily(result.familyId);
+    const now = this.clock();
+    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), now);
+    if (result.status !== 'ok' && result.status !== 'reused') return;
+    const sessionId = result.status === 'ok' ? result.record.familyId : result.familyId;
+    await this.refreshTokens.revokeFamily(sessionId);
+    // `session?.`: a custom store may return a record without it, which logout never needed.
+    const subject = result.status === 'ok' ? result.record.session?.subject : result.subject;
+    this.emit({ type: 'session.revoked', at: now, sessionId, ...subjectField(subject) });
   }
 
   /** Revokes every current session of `subject` (e.g. after a password change). */
   async revokeAllSessions(subject: string): Promise<void> {
     assertSubject(subject);
     await this.refreshTokens.revokeSubject(subject);
+    this.emit({ type: 'session.all_revoked', at: this.clock(), subject });
   }
 
   /**
@@ -110,10 +134,9 @@ export class AuthenticationService {
       throw new Error('payload must have jti and exp');
     }
     // Guards accept a token until exp + clock tolerance (max 300 s, set per module): keep it denied that long.
-    await this.revocation.revoke(
-      payload.jti,
-      ((payload.exp as number) + MAX_CLOCK_TOLERANCE_SEC) * 1000,
-    );
+    const { jti, sub } = payload;
+    await this.revocation.revoke(jti, ((payload.exp as number) + MAX_CLOCK_TOLERANCE_SEC) * 1000);
+    this.emit({ type: 'access_token.revoked', at: this.clock(), jti, ...subjectField(sub) });
   }
 
   /**

@@ -60,14 +60,16 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
       };
     }
     // Already consumed (and still live, family not revoked) = a replay; anything else is invalid.
-    const reused = await this.pool.query<{ family_id: string }>(
+    const reused = await this.pool.query<{ family_id: string; subject: string }>(
       `UPDATE refresh_tokens t SET consumed_at = GREATEST(consumed_at, $2)
         WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND t.expires_at > $2 AND ${NOT_REVOKED}
-        RETURNING t.family_id`,
+        RETURNING t.family_id, t.subject`,
       [tokenHash, now],
     );
     const replay = reused.rows[0];
-    return replay ? { status: 'reused', familyId: replay.family_id } : { status: 'invalid' };
+    return replay
+      ? { status: 'reused', familyId: replay.family_id, subject: replay.subject }
+      : { status: 'invalid' };
   }
 
   async revokeFamily(familyId: string): Promise<void> {

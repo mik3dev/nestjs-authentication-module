@@ -36,7 +36,7 @@ describe('MemoryRefreshTokenStore', () => {
     await store.save(record());
     const first = await store.consume('h1', 1000);
     expect(first).toEqual({ status: 'ok', record: record() });
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
   });
 
   it('concurrent consume of one hash: exactly one ok, the rest reused', async () => {
@@ -69,7 +69,7 @@ describe('MemoryRefreshTokenStore', () => {
     expect(result).toEqual({ status: 'ok', record: record() });
     if (result.status === 'ok') result.record.session.claims.tenant = 'mutated-after-consume';
     // a second consume reports reuse; the stored claims were never the caller's object
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
   });
 
   it('keeps familyExpiresAt as stored', async () => {
@@ -147,7 +147,7 @@ describe('MemoryRefreshTokenStore', () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 10_000 }));
     await store.consume('a', 1000);
-    expect(await store.consume('a', 2000)).toEqual({ status: 'reused', familyId: 'f1' });
+    expect(await store.consume('a', 2000)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
     await store.revokeFamily('f1');
     await store.consume('x', 2000 + GRACE_MS - 1);
     expect(tombstoneCount(store)).toBe(1);
@@ -180,7 +180,7 @@ describe('MemoryRefreshTokenStore', () => {
     await store.save(record());
     await store.consume('h1', 1000);
     await store.save(record());
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
   });
 
   it('revokeSubject revokes that subject families only; a later save for the subject works', async () => {
@@ -209,7 +209,7 @@ describe('MemoryRefreshTokenStore', () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record());
     expect((await store.consume('h1', 1000)).status).toBe('ok');
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1' });
+    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
     await store.revokeSubject('u1');
     await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
     expect(await store.consume('succ', 1002)).toEqual({ status: 'invalid' });
@@ -278,6 +278,7 @@ describe('MemoryRefreshTokenStore', () => {
     expect(await store.consume('a', 1000 + GRACE_MS + PRUNE_MS + 1)).toEqual({
       status: 'reused',
       familyId: 'f1',
+      subject: 'u1',
     });
   });
 

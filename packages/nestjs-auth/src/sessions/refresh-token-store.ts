@@ -45,6 +45,8 @@ export type ConsumeResult =
       status: 'reused';
       /** Family to revoke. */
       familyId: string;
+      /** The session's subject, only used to report the reuse in `onAuthEvent`. */
+      subject?: string;
     }
   | {
       /** Unknown, expired or revoked-family token. */
@@ -173,7 +175,7 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     if (this.revokedFamilies.has(entry.familyId)) return { status: 'invalid' };
     if (isMarker(entry)) {
       this.tokens.set(tokenHash, { ...entry, consumedAt: Math.max(entry.consumedAt, now) });
-      return { status: 'reused', familyId: entry.familyId };
+      return { status: 'reused', familyId: entry.familyId, subject: entry.subject };
     }
     this.tokens.set(tokenHash, toMarker(entry, now));
     return { status: 'ok', record: structuredClone(entry) };

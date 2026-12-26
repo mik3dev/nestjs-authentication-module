@@ -19,6 +19,7 @@ export * from './authentication-client.module';
 export * from './authentication.service';
 export * from './jwks.controller';
 export type { IssueSessionOptions, Session } from './sessions/session';
+export type { AuthEvent, AuthEventListener } from './sessions/auth-events';
 export {
   MemoryRefreshTokenStore,
   type ConsumeResult,
