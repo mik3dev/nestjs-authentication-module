@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Fails a "Version Packages" PR (head branch changeset-release/*) that changes anything but what
 // `pnpm version-packages` writes: package versions, CHANGELOGs, consumed changesets (deleted, copied under
-// .changeset/pre/) and pre.json bookkeeping. Fixed-group dependency values and lockfile specifiers stay
-// byte-identical; a lockfile link line may only still point at its own package dir. Every changed file must be
-// a mode 100644 blob, and no `.github/` change is allowed. Stdlib only, no install. CI runs the base revision's
-// copy of this file, but the PR's own ci.yml runs it: the `version-pr` check must be required on main.
+// .changeset/pre/) and pre.json bookkeeping, or, once the base is in exit mode, the whole pre state deleted.
+// Fixed-group dependency values and lockfile specifiers stay byte-identical; a lockfile link line may only still
+// point at its own package dir. Every changed file must be a mode 100644 blob, and no `.github/` change is
+// allowed. Stdlib only, no install. CI runs the base revision's copy of this file, but the PR's own ci.yml runs
+// it: the `version-pr` check must be required on main.
 // Usage: node scripts/check-version-pr.mjs --base <sha> --head <sha>
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -16,6 +17,7 @@ const PKG_DIRS = new Set(['auth-crypto', 'auth-password', 'auth-envelope', 'nest
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
 const LOCK_VERSION = /^ {8}version: (\S+)$/;
 const PRE_BOOKKEEPING = ['changesets', 'initialVersions'];
+const PRE_STATE = /^\.changeset\/pre(?:\.json|\/[^/]+\.md)$/;
 const BLOB = '100644';
 const NONE = '000000';
 
@@ -132,11 +134,20 @@ function modeOk({ status, oldMode, newMode }) {
   return status === 'M' && oldMode === BLOB && newMode === BLOB;
 }
 
+/**
+ * True for a file `changeset version` deletes when it leaves pre mode (`pre.json`, `pre/<id>.md`). The mode is read
+ * from the base, so `changeset pre exit` must already be on main: a PR cannot switch to exit mode by itself.
+ */
+function preExitDeletion({ status, path }, deps) {
+  return status === 'D' && PRE_STATE.test(path) && parse(deps.before('.changeset/pre.json'))?.mode === 'exit';
+}
+
 /** The violation for one changed path, or null. deps: before(path) / after(path) -> text | null. */
 function pathViolation(change, deps) {
   const { status, path } = change;
   if (path.startsWith('.github/')) return `${path}: .github/ changes are never allowed in a Version Packages PR`;
   if (!modeOk(change)) return `${path}: must stay a mode 100644 file (no symlink, gitlink, executable bit or mode change)`;
+  if (preExitDeletion(change, deps)) return null;
   if (path === '.changeset/pre.json') {
     return status === 'M' && preStateChangeOk(deps.before(path), deps.after(path)) ? null : `${path}: only its changesets / initialVersions may change`;
   }
