@@ -136,7 +136,7 @@ If `publish` fails midway (network, one package rejected), already-published ver
 
 When you decide to go stable:
 
-1. `pnpm changeset pre exit`, commit; the next Version Packages PR produces `1.0.0`.
+1. `pnpm changeset pre exit`, commit, merge that PR to `main`; the next Version Packages PR produces `1.0.0`. It deletes `.changeset/pre.json` and every `.changeset/pre/*.md`: `Version Packages PR shape` accepts that only when `pre.json` on `main` already says `"mode": "exit"`, so never run `pre exit` inside the Version Packages PR.
 2. In `scripts/publish.mjs`: `DIST_TAG` is already `latest` (alpha releases use it too, section 6); keep it for stable releases. Prereleases published after a stable version must go back to a non-`latest` tag (`alpha` / `next`), with the `publishArgs` assertions in `scripts/publish.test.mjs` / `publish.cli.test.mjs` (`check-workflows` pins none). `publish.mjs` fails closed outside pre mode (the `pre.json` and `1.0.0-alpha.N` version-line guards), so adjust those guards in the same change.
 3. Merge the Version Packages PR, run `publish.yml`.
 4. Check that `latest` is `1.0.0` on all four packages (it is, since `DIST_TAG` is `latest`).
