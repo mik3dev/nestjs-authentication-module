@@ -183,12 +183,14 @@ The `jti` stays denied until `exp` + 300 s, which covers any `clockToleranceSec`
 
 #### Stores
 
-Both are ports you can implement (Redis, SQL):
+Both are ports. The library ships in-memory implementations; in production your app provides its own for the database it uses (Redis, SQL):
 
 - `RefreshTokenStore`: `save`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored. `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
 - `TokenRevocationStore`: `revoke(jti, expiresAt)`, `isRevoked(jti, now)`.
 
 `refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. Both stores prune at most once per 60 s (amortized, driven by the clock passed to `consume` / `isRevoked`). A used refresh token leaves a slim marker (family, subject, expiries, use time; no session data) until the later of its expiry and 5 minutes after use. So the memory refresh store holds about refresh TTL ÷ refresh interval markers per active session (e.g. 30 d at a 15 min refresh ≈ 2,900 small markers per user); use a shared store for long TTLs or many users. A revoked session leaves a small tombstone until the family's latest token expiry, or 5 minutes after its latest use if that is later (it covers a successor still being saved). That in-flight grace is a fixed 5 minutes: a successor save stalled longer than that after the consume, on a revoked family, is stored live. Only a family revoked directly on the store, with no known use, keeps its tombstone until a save (or restart). Use a shared store in production.
+
+For a reference, see the [Postgres stores](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/storage/pg) of the example auth server and the [contract tests](https://github.com/mik3dev/nestjs-authentication-module/blob/main/examples/auth-server/src/storage/store.contract.ts) that any implementation should pass.
 
 ### Keys, `keyStore` and rotation
 

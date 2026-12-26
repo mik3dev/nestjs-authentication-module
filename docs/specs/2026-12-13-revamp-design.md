@@ -1,7 +1,7 @@
 # Revamp design — `@mik3dev/nestjs-auth`
 
 - **Date:** 2026-12-13
-- **Status:** Approved (direction). Implementation plan per phase pending.
+- **Status:** Phases 1-7 implemented, released as `1.0.0-alpha.3`. The text below is the original design; where the code differs, or v1 work is still open, see §12 (reviewed 2026-12-26). §13 is the design still to be built.
 - **Supersedes:** `nestjs-authentication-module@0.1.2-0`
 
 ## 1. Goals
@@ -187,10 +187,89 @@ Each lands as its own package built on `issueSession` + `amr`; core stays unchan
 | PQ/T composite signatures | `auth-crypto` | — | once IETF draft is an RFC and `jose` supports it |
 | DPoP (sender-constrained tokens) | `nestjs-auth` | — | RFC 9449, optional |
 
-Shared requirements for all methods: rate limiting hooks, audit events (`auth.login.succeeded`, `auth.refresh.reused`, …) via an event emitter port, no secrets in logs.
+Shared requirements for all methods: audit events through the port in §13 (which also covers rate limiting), no secrets in logs.
 
 ## 11. Open questions
 
 - ~~Native guard on `jose` vs keep Passport~~ Resolved in phase 2: native guards, no Passport.
-- Redis adapter for refresh/revocation stores in v1 or roadmap.
-- Migration guide from `nestjs-authentication-module@0.x` (likely brief: few users).
+- ~~Redis adapter for refresh/revocation stores in v1 or roadmap~~ Resolved 2026-12-26: neither. The app provides its shared store (§14).
+- ~~Migration guide from `nestjs-authentication-module@0.x`~~ Resolved: README section "Migrating from `nestjs-authentication-module`".
+
+## 12. Implementation status vs this design (2026-12-26)
+
+### 12.1 Where the code differs
+
+Unless noted otherwise, the code is the current behaviour and this design is out of date on these points.
+
+- **RSA size (§4.1):** keys under 2048 bits are refused and keys of 2048-3071 bits only log a warning. The 3072-bit minimum is not enforced.
+- **`nbf` (§6.2):** access tokens carry no `nbf`. It is a reserved claim (`RESERVED_CLAIMS`), so the caller cannot set it and the issuer never does.
+- **`@CurrentUser()` in RPC (§6.4):** it returns `undefined` in rpc contexts, and the auth pipeline answers 401 there. Only HTTP, GraphQL and socket.io are supported.
+- **Module API (§6.1):** the modules are `AuthenticationModule` / `AuthenticationClientModule`, with `register` / `registerAsync` instead of `AuthModule.forRoot` / `forRootAsync`.
+- **JWKS (§6.4):** it publishes `next` + `active` + `retiring` keys (the design text omits `next`).
+
+### 12.2 v1 gaps
+
+Tracking issue: #39.
+
+1. **Stable `v1.0.0` (phase 7):** open. The version PR check accepts leaving pre mode (#32, done). Still needed: the `pre.json` / alpha-line guards in `scripts/publish.mjs` (see `docs/RELEASING.md`) and the public API frozen.
+2. **Property tests for the password generators (§7):** open (#33).
+3. **Configurable JWKS path (§6.4):** reduced to turning the route off, `jwksRoute: false` (#34). An app that needs another path serves `toPublicJwks` from its own controller.
+4. **File / env key adapters (§4.2):** dropped (#35). `importKey` and `keys` take a PEM or JWK string, so `privateKey: process.env.JWT_PRIVATE_KEY` is all an adapter would do.
+5. **Redis stores (§11):** not part of the library; the app provides them (§14, #36).
+6. **Audit events and rate limiting (§10):** designed in §13 (#37). Nothing there changes `issueSession` / `refreshSession`, so it can land before or after the freeze.
+7. **Per-algorithm test vectors (§7):** open (#38). Argon2id, AES-KW and X-Wing have fixed vectors; the six JWS algorithms only have round trips.
+
+## 13. Audit events and rate limiting (design)
+
+### 13.1 What the library reports
+
+The app calls the library from its own controllers, so it already sees every login attempt and every 401. It cannot see two things: that a refresh failed because of **token reuse** (the 401 is the same on purpose), and the id that links a login to its later refreshes. One optional issuer option covers both:
+
+```ts
+onAuthEvent?: (event: AuthEvent) => void | Promise<void>;
+
+/** `at` is epoch ms. `sessionId` is the refresh family id: it identifies a session and grants nothing. */
+type AuthEvent =
+  | { type: 'session.issued'; at: number; sessionId: string; subject: string; amr: string[] }
+  | { type: 'session.refreshed'; at: number; sessionId: string; subject: string }
+  | { type: 'session.revoked'; at: number; sessionId: string; subject?: string }
+  | { type: 'session.all_revoked'; at: number; subject: string }
+  | { type: 'refresh.reused'; at: number; sessionId: string; subject?: string }
+  | { type: 'access_token.revoked'; at: number; jti: string; subject?: string };
+```
+
+- **Never in an event:** tokens, token hashes, custom claims, keys.
+- **Not reported:** failed logins (the app does the login), guard 401 / 403 and malformed refresh tokens (unbounded volume, and the app sees them).
+- `ConsumeResult` with `status: 'reused'` gains an optional `subject`, filled by the bundled stores. It is optional because existing custom stores do not return it.
+
+### 13.2 Delivery
+
+- The listener runs after the outcome is known and is **not awaited**: it cannot delay a login. A throw or a rejection is caught and logged as a throttled warn with no event data; it cannot fail a login.
+- `refresh.reused` is emitted even if revoking the family then fails, so a store outage does not hide the detection.
+- Best effort: a process that dies right after a login may lose the event. An app that needs a guaranteed trail writes it in its own transaction.
+- A plain function, not `@nestjs/event-emitter`: no new dependency. With `registerAsync`, `inject` whatever the listener forwards to.
+
+**Request context (IP, user agent).** No parameter is added. The listener is called in the async context of the request, so an app that uses `AsyncLocalStorage` (or `nestjs-cls`) reads it there.
+
+### 13.3 Why it is not breaking
+
+The option is new and optional, the `subject` field is optional, and no existing signature changes. One rule goes in the docs: new event types may appear in a minor version, so a `switch` over `type` needs a `default`.
+
+### 13.4 Rate limiting
+
+No hook in the core. Login and refresh are the app's routes, so a limiter (`@nestjs/throttler` or a gateway) goes there, and at login it must run **before** `PasswordService.verify`, which is expensive by design. Future packages that own a secret with few digits (`auth-otp`) bring their own attempt limit.
+
+## 14. Shared session stores belong to the app
+
+The library defines the ports (`RefreshTokenStore`, `TokenRevocationStore`), says what each method must guarantee and ships in-memory implementations for development and single-instance services. Where sessions live in production (Redis, Postgres, anything else), the server, the client and its credentials are the app's choice, passed in as `refreshTokenStore` / `revocationStore`.
+
+So no Redis code ships in v1. `examples/auth-server/src/storage` has the reference: working Postgres stores and the contract tests (`store.contract.ts`) that any implementation should pass. If several apps end up writing the same Redis store, it can be added later as an optional subpath without a breaking change.
+
+What a Redis implementation has to get right:
+
+- **Atomic `consume`:** mark the token and read its state in one Lua script. A `GET` followed by a `SET` lets two concurrent calls both succeed.
+- **Expiry:** decide against the `now` argument. Use the Redis TTL only to clean up, later than the real expiry.
+- **Revoked families:** keep the revoked mark at least as long as any token of the family, plus a few minutes for a refresh in flight.
+- **Cluster:** a script can only touch one hash slot, so its keys need a shared hash tag.
+- **Eviction:** use `maxmemory-policy noeviction`. An evicted revocation makes the token valid again.
+- **Failover:** replication is asynchronous, so the last writes can be lost: a just-used refresh token could be accepted once more. An app that cannot accept that uses a transactional database.
