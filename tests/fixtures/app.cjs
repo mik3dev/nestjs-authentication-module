@@ -10,7 +10,8 @@ function generateKeys() {
   });
 }
 
-async function buildApp({ common, core, auth }) {
+/** `jwksRoute` / `useAsync`: how the issuer is registered (`register` with the default route when unset). */
+async function buildApp({ common, core, auth, jwksRoute, useAsync = false }) {
   const { publicKey, privateKey } = generateKeys();
 
   // The issuer's global guard (on by default) protects /me and /admin. /orders takes tokens
@@ -45,19 +46,23 @@ async function buildApp({ common, core, auth }) {
     if (user !== false) auth.CurrentUser()(proto, method, 0);
   }
 
+  const issuer = {
+    keys: [{ privateKey }],
+    issuer: 'compat',
+    audience: 'compat',
+    accessTokenExpiresIn: '5m',
+    refreshTokenExpiresIn: '1d',
+    // Explicit store: exercises the export and keeps boot free of the in-memory warn.
+    refreshTokenStore: new auth.MemoryRefreshTokenStore(),
+    revocationStore: new auth.MemoryTokenRevocationStore(),
+  };
+
   class AppModule {}
   common.Module({
     imports: [
-      auth.AuthenticationModule.register({
-        keys: [{ privateKey }],
-        issuer: 'compat',
-        audience: 'compat',
-        accessTokenExpiresIn: '5m',
-        refreshTokenExpiresIn: '1d',
-        // Explicit store: exercises the export and keeps boot free of the in-memory warn.
-        refreshTokenStore: new auth.MemoryRefreshTokenStore(),
-        revocationStore: new auth.MemoryTokenRevocationStore(),
-      }),
+      useAsync
+        ? auth.AuthenticationModule.registerAsync({ jwksRoute, useFactory: () => issuer })
+        : auth.AuthenticationModule.register({ ...issuer, jwksRoute }),
       auth.AuthenticationClientModule.register({
         keys: [{ publicKey }],
         issuer: 'compat',

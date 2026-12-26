@@ -257,6 +257,33 @@ export class KeyRotationService {
 
 Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
 
+#### JWKS route
+
+`AuthenticationModule` serves `GET /.well-known/jwks.json` (public, `Cache-Control: public, max-age=300`). `app.setGlobalPrefix()` applies to it like to any controller. `jwksRoute: false` removes the route: use it when a CDN or gateway serves the JWKS, or when the app already owns that path. With `registerAsync`, set it next to `useFactory` (Nest registers controllers before the factory runs; a factory that returns `jwksRoute` fails boot).
+
+Resource servers with a `jwksUrl` still need the keys. To publish them from another path, share the store as in [`MemoryKeyStore`](#memorykeystore) and add your own controller:
+
+```typescript
+import { Controller, Get, Header, Inject } from '@nestjs/common';
+import { MemoryKeyStore, Public, toPublicJwks, type PublicJwk } from '@mik3dev/nestjs-auth';
+
+@Public()
+@Controller('auth')
+export class KeysController {
+  constructor(@Inject(MemoryKeyStore) private readonly keyStore: MemoryKeyStore) {}
+
+  @Get('keys')
+  @Header('Cache-Control', 'public, max-age=300')
+  async keys(): Promise<{ keys: PublicJwk[] }> {
+    return toPublicJwks(await this.keyStore.getVerificationKeys());
+  }
+}
+```
+
+With static `keys`, build the store yourself: a provider with `useFactory: () => StaticKeyStore.create(keys)`, passed to the module as `keyStore` (instead of `keys`) and injected in the controller. The module's own store is not exported.
+
+Read the store on every request and keep the cache at 5 minutes or less: a longer cache breaks the 15-minute wait of the rotation runbook.
+
 #### Post-quantum signing (ML-DSA-65)
 
 Opt-in on the issuer: use a key with `alg: 'ML-DSA-65'` (PEM or `AKP` JWK) in `keys`, or `MemoryKeyStore.generate({ alg: 'ML-DSA-65', gracePeriodMs })`. Ed25519 stays the default.
@@ -692,6 +719,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - a resource server's `keys` include a `privateKey` (it only verifies)
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
 - `refreshTokenStore` or `revocationStore` does not expose the port methods
+- `jwksRoute` is not a boolean (`jwksRoute must be a boolean`), or the `registerAsync` factory returns it (`jwksRoute must be set next to useFactory, not returned by it`)
 - an `expiresIn` (including `sessionMaxAge` when set) is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
 - `jwksUrl` is not `https` (`allowInsecureJwksUrl: true` allows `http` only, never `file:` or `data:`)
 - `allowGenericTyp` or `allowInsecureJwksUrl` is set to anything but `true` / `false` (the string `"false"` fails boot instead of enabling the weaker rule)
@@ -712,7 +740,7 @@ Error messages name the offending option and never include key material.
 | `AuthenticationClientModule.register(options)` / `.registerAsync(asyncOptions)` | Resource-server module |
 | `AuthenticationService` | `issueSession`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
 | `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions` | Session stores and types |
-| `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS` | Re-exported from `@mik3dev/auth-crypto` |
+| `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS`, `toPublicJwks` | Re-exported from `@mik3dev/auth-crypto` |
 | `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
 | `JwtClientAuthGuard` | Per-route guard for resource-server tokens. Ignores `@Public()` |
 | `@Public()` | Opts a route or controller out of the global guard |
@@ -720,7 +748,7 @@ Error messages name the offending option and never include key material.
 | `@Roles(...)`, `@Scopes(...)`, `@RequireAmr(...)` | Authorization (see [Authorization decorators](#authorization-decorators)) |
 | `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
 | `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
-| `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300` |
+| `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300`; off with `jwksRoute: false` (see [JWKS route](#jwks-route)) |
 | `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` (`@mik3dev/nestjs-auth/envelope`) | Envelope encryption as a global provider (see [`EnvelopeModule`](#envelopemodule)) |
 | `PasswordModule`, `PasswordService` (`@mik3dev/nestjs-auth/password`) | Password hashing, policy, HIBP and generators (see [`PasswordModule`](#passwordmodule)) |
 
@@ -737,6 +765,7 @@ Error messages name the offending option and never include key material.
 | `sessionMaxAge` | `string \| number?` | Absolute cap on a session across rotations. Default none |
 | `refreshTokenStore` | `RefreshTokenStore?` | Default: in-memory (warns at boot) |
 | `revocationStore` | `TokenRevocationStore?` | Enables `revokeAccessToken` and the `jti` check |
+| `jwksRoute` | `boolean?` | Default `true`. `false` removes `GET /.well-known/jwks.json`. With `registerAsync`, set it next to `useFactory` |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
 | `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |
 | `extractors` | `TokenExtractor[]?` | Replaces the default token sources in every context |

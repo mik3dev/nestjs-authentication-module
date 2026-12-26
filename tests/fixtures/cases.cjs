@@ -58,6 +58,24 @@ function registerCases({ test, before, after }, { buildApp, nest, auth, request 
     assert.equal(jwk.d, undefined);
   });
 
+  test('jwksRoute: false removes the endpoint and keeps the guards working', async () => {
+    for (const useAsync of [false, true]) {
+      const off = await buildApp({ ...nest, auth, jwksRoute: false, useAsync });
+      try {
+        await request(off.getHttpServer()).get('/.well-known/jwks.json').expect(404);
+        const session = await off
+          .get(auth.AuthenticationService)
+          .issueSession('u1', { amr: ['pwd'] });
+        await request(off.getHttpServer())
+          .get('/me')
+          .set('Authorization', `Bearer ${session.accessToken}`)
+          .expect(200);
+      } finally {
+        await off.close();
+      }
+    }
+  });
+
   test('issuer and client guards coexist in one app', async () => {
     const service = app.get(auth.AuthenticationService);
     const session = await service.issueSession('u1', { amr: ['pwd'] });

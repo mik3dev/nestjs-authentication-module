@@ -99,6 +99,7 @@ export const auth = AuthenticationModule.registerAsync({
 | `sessionMaxAge` | no | no cap | Absolute cap on a session across refreshes; also caps access-token `exp` |
 | `refreshTokenStore` | no | `MemoryRefreshTokenStore` (boot warning) | See section 4 |
 | `revocationStore` | no | none | Enables `revokeAccessToken` and the `jti` check |
+| `jwksRoute` | no | `true` | `false` removes the JWKS route (section 5). With `registerAsync`, set it next to `useFactory`, never in its result |
 | `clockToleranceSec` | no | `0` | Max `300` |
 | `globalGuard` | no | `true` | `false` makes the global guard a no-op (routes-and-guards.md) |
 | `extractors` | no | Bearer (http), handshake (socket.io) | Replaces the defaults everywhere |
@@ -266,6 +267,12 @@ issuer logs a boot warning when `refreshTokenStore` is defaulted. There is no de
   rotation shows at once. A key-store error is logged as `Error generating JWKS: ...` and answered 500.
 - `app.setGlobalPrefix()` applies to it like any controller: point the resource servers' `jwksUrl` at
   the prefixed path or exclude the route from the prefix.
+- `jwksRoute: false` removes the route (a CDN or gateway serves the JWKS, or the app owns the path).
+  Resource servers with a `jwksUrl` still need the keys: serve them from a `@Public()` controller with
+  `toPublicJwks(await keyStore.getVerificationKeys())` (exported by `@mik3dev/nestjs-auth`), read on
+  every request, with a cache of 5 minutes or less. With static `keys`, provide
+  `StaticKeyStore.create(keys)` yourself, pass it as `keyStore` instead of `keys` and inject it there:
+  the module's own store is not exported.
 - Rotation and key choice: keys-and-rotation.md.
 
 ## 6. Checklist

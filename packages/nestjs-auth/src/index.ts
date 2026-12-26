@@ -37,6 +37,7 @@ export {
   SIGNING_ALGORITHMS,
   StaticKeyStore,
   TokenError,
+  toPublicJwks,
   type ExpiresIn,
   type KeyInput,
   type KeyStore,

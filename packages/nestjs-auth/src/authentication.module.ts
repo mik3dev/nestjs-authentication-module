@@ -17,7 +17,11 @@ import {
   type VerifyOptions,
 } from '@mik3dev/auth-crypto';
 import type { AuthModuleAsyncOptions, AuthModuleOptions } from './interfaces';
-import { assertAuthModuleOptions } from './options.validation';
+import {
+  assertAuthModuleAsyncOptions,
+  assertAuthModuleFactoryResult,
+  assertAuthModuleOptions,
+} from './options.validation';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard } from './guards';
 import { JwksController } from './jwks.controller';
@@ -130,35 +134,42 @@ export class AuthenticationModule implements OnModuleInit {
   /** Registers the module with static options (shape validated immediately, keys at boot). */
   static register(options: AuthModuleOptions): DynamicModule {
     assertAuthModuleOptions(options);
-    return AuthenticationModule.build({ provide: AUTH_MODULE_OPTIONS, useValue: options }, []);
+    return AuthenticationModule.build(
+      { provide: AUTH_MODULE_OPTIONS, useValue: options },
+      [],
+      options.jwksRoute,
+    );
   }
 
   /** Registers the module with options from a factory, resolved once and validated at boot. */
   static registerAsync(opts: AuthModuleAsyncOptions): DynamicModule {
+    assertAuthModuleAsyncOptions(opts);
     return AuthenticationModule.build(
       {
         provide: AUTH_MODULE_OPTIONS,
         useFactory: async (...args: unknown[]) => {
           const options: unknown = await opts.useFactory(...args);
-          assertAuthModuleOptions(options);
+          assertAuthModuleFactoryResult(options);
           return options;
         },
         inject: opts.inject ?? [],
       },
       opts.imports ?? [],
+      opts.jwksRoute,
     );
   }
 
   private static build(
     optionsProvider: Provider,
     imports: NonNullable<AuthModuleAsyncOptions['imports']>,
+    jwksRoute = true,
   ): DynamicModule {
     return {
       module: AuthenticationModule,
       // Global, like the Passport strategies it replaces: guards work in any feature module.
       global: true,
       imports,
-      controllers: [JwksController],
+      controllers: jwksRoute ? [JwksController] : [],
       providers: [
         optionsProvider,
         { provide: AUTH_KEY_STORE, useFactory: createKeyStore, inject: [AUTH_MODULE_OPTIONS] },
