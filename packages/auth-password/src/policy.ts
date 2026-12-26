@@ -15,7 +15,7 @@ export interface PasswordCheckResult {
 
 /** Options for `checkPassword`. Unknown keys are rejected. */
 export interface PasswordPolicyOptions {
-  /** Default 8; integer >= 1. */
+  /** Default 15 (a password as the only factor); integer >= 1. Use 8 or more behind a second factor. */
   minLength?: number;
   /** Default 64; integer >= 64, >= minLength and <= 1024. */
   maxLength?: number;
@@ -26,6 +26,8 @@ export interface PasswordPolicyOptions {
 }
 
 const OPTIONS_ERROR = 'invalid password policy options';
+/** NIST SP 800-63B-4: at least 15 when the password is the only factor, 8 with another factor. */
+const DEFAULT_MIN_LENGTH = 15;
 const MIN_FORBIDDEN_WORD = 4;
 const MAX_LENGTH_FLOOR = 64;
 const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set([
@@ -59,7 +61,7 @@ function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
   if (typeof input !== 'object' || input === null || isArray(input, fail)) return fail();
   const o = readOwnOptions(input, OPTION_KEYS, fail);
-  const minLength = intOption(o.minLength, 8, 1);
+  const minLength = intOption(o.minLength, DEFAULT_MIN_LENGTH, 1);
   const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
   if (maxLength > MAX_PASSWORD_BYTES) return fail();
   if (maxLength < minLength) return fail();

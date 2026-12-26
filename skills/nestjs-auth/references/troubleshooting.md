@@ -13,6 +13,9 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | Message | Cause | Fix |
 |---|---|---|
 | `options must be an object` | `register()` got no object, or a `registerAsync` factory returned none | Return the options object from the factory |
+| `unknown option "<name>"` | Mistyped or invented option, even with value `undefined` (the name is left out when it does not look like one) | Fix the name against the option tables (issuer.md, resource-server.md) |
+| `<name> is an AuthenticationClientModule option` / `<name> is an AuthenticationModule option` | Option of the other module | Move it, or remove it |
+| `<name> must be returned by useFactory, not set next to it` | Module option placed beside `useFactory` in `registerAsync` | Return it from the factory (only `jwksRoute` goes beside it) |
 | `<field> must be a non-empty string` | `issuer` or `audience` missing, empty or whitespace | Set both, on both modules, to the same values |
 | `<field> must be a positive whole number of seconds or a timespan string like "15m"` | `accessTokenExpiresIn`, `refreshTokenExpiresIn` or `sessionMaxAge` missing, zero, fractional, or a digit-only string such as `"900"` | Use `900` or `'15m'` |
 | `<field> must be a boolean` | `globalGuard`, `jwksRoute`, `allowGenericTyp` or `allowInsecureJwksUrl` is not a boolean (often the env string `"false"`) | Parse env to a real boolean |
@@ -31,7 +34,6 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `algorithms must be a non-empty subset of Ed25519, ES256, ES384, PS256, RS256, ML-DSA-65` | Unknown algorithm (`HS256`, `EdDSA`, ...) | Use the allow-list; `EdDSA` is `Ed25519` |
 | `jwksUrl must be a valid URL` | Unparseable or empty `jwksUrl` | Set the full URL |
 | `jwksUrl must use https (set allowInsecureJwksUrl: true only for local http development)` | `http:` (or another scheme) | Use https; `allowInsecureJwksUrl: true` only for local http |
-| `allowGenericTyp is an AuthenticationClientModule option` | Set on the issuer (even `undefined`) | Remove it from the issuer |
 | `allowMissingTokenUse was removed; use allowGenericTyp` | Old option on the client (even `undefined`) | Remove it; use `allowGenericTyp: true` only for third-party tokens |
 
 ## 2. Registration and guards (boot)
@@ -58,6 +60,8 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `key does not match alg <alg>` | `alg` set but the key is another type or curve | Fix `alg` or omit it (inferred) |
 | `RSA modulus is <n> bits; at least 2048 required` | RSA < 2048 | Generate RSA 3072+ (or switch to Ed25519) |
 | `status must be one of next, active, retiring` | Typo in `status` | Use one of the three |
+| `unknown key field "<name>"` | Mistyped field in an entry of `keys` | Only `privateKey`, `publicKey`, `kid`, `alg`, `status` |
+| `unknown option "<name>"` | Mistyped option of `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` or `verifyJwt` | Fix the name |
 | `either privateKey or publicKey is required` | Empty `KeyInput` | Give one |
 | `privateKey does not match publicKey` | Mismatched pair in one entry | Fix the pair, or pass only `privateKey` |
 | `kid of the privateKey JWK does not match kid of the publicKey JWK` | Two JWKs with different `kid` | Make them equal, or set `KeyInput.kid` |
@@ -93,12 +97,14 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `<decorator> can only decorate methods or classes` | Auth decorator on a getter, setter, property or parameter | Move it to the method or class |
 | `<Roles/Scopes/RequireAmr> needs at least one non-empty string` | Decorator with no values, an empty value, or a scope with whitespace | Pass values |
 | `invalid allowed origin` | `allowedOrigins` entry not a canonical http(s) origin (path, trailing slash, wildcard, default port) | Use `new URL(o).origin` form, e.g. `https://app.example.com` |
+| `unknown cookie option "<name>"` | Mistyped option of `fromCookie` | Only `allowedOrigins` and `csrf` |
 | `invalid cookie name` | Cookie name outside RFC 6265 token chars | Use a plain name such as `__Host-access_token` |
 
 ## 6. Runtime errors
 
 | Message | Cause | Fix |
 |---|---|---|
+| `unknown session option "<name>"` | Mistyped option of `issueSession` (`role` for `roles`), or an object spread into it | Only `amr`, `authTimeSec`, `scope`, `roles`, `claims`; anything else goes inside `claims` |
 | `invalid session subject` | `issueSession` / `revokeAllSessions` with an empty or non-string subject | Pass the user id string |
 | `invalid amr` | `amr` missing or empty | `{ amr: ['pwd'] }` |
 | `invalid authTimeSec` | Not a non-negative integer (seconds) | Use epoch seconds, or omit |
@@ -134,7 +140,7 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 |---|---|---|
 | `@mik3dev/auth-password requires Node >= 24.7.0 (crypto.argon2)` | Node too old | Node >= 24.7.0 |
 | `@mik3dev/auth-envelope requires Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM)` | Node or its OpenSSL too old | Node >= 24.7.0 built with OpenSSL >= 3.5 |
-| `invalid password module options` | Unknown top-level key (only `hasher`, `policy`, `breachCheck`), or non-boolean `zeroSecrets` | Fix the keys |
+| `invalid password module options` | Unknown top-level key (only `hasher`, `policy`, `breachCheck`), unknown key next to `useFactory`, or non-boolean `zeroSecrets` | Fix the keys |
 | `invalid password hasher options` | Unknown key, out-of-range cost, bad pepper (< 32 bytes, all zero, bad id, no / two `current`), or a pepper zeroed before the hasher copied it | Fix the option; do not `fill(0)` the pepper in the factory |
 | `invalid password policy options` | Unknown key, `maxLength` outside 64-1024 or below `minLength` | Fix the policy |
 | `invalid breach checker options` | Unknown key or wrong type in `breachCheck` | Fix the options |

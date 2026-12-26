@@ -8,6 +8,8 @@ export const SCOPES_KEY = 'mik3dev:auth:scopes';
 export const AMR_KEY = 'mik3dev:auth:amr';
 /** Which module authenticates the route (`@UseClientAuth` / `@UseIssuerAuth`). */
 export const AUTH_WITH_KEY = 'mik3dev:auth:with';
+/** The module whose keys authenticate a marked route. */
+export type AuthModuleKind = 'issuer' | 'client';
 
 /** Metadata that demands authentication, so it can never be combined with `@Public()`. */
 const REQUIRES_AUTH_KEYS = [ROLES_KEY, SCOPES_KEY, AMR_KEY, AUTH_WITH_KEY];

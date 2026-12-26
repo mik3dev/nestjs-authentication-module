@@ -159,15 +159,16 @@ export interface AuthClientModuleAsyncOptions extends Pick<ModuleMetadata, 'impo
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 /**
- * Standard JWT payload interface with common claims
+ * Claims of a verified access token. Every accepted token has `sub` and `exp`; the issuer module
+ * also sets `iat` and `jti`, which a third-party token (`allowGenericTyp`) may lack.
  */
 export interface JwtPayload {
-  /** Subject (typically user ID) */
-  sub?: string;
+  /** Subject (typically user ID), never empty */
+  sub: string;
   /** Issued at timestamp */
   iat?: number;
   /** Expiration timestamp */
-  exp?: number;
+  exp: number;
   /** JWT ID */
   jti?: string;
   /** Issuer */

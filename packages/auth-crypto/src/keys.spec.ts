@@ -25,6 +25,23 @@ describe('algorithms', () => {
 });
 
 describe('importKey', () => {
+  it('rejects an unknown field, naming it only when it looks like a field name', async () => {
+    const pair = ed25519Pem();
+    const typo = { ...pair, statuss: 'next' };
+    await expect(importKey(typo)).rejects.toThrow(new KeyError('unknown key field "statuss"'));
+    // Key material that ends up as a property name must not reach the message.
+    const secret = { ...pair, ['A'.repeat(43)]: '' };
+    await expect(importKey(secret)).rejects.toThrow(new KeyError('unknown key field'));
+  });
+
+  it('accepts a class instance with fields of its own, such as a database row', async () => {
+    class KeyRow {
+      readonly id = 7;
+      readonly privateKey = ed25519Pem().privateKey;
+    }
+    expect((await importKey(new KeyRow())).alg).toBe('Ed25519');
+  });
+
   it('imports an Ed25519 PEM pair, infers alg Ed25519, kid equals calculateJwkThumbprint(publicJwk)', async () => {
     const pair = ed25519Pem();
     const key = await importKey(pair);

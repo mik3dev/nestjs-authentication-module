@@ -133,8 +133,8 @@ export const auth = AuthenticationModule.registerAsync({
 - `claims` must be JSON values (no `Date`, class instance, `undefined`, `NaN`), depth <= 32, at most
   4 KiB as UTF-8 JSON after reserved names are dropped, else `Error('invalid claims')`.
 - These names are reserved and silently dropped from `claims`: `iss`, `aud`, `sub`, `exp`, `iat`,
-  `nbf`, `jti`, `amr`, `auth_time`, `scope`, `roles`, `token_use`. The service sets them itself
-  (never `nbf` or `token_use`).
+  `nbf`, `jti`, `amr`, `auth_time`, `scope`, `roles`, `token_use`, `sid`, `client_id`, `cnf`. The
+  service sets them itself (never `nbf`, `token_use`, `sid`, `client_id` or `cnf`).
 - Call it only after your own credential check. The library never sees passwords (passwords.md).
 
 ```ts
@@ -175,7 +175,6 @@ export class AuthController {
   @HttpCode(204)
   @Post('logout-all')
   async logoutAll(@CurrentUser() user: JwtPayload): Promise<void> {
-    if (!user.sub) throw new UnauthorizedException();
     await this.auth.revokeAllSessions(user.sub);
     await this.auth.revokeAccessToken(user);
   }
@@ -282,7 +281,7 @@ https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-
 
 | Method | Contract |
 |---|---|
-| `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }`. A record saved into an already revoked family must consume as `invalid` |
+| `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }` (`familyId` is the `sessionId` of `onAuthEvent`). A record saved into an already revoked family must consume as `invalid` |
 | `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject? }` (`subject` only feeds `onAuthEvent`). Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
 | `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |
 | `revokeSubject(subject)` | Revoke the families of `subject` that exist at call time, not later logins |

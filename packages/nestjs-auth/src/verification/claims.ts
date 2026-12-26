@@ -19,7 +19,10 @@ export type ClaimRule = 'strict' | 'generic';
  * Claims every accepted token must carry. verifyJwt only checks that `sub` and `exp`
  * are present, so their types are checked here, together with `iat` / `jti` per the rule.
  */
-export function assertRequiredClaims(payload: JwtPayload, rule: ClaimRule): JwtPayload {
+export function assertRequiredClaims(
+  payload: Record<string, unknown>,
+  rule: ClaimRule,
+): JwtPayload {
   const optional = rule === 'generic';
   if (
     !isNonEmptyString(payload.sub) ||
@@ -30,7 +33,7 @@ export function assertRequiredClaims(payload: JwtPayload, rule: ClaimRule): JwtP
   ) {
     throw new UnauthorizedException('Unauthorized');
   }
-  return payload;
+  return payload as JwtPayload;
 }
 
 function isNonEmptyString(value: unknown): boolean {

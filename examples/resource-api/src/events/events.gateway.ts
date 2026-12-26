@@ -10,7 +10,7 @@ import { SubscribeMessage, WebSocketGateway, WsException } from '@nestjs/websock
 @WebSocketGateway()
 export class EventsGateway {
   @SubscribeMessage('whoami')
-  whoami(@CurrentUser() user: JwtPayload | undefined): { sub: string | undefined } {
+  whoami(@CurrentUser() user: JwtPayload | undefined): { sub: string } {
     // The per-message user is keyed by the payload object: a non-object payload has none.
     if (!user) throw new WsException('Unauthorized');
     return { sub: user.sub };

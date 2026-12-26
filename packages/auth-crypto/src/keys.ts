@@ -11,6 +11,7 @@ import {
   type SigningAlgorithm,
 } from './algorithms';
 import { KeyError } from './errors';
+import { assertKnownOptions } from './known-options';
 import { PRIVATE_MEMBERS, PUBLIC_MEMBERS } from './jwk-members';
 import { assertMlDsaSupported } from './ml-dsa';
 
@@ -222,14 +223,25 @@ function checkRsaSize(publicKey: KeyObject): string[] {
     : [];
 }
 
+/** The type makes a missing or extra name a compile error. */
+const KEY_FIELDS: Record<keyof KeyInput, true> = {
+  privateKey: true,
+  publicKey: true,
+  kid: true,
+  alg: true,
+  status: true,
+};
+
 /**
  * Parses and validates a PEM or JWK key and returns it as a `ManagedKey`.
  *
  * The algorithm is inferred from the key unless `alg` is set, and the `kid` defaults to the RFC 7638
- * thumbprint. Throws `KeyError` for an unsupported, mismatched or too weak key; the message names
+ * thumbprint. Throws `KeyError` for an unsupported, mismatched or too weak key and for an unknown
+ * field; the message names
  * the field only and never contains key material.
  */
 export async function importKey(input: KeyInput): Promise<ManagedKey> {
+  assertKnownOptions(input, KEY_FIELDS, 'key field');
   const status = input.status ?? 'active';
   if (!KEY_STATUSES.includes(status))
     throw new KeyError('status must be one of next, active, retiring');

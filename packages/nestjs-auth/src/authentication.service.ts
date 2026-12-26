@@ -125,10 +125,11 @@ export class AuthenticationService {
   }
 
   /**
-   * Revokes one access token (pass `request.user`) until its `exp` plus the maximum clock tolerance. Needs `revocationStore`.
+   * Revokes one access token (pass `request.user`, or its `jti` and `exp`) until its `exp` plus the
+   * maximum clock tolerance. Needs `revocationStore`.
    * Refresh tokens are unaffected: end the session with `revokeSession` as well.
    */
-  async revokeAccessToken(payload: JwtPayload): Promise<void> {
+  async revokeAccessToken(payload: Partial<JwtPayload>): Promise<void> {
     if (this.revocation === undefined) throw new Error('revocationStore is not configured');
     if (typeof payload.jti !== 'string' || payload.jti === '' || !Number.isFinite(payload.exp)) {
       throw new Error('payload must have jti and exp');

@@ -255,6 +255,11 @@ describe('RemoteJwks', () => {
     const URL_OK = 'https://issuer.example/jwks';
     const build = (options: RemoteJwksOptions) => () => new RemoteJwks(URL_OK, options);
 
+    it('rejects an unknown option instead of ignoring it', () => {
+      const typo = { maxStale: 1000 } as RemoteJwksOptions;
+      expect(build(typo)).toThrow(new KeyError('unknown option "maxStale"'));
+    });
+
     it.each(['cooldownMs', 'maxAgeMs', 'maxStaleMs', 'timeoutMs', 'maxBytes'] as const)(
       'rejects NaN, Infinity, 0 and negative %s, naming only the option',
       name => {

@@ -193,7 +193,7 @@ function registerModuleEdgeCases({ test }, { nest, envelope, password, rawEnvelo
     const pepper = randomBytes(32);
     class ConfigModule {}
     nest.common.Module({
-      providers: [{ provide: CONFIG, useValue: { key, pepper, minLength: 12 } }],
+      providers: [{ provide: CONFIG, useValue: { key, pepper, minLength: 20 } }],
       exports: [CONFIG],
     })(ConfigModule);
     let calls = 0;
@@ -223,7 +223,7 @@ function registerModuleEdgeCases({ test }, { nest, envelope, password, rawEnvelo
       const env = app.get(envelope.ENVELOPE);
       assert.equal((await env.open(await env.seal('v', 'compat:cfg'), 'compat:cfg')).toString(), 'v');
       const passwords = app.get(password.PasswordService);
-      assert.deepEqual((await passwords.check('elevenchars')).problems, ['too_short']);
+      assert.deepEqual((await passwords.check('nineteen characters')).problems, ['too_short']);
       assert.ok(key.every(b => b === 0));
       assert.ok(pepper.every(b => b === 0));
     } finally {

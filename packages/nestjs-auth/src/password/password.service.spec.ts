@@ -58,9 +58,9 @@ describe.skipIf(!argon2Supported())('PasswordService', () => {
 
   it('check: policy options pass through (minLength, forbiddenWords)', async () => {
     const service = await buildPasswordService({
-      policy: { minLength: 12, forbiddenWords: ['alice'] },
+      policy: { minLength: 20, forbiddenWords: ['alice'] },
     });
-    expect((await service.check('elevenchars')).problems).toEqual(['too_short']);
+    expect((await service.check('nineteen characters')).problems).toEqual(['too_short']);
     expect((await service.check('alice-is-my-password')).problems).toEqual([
       'contains_forbidden_word',
     ]);

@@ -12,7 +12,10 @@ import {
   type TypRule,
 } from '@mik3dev/auth-crypto';
 import type { AuthClientModuleAsyncOptions, AuthClientModuleOptions } from './interfaces';
-import { assertAuthClientModuleOptions } from './options.validation';
+import {
+  assertAuthClientModuleAsyncOptions,
+  assertAuthClientModuleOptions,
+} from './options.validation';
 import { JwtClientAuthGuard } from './guards';
 import { logKeyWarnings } from './verification/key-warnings';
 import { ACCESS_TOKEN_TYP, type ClaimRule } from './verification/claims';
@@ -112,6 +115,7 @@ export class AuthenticationClientModule implements OnModuleInit {
 
   /** Registers the module with options from a factory, resolved once and validated at boot. */
   static registerAsync(opts: AuthClientModuleAsyncOptions): DynamicModule {
+    assertAuthClientModuleAsyncOptions(opts);
     return AuthenticationClientModule.build(
       {
         provide: AUTH_CLIENT_OPTIONS,

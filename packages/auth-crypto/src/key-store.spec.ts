@@ -99,6 +99,13 @@ describe('StaticKeyStore', () => {
 describe('MemoryKeyStore', () => {
   const GRACE = 1000;
 
+  it('MemoryKeyStore.generate: rejects an unknown option instead of ignoring it', async () => {
+    const typo = { gracePeriodMs: GRACE, algo: 'ES256' };
+    await expect(MemoryKeyStore.generate(typo)).rejects.toThrow(
+      new KeyError('unknown option "algo"'),
+    );
+  });
+
   it('MemoryKeyStore.generate: Ed25519 by default, one active and one next key', async () => {
     const store = await MemoryKeyStore.generate({ gracePeriodMs: GRACE });
     const keys = await store.getVerificationKeys();

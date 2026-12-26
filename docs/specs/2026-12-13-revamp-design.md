@@ -99,7 +99,7 @@ For private keys at rest, peppers and other secrets:
 - `needsRehash(hash)` for transparent parameter upgrades on login.
 - Optional **pepper** (HMAC-SHA-256, versioned; secrets passed as a `peppers` option, not the signing `KeyStore`; encrypted at rest once envelope encryption lands).
 - `verifyDummy()` — constant-cost path when the user does not exist (anti-enumeration).
-- Policy per NIST SP 800-63B: length min 8 (recommend 15), max ≥ 64, no composition rules; optional breached-password check (HIBP k-anonymity, pluggable).
+- Policy per NIST SP 800-63B: length min 15 by default (8 behind a second factor, see §15), max ≥ 64, no composition rules; optional breached-password check (HIBP k-anonymity, pluggable).
 - `generatePassword()` / `generatePassphrase()` using `crypto.randomInt` (no modulo bias).
 
 ## 6. `@mik3dev/nestjs-auth`
@@ -211,7 +211,7 @@ Unless noted otherwise, the code is the current behaviour and this design is out
 
 Tracking issue: #39.
 
-1. **Stable `v1.0.0` (phase 7):** open. The version PR check accepts leaving pre mode (#32, done). Still needed: the `pre.json` / alpha-line guards in `scripts/publish.mjs` (see `docs/RELEASING.md`) and the public API frozen.
+1. **Stable `v1.0.0` (phase 7):** open. The version PR check accepts leaving pre mode (#32, done). Still needed: the `pre.json` / alpha-line guards in `scripts/publish.mjs` (see `docs/RELEASING.md`). The public API was reviewed (§15).
 2. **Property tests for the password generators (§7):** done (#33). They found that an alphabet whose symbols merge under NFKC gave shorter passwords; such alphabets are now rejected.
 3. **Configurable JWKS path (§6.4):** reduced to turning the route off, `jwksRoute: false` (#34). An app that needs another path serves `toPublicJwks` from its own controller.
 4. **File / env key adapters (§4.2):** dropped (#35). `importKey` and `keys` take a PEM or JWK string, so `privateKey: process.env.JWT_PRIVATE_KEY` is all an adapter would do.
@@ -273,3 +273,20 @@ What a Redis implementation has to get right:
 - **Cluster:** a script can only touch one hash slot, so its keys need a shared hash tag.
 - **Eviction:** use `maxmemory-policy noeviction`. An evicted revocation makes the token valid again.
 - **Failover:** replication is asynchronous, so the last writes can be lost: a just-used refresh token could be accepted once more. An app that cannot accept that uses a transactional database.
+
+## 15. API review before 1.0.0 (2026-12-26)
+
+Every export, option, default and type of the four packages was reviewed, because after `1.0.0` changing one needs a major version. Changed:
+
+1. **Unknown options are rejected** by the Nest modules, their `registerAsync` wrappers, `fromCookie`, `issueSession`, `importKey`, `MemoryKeyStore`, `RemoteJwks`, `signJwt` and `verifyJwt`, as auth-password and auth-envelope already did. TypeScript does not report an extra property in what an unannotated `useFactory` returns, so a typo such as `sessionMaxAgee` silently removed the session cap, and `type` instead of `typ` in `verifyJwt` skipped that check. Only plain objects are checked, since a config class can have fields of its own (auth-password and auth-envelope check class instances too).
+2. **Password policy minimum: 15** by default, not 8. SP 800-63B-4 made 15 a requirement for a password used as the only factor.
+3. **`JwtPayload.sub` and `exp` are required** in the types, as they always were at run time.
+4. **`sid`, `client_id` and `cnf` are reserved claims**, so session ids, OAuth clients and key-bound tokens (§10) can use them in a minor version.
+5. **Internal names are no longer exported:** the metadata keys and `AuthModuleKind` (nestjs-auth), `DEFAULT_ALGORITHM` and the two RSA sizes (auth-crypto). `public-api.spec.ts` in each package pins the exported values.
+6. **What semver covers** is written in the root README ("Versioning").
+
+Reviewed and kept:
+
+- **`jwksRoute` in the type of the factory's result.** Excluding it would reject every factory annotated as `(): AuthModuleOptions`. It fails at boot with a clear message.
+- **`familyId` in the stores and `sessionId` in the events** are the same value. Renaming would change every store implementation; it is documented instead.
+- **No default `sessionMaxAge`.** Some apps (mobile) want sessions that last while they are used. The docs recommend setting it.

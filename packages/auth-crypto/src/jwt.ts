@@ -4,6 +4,7 @@ import { isSigningAlgorithm, type SigningAlgorithm } from './algorithms';
 import { KeyError, TokenError } from './errors';
 import type { KeyStore } from './key-store';
 import type { ManagedKey } from './keys';
+import { assertKnownOptions } from './known-options';
 
 /** Token lifetime: seconds as a number, or a jose timespan string such as `"15m"` or `"7d"`. */
 export type ExpiresIn = number | string; // seconds, or jose timespan ("15m", "7d")
@@ -67,6 +68,23 @@ export interface VerifyOptions {
   typ?: TypRule;
 }
 
+const SIGN_OPTIONS: Record<keyof SignOptions, true> = {
+  issuer: true,
+  audience: true,
+  expiresIn: true,
+  typ: true,
+  jwtId: true,
+  issuedAt: true,
+};
+
+const VERIFY_OPTIONS: Record<keyof VerifyOptions, true> = {
+  issuer: true,
+  audience: true,
+  algorithms: true,
+  clockToleranceSec: true,
+  typ: true,
+};
+
 /** `iat`/`exp` from `issuedAt`; both inputs must be safe integers (no timespan parsing here). */
 function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
   const { issuedAt, expiresIn } = options;
@@ -84,13 +102,14 @@ function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
  *
  * `iss`, `aud`, `exp` and `iat` are set from `options` and always win over the same names in
  * `claims`; `jti` does too, but only when `options.jwtId` is set (otherwise a `jti` in `claims`
- * is kept). Throws `KeyError` when the key has no private key.
+ * is kept). Throws `KeyError` when the key has no private key or an option is unknown.
  */
 export async function signJwt(
   key: ManagedKey,
   claims: Record<string, unknown>,
   options: SignOptions,
 ): Promise<string> {
+  assertKnownOptions(options, SIGN_OPTIONS);
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
   const anchored = options.issuedAt === undefined ? undefined : anchoredTimes(options);
   // jose reads a bare number as an absolute epoch time, so seconds-from-now becomes a timespan.
@@ -179,13 +198,16 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
  * Checks the header algorithm against `options.algorithms` (the built-in resolvers also bind it to the
  * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
  * required. Any failure throws
- * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors.
+ * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors. An unknown
+ * option is a mistake in the code, not in the token: `KeyError`.
  */
 export async function verifyJwt(
   token: string,
   resolver: KeyResolver,
   options: VerifyOptions,
 ): Promise<Record<string, unknown>> {
+  // A mistyped `typ` would otherwise skip that check in silence.
+  assertKnownOptions(options, VERIFY_OPTIONS);
   try {
     const { payload, protectedHeader } = await jwtVerify(
       token,

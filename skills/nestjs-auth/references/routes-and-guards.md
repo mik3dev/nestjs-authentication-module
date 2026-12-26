@@ -54,7 +54,7 @@ import { CurrentUser, Public, RequireAmr, Roles, Scopes, type JwtPayload } from 
 @Controller('accounts')
 export class AccountsController {
   @Get()
-  list(@CurrentUser() user: JwtPayload): { sub: string | undefined } {
+  list(@CurrentUser() user: JwtPayload): { sub: string } {
     return { sub: user.sub };
   }
 
@@ -133,7 +133,7 @@ export const authClient = AuthenticationClientModule.registerAsync({
     audience: process.env.JWT_AUDIENCE ?? '',
     // A database hit on every request: cache it if that is too slow.
     validateUser: async (payload: JwtPayload) => {
-      const user = payload.sub ? await users.findById(payload.sub) : undefined;
+      const user = await users.findById(payload.sub);
       if (!user || user.banned) return false; // 401
       return { ...payload, name: user.name }; // request.user
     },

@@ -166,6 +166,10 @@ X-Wing here follows `draft-connolly-cfrg-xwing-kem-11`, an **individual** Intern
 
 There is no final X-Wing standard yet. ML-KEM-768 + X25519 hybrids from other drafts or stacks (for example the CFRG hybrid KEM drafts or TLS key shares) are different constructions and are not assumed compatible with this format. The sealed format (HKDF + AES-KW over the KEM) is specific to this library and readable only by this package; no interoperability with any future standard is promised. `v1` values stay readable; a changed construction would ship as a new format version.
 
+## Versioning
+
+See [Versioning](https://github.com/mik3dev/nestjs-authentication-module#versioning): exported names, options and types are stable from `1.0.0` on, and later versions read the values sealed by earlier ones; error texts can change.
+
 ## Limits
 
 - Plaintext 1 B to 65536 B. For bulk data use the DEK model yourself; this package is for secrets and small records.

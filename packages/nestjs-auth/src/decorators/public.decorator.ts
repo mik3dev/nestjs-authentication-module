@@ -5,8 +5,6 @@ import {
   hasAuthorization,
 } from './metadata-keys';
 
-export { IS_PUBLIC_KEY };
-
 /**
  * Marks a route or controller as not requiring authentication (global guard skips it).
  * Throws at class load when combined with `@Roles`, `@Scopes`, `@RequireAmr`, `@UseClientAuth`

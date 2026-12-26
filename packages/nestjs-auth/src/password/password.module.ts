@@ -9,6 +9,7 @@ import {
 import { ModulesContainer } from '@nestjs/core';
 import { assertSingleRegistration } from '../single-registration';
 import { awaitFactoryResult } from '../factory-result';
+import { findUnknownOption } from '../unknown-options';
 import { buildPasswordService, invalidOptions, type PasswordModuleOptions } from './options';
 import { PasswordService } from './password.service';
 
@@ -26,6 +27,14 @@ export interface PasswordModuleAsyncOptions extends Pick<ModuleMetadata, 'import
    */
   zeroSecrets?: boolean;
 }
+
+/** The type makes a missing or extra name a compile error. */
+const ASYNC_OPTIONS: Record<keyof PasswordModuleAsyncOptions, true> = {
+  imports: true,
+  inject: true,
+  useFactory: true,
+  zeroSecrets: true,
+};
 
 /** Password hashing / policy / generators as a global `PasswordService` (class token). */
 @Module({})
@@ -51,12 +60,14 @@ export class PasswordModule {
   static registerAsync(opts: PasswordModuleAsyncOptions): DynamicModule {
     // Read once; validated at boot, before the factory runs.
     const zeroSecrets: unknown = opts.zeroSecrets;
+    const unknown = findUnknownOption(opts, ASYNC_OPTIONS);
     return PasswordModule.build(
       {
         provide: PasswordService,
         // The factory result was handed to the module: its pepper secrets are zeroed once copied
         // (unless zeroSecrets is false).
         useFactory: async (...args: unknown[]): Promise<PasswordService> => {
+          if (unknown !== undefined) return invalidOptions();
           if (zeroSecrets !== undefined && typeof zeroSecrets !== 'boolean') return invalidOptions();
           return buildPasswordService(
             await awaitFactoryResult(opts.useFactory(...args), invalidOptions),
