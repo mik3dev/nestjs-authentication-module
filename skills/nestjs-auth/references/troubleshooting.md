@@ -138,7 +138,7 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 | `invalid password hasher options` | Unknown key, out-of-range cost, bad pepper (< 32 bytes, all zero, bad id, no / two `current`), or a pepper zeroed before the hasher copied it | Fix the option; do not `fill(0)` the pepper in the factory |
 | `invalid password policy options` | Unknown key, `maxLength` outside 64-1024 or below `minLength` | Fix the policy |
 | `invalid breach checker options` | Unknown key or wrong type in `breachCheck` | Fix the options |
-| `invalid password generator options` | Bad `length`, `alphabet`, `words` or `separator` | Use the documented bounds |
+| `invalid password generator options` | Bad `length`, `alphabet`, `words` or `separator`; also an `alphabet` with symbols that NFKC changes, alone or next to each other (combining accents) | Use the documented bounds; use composed letters (`é`), not a letter plus an accent |
 | `invalid password service` | `PasswordService` built without the module (listed in a feature module's `providers`) | Remove it from `providers`; inject the one `PasswordModule` provides |
 | `invalid password` | `hash()` of an empty, lone-surrogate or > 1024-byte password | Run `check()` first |
 | `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`) | Retry later, or accept fail-open |
