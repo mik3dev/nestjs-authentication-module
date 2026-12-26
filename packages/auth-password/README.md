@@ -170,7 +170,7 @@ generatePassphrase(); // 6 EFF words joined by '-' (about 77 bits)
 generatePassphrase({ words: 8, separator: ' ' });
 ```
 
-`generatePassword`: `length` 8 to 1024 (default 20), `alphabet` of at least 2 unique code points. `generatePassphrase`: `words` 4 to 64 (default 6), `separator` up to 8 code points. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias. With the default `-` separator a passphrase does not split back into words unambiguously (some EFF words, such as `drop-down`, contain `-`); entropy is unaffected. Use another separator if you need to split.
+`generatePassword`: `length` 8 to 1024 (default 20), `alphabet` of 2 to 1024 unique code points that NFKC does not change, alone or next to each other (`e` plus a combining accent is refused: it would shorten the password). `generatePassphrase`: `words` 4 to 64 (default 6), `separator` well-formed and up to 8 code points. `hash()` takes at most 1024 UTF-8 bytes, so keep long outputs with non-ASCII symbols or separators under that. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias. With the default `-` separator a passphrase does not split back into words unambiguously (some EFF words, such as `drop-down`, contain `-`); entropy is unaffected. Use another separator if you need to split.
 
 ## Attribution
 

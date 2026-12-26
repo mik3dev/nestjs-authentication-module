@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EFF_LARGE_WORDLIST } from './eff-wordlist';
 import { generatePassphrase, generatePassword } from './generate';
+import { checkPassword } from './policy';
 
 const DEFAULT_ALPHABET = /^[A-Za-z0-9]+$/;
 const PASSWORD_ERROR = 'invalid password generator options';
@@ -48,11 +49,28 @@ describe('generatePassword', () => {
     expect(generatePassword({ alphabet: 'éa', length: 50 })).toMatch(/^[éa]+$/);
   });
 
+  it.each([
+    ['a letter and a combining mark', 'e\u0301'],
+    ['a sign and its negation overlay', '<\u0338'],
+    ['Hangul jamo', '\u1100\u1161'],
+    ['a Hangul syllable and a final jamo', '\uAC00\u11A8'],
+    ['marks that NFKC reorders', 'x\u0301\u0327'],
+  ])('rejects symbols that change next to each other under NFKC: %s', (_, alphabet) => {
+    expect(() => generatePassword({ alphabet })).toThrow(PASSWORD_ERROR);
+  });
+
   it('rejects alphabets with fewer than 2 unique code points', () => {
     expect(() => generatePassword({ alphabet: 'a' })).toThrow(PASSWORD_ERROR);
     expect(() => generatePassword({ alphabet: 'aaaa' })).toThrow(PASSWORD_ERROR);
     expect(() => generatePassword({ alphabet: '' })).toThrow(PASSWORD_ERROR);
     expect(() => generatePassword({ alphabet: 5 as unknown as string })).toThrow(PASSWORD_ERROR);
+  });
+
+  it('accepts at most 1024 unique symbols; duplicates do not count', () => {
+    const cjk = (n: number): string =>
+      Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+    expect(() => generatePassword({ alphabet: cjk(1025) })).toThrow(PASSWORD_ERROR);
+    expect(Array.from(generatePassword({ alphabet: cjk(1024) + cjk(1024) }))).toHaveLength(20);
   });
 
   it('samples by code point, not UTF-16 unit', () => {
@@ -147,6 +165,7 @@ describe('generatePassphrase', () => {
   it('rejects bad separators and unknown keys', () => {
     expect(() => generatePassphrase({ separator: 1 as never })).toThrow(PASSWORD_ERROR);
     expect(() => generatePassphrase({ separator: '123456789' })).toThrow(PASSWORD_ERROR);
+    expect(() => generatePassphrase({ separator: '\uD800' })).toThrow(PASSWORD_ERROR);
     expect(() => generatePassphrase({ separator: '12345678' })).not.toThrow();
     expect(() => generatePassphrase({ word: 6 } as never)).toThrow(PASSWORD_ERROR);
     expect(() => generatePassphrase(7 as never)).toThrow(PASSWORD_ERROR);
@@ -197,5 +216,81 @@ describe('generator options from a revoked Proxy', () => {
     const error = new Error('invalid password generator options');
     expect(() => generatePassword(revoked() as never)).toThrow(error);
     expect(() => generatePassphrase(revoked() as never)).toThrow(error);
+  });
+});
+
+describe('generator properties over random options', () => {
+  const RUNS = 300;
+  const ASCII = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
+  const SAFE = [...ASCII, ...Array.from('éüñßøΩЖ漢字한🔒🎲')];
+  // Combining marks, Hangul jamo and compatibility characters: some mixes are invalid.
+  const RISKY = [...Array.from('aex<é가한ﬁａ①'), ...Array.from('\u0301\u0327\u0338\u1100\u1161\u11A8')];
+
+  /** Seeded (mulberry32), so every run draws the same options; the output itself stays random. */
+  function seeded(seed: number): (min: number, max: number) => number {
+    let state = seed;
+    return (min, max) => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return min + (((t ^ (t >>> 14)) >>> 0) % (max - min + 1));
+    };
+  }
+
+  async function expectGoodPassword(length: number, alphabet: string): Promise<void> {
+    const p = generatePassword({ length, alphabet });
+    const context = JSON.stringify({ length, alphabet, p });
+    const points = Array.from(p);
+    expect(points.length, context).toBe(length);
+    expect(points.every((c) => alphabet.includes(c)), context).toBe(true);
+    expect(p.normalize('NFKC') === p, context).toBe(true);
+    if (length <= 64) expect(await checkPassword(p), context).toEqual({ ok: true, problems: [] });
+  }
+
+  it('generatePassword: exact length, only alphabet symbols, NFKC-stable, passes the policy', async () => {
+    const int = seeded(33);
+    for (let i = 0; i < RUNS; i++) {
+      const size = int(2, 40);
+      const symbols = new Set([SAFE[0], SAFE[1]]); // at least two unique ones
+      for (let j = 0; j < size; j++) symbols.add(SAFE[int(0, SAFE.length - 1)]);
+      await expectGoodPassword(i % 2 ? int(8, 64) : int(8, 1024), [...symbols].join(''));
+    }
+  });
+
+  it('generatePassword: a risky alphabet is refused or gives the same guarantees', async () => {
+    const int = seeded(34);
+    let refused = 0;
+    for (let i = 0; i < RUNS; i++) {
+      const alphabet = Array.from({ length: int(2, 4) }, () => RISKY[int(0, RISKY.length - 1)]).join('');
+      try {
+        generatePassword({ alphabet });
+      } catch (e) {
+        expect(e).toEqual(new Error(PASSWORD_ERROR));
+        refused++;
+        continue;
+      }
+      await expectGoodPassword(int(8, 64), alphabet);
+    }
+    expect(refused).toBeGreaterThan(0);
+    expect(refused).toBeLessThan(RUNS);
+  });
+
+  it('generatePassphrase: exact word count from the list, joined by the separator, usable', async () => {
+    const int = seeded(35);
+    const words = new Set(EFF_LARGE_WORDLIST);
+    // Not a-z or "-": those appear inside words, so split() would be ambiguous.
+    const pool = [...SAFE, '\u0301', '\u1161'].filter((c) => !/[a-z-]/.test(c));
+    for (let i = 0; i < RUNS; i++) {
+      const count = i % 2 ? int(4, 6) : int(4, 64);
+      const separator = Array.from({ length: int(1, 8) }, () => pool[int(0, pool.length - 1)]).join('');
+      const p = generatePassphrase({ words: count, separator });
+      const context = JSON.stringify({ count, separator, p });
+      const parts = p.split(separator);
+      expect(parts.length, context).toBe(count);
+      expect(parts.every((w) => words.has(w)), context).toBe(true);
+      if (Array.from(p.normalize('NFKC')).length <= 64) {
+        expect(await checkPassword(p), context).toEqual({ ok: true, problems: [] });
+      }
+    }
   });
 });

@@ -212,12 +212,12 @@ Unless noted otherwise, the code is the current behaviour and this design is out
 Tracking issue: #39.
 
 1. **Stable `v1.0.0` (phase 7):** open. The version PR check accepts leaving pre mode (#32, done). Still needed: the `pre.json` / alpha-line guards in `scripts/publish.mjs` (see `docs/RELEASING.md`) and the public API frozen.
-2. **Property tests for the password generators (§7):** open (#33).
+2. **Property tests for the password generators (§7):** done (#33). They found that an alphabet whose symbols merge under NFKC gave shorter passwords; such alphabets are now rejected.
 3. **Configurable JWKS path (§6.4):** reduced to turning the route off, `jwksRoute: false` (#34). An app that needs another path serves `toPublicJwks` from its own controller.
 4. **File / env key adapters (§4.2):** dropped (#35). `importKey` and `keys` take a PEM or JWK string, so `privateKey: process.env.JWT_PRIVATE_KEY` is all an adapter would do.
 5. **Redis stores (§11):** not part of the library; the app provides them (§14, #36).
 6. **Audit events and rate limiting (§10):** done as designed in §13 (#37): issuer option `onAuthEvent`. Rate limiting stays in the app.
-7. **Per-algorithm test vectors (§7):** open (#38). Argon2id, AES-KW and X-Wing have fixed vectors; the six JWS algorithms only have round trips.
+7. **Per-algorithm test vectors (§7):** done (#38). Argon2id, AES-KW and X-Wing have published vectors; the six JWS algorithms have tokens signed with the Go standard library.
 
 ## 13. Audit events and rate limiting
 

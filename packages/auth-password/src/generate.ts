@@ -9,6 +9,7 @@ const DEFAULT_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 const DEFAULT_LENGTH = 20;
 const MIN_LENGTH = 8;
 const MAX_LENGTH = 1024;
+const MAX_SYMBOLS = 1024;
 const DEFAULT_WORDS = 6;
 const MIN_WORDS = 4;
 const MAX_WORDS = 64;
@@ -22,7 +23,10 @@ const PASSPHRASE_KEYS: ReadonlySet<PropertyKey> = new Set(['words', 'separator']
 export interface PasswordGeneratorOptions {
   /** Output length in code points, 8-1024. Default 20. */
   readonly length?: number;
-  /** Symbols to draw from (>= 2 unique code points). Default A-Z a-z 0-9. */
+  /**
+   * Symbols to draw from (2-1024 unique code points). Default A-Z a-z 0-9. Rejected when NFKC would
+   * change a symbol, alone or next to another (such as a letter and a combining accent).
+   */
   readonly alphabet?: string;
 }
 
@@ -30,7 +34,7 @@ export interface PasswordGeneratorOptions {
 export interface PassphraseGeneratorOptions {
   /** Number of words, 4-64. Default 6. */
   readonly words?: number;
-  /** Joiner, at most 8 code points (empty allowed). Default '-'. */
+  /** Joiner, well-formed, at most 8 code points (empty allowed). Default '-'. */
   readonly separator?: string;
 }
 
@@ -60,6 +64,20 @@ function pick<T>(items: readonly T[], count: number): T[] {
 }
 
 /**
+ * True when two symbols merge or swap under NFKC once they are neighbours ('e' + U+0301 = 'é'):
+ * the password would lose length and entropy. Checking every pair covers every sequence, and an
+ * ASCII symbol never changes what precedes it.
+ * Quadratic in the non-ASCII symbols, which is why MAX_SYMBOLS exists.
+ */
+function changesInSequence(symbols: readonly string[]): boolean {
+  return symbols.some((next) => {
+    if (next <= '\x7F') return false;
+    const pairs = symbols.map((s) => s + next).join('');
+    return nfkc(pairs) !== pairs;
+  });
+}
+
+/**
  * Random password drawn uniformly (`crypto.randomInt`) from the alphabet.
  * Throws `invalid password generator options` on bad options.
  */
@@ -72,7 +90,8 @@ export function generatePassword(options?: PasswordGeneratorOptions): string {
   const symbols = Array.from(new Set(Array.from(alphabet)));
   // Passwords are NFKC-normalized downstream: every symbol must survive it unchanged and stay distinct.
   if (symbols.some((s) => nfkc(s) !== s)) fail();
-  if (symbols.length < 2) fail();
+  if (symbols.length < 2 || symbols.length > MAX_SYMBOLS) fail();
+  if (changesInSequence(symbols)) fail();
   return pick(symbols, length).join('');
 }
 
@@ -85,6 +104,8 @@ export function generatePassphrase(options?: PassphraseGeneratorOptions): string
   const words = intOption(o.words, DEFAULT_WORDS, MIN_WORDS, MAX_WORDS);
   if (o.separator !== undefined && typeof o.separator !== 'string') fail();
   const separator = (o.separator as string | undefined) ?? DEFAULT_SEPARATOR;
+  // A lone surrogate would make a passphrase that no hasher or policy accepts.
+  if (!separator.isWellFormed()) fail();
   if (Array.from(separator).length > MAX_SEPARATOR_CODE_POINTS) fail();
   return pick(EFF_LARGE_WORDLIST, words).join(separator);
 }
