@@ -26,7 +26,7 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       const rec = record();
       await store.save(rec);
       expect(await store.consume(rec.tokenHash, T0)).toEqual({ status: 'ok', record: rec });
-      expect(await store.consume(rec.tokenHash, T0 + 1)).toEqual({ status: 'reused', familyId: rec.familyId });
+      expect(await store.consume(rec.tokenHash, T0 + 1)).toMatchObject({ status: 'reused', familyId: rec.familyId });
     });
 
     it('keeps familyExpiresAt undefined when the record has none', async () => {

@@ -1,7 +1,7 @@
 # Revamp design — `@mik3dev/nestjs-auth`
 
 - **Date:** 2026-12-13
-- **Status:** Phases 1-7 implemented, released as `1.0.0-alpha.3`. The text below is the original design; where the code differs, or v1 work is still open, see §12 (reviewed 2026-12-26). §13 is the design still to be built.
+- **Status:** Phases 1-7 implemented, released as `1.0.0-alpha.3`. The text below is the original design; where the code differs, or v1 work is still open, see §12 (reviewed 2026-12-26).
 - **Supersedes:** `nestjs-authentication-module@0.1.2-0`
 
 ## 1. Goals
@@ -216,10 +216,10 @@ Tracking issue: #39.
 3. **Configurable JWKS path (§6.4):** reduced to turning the route off, `jwksRoute: false` (#34). An app that needs another path serves `toPublicJwks` from its own controller.
 4. **File / env key adapters (§4.2):** dropped (#35). `importKey` and `keys` take a PEM or JWK string, so `privateKey: process.env.JWT_PRIVATE_KEY` is all an adapter would do.
 5. **Redis stores (§11):** not part of the library; the app provides them (§14, #36).
-6. **Audit events and rate limiting (§10):** designed in §13 (#37). Nothing there changes `issueSession` / `refreshSession`, so it can land before or after the freeze.
+6. **Audit events and rate limiting (§10):** done as designed in §13 (#37): issuer option `onAuthEvent`. Rate limiting stays in the app.
 7. **Per-algorithm test vectors (§7):** open (#38). Argon2id, AES-KW and X-Wing have fixed vectors; the six JWS algorithms only have round trips.
 
-## 13. Audit events and rate limiting (design)
+## 13. Audit events and rate limiting
 
 ### 13.1 What the library reports
 
@@ -244,7 +244,7 @@ type AuthEvent =
 
 ### 13.2 Delivery
 
-- The listener runs after the outcome is known and is **not awaited**: it cannot delay a login. A throw or a rejection is caught and logged as a throttled warn with no event data; it cannot fail a login.
+- The listener runs after the outcome is known and is **not awaited**: only its synchronous part runs inside the call. A throw or a rejection is caught and logged as a throttled warn with no event data; it cannot fail a login.
 - `refresh.reused` is emitted even if revoking the family then fails, so a store outage does not hide the detection.
 - Best effort: a process that dies right after a login may lose the event. An app that needs a guaranteed trail writes it in its own transaction.
 - A plain function, not `@nestjs/event-emitter`: no new dependency. With `registerAsync`, `inject` whatever the listener forwards to.

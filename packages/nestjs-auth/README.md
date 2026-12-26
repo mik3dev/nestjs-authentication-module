@@ -192,6 +192,42 @@ Both are ports. The library ships in-memory implementations; in production your 
 
 For a reference, see the [Postgres stores](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/storage/pg) of the example auth server and the [contract tests](https://github.com/mik3dev/nestjs-authentication-module/blob/main/examples/auth-server/src/storage/store.contract.ts) that any implementation should pass.
 
+#### Audit events
+
+`onAuthEvent` tells your app what happened to its sessions, so it can record it, alert or notify the user:
+
+```typescript
+import { AuthenticationModule, type AuthEvent } from '@mik3dev/nestjs-auth';
+
+AuthenticationModule.registerAsync({
+  imports: [AuditModule],
+  inject: [AuditService],
+  useFactory: (audit: AuditService) => ({
+    /* ... */
+    onAuthEvent: (event: AuthEvent) => audit.record(event),
+  }),
+});
+```
+
+| `type` | When | Fields besides `type` and `at` (epoch ms) |
+|--------|------|-------------------------------------------|
+| `session.issued` | `issueSession` | `sessionId`, `subject`, `amr` |
+| `session.refreshed` | `refreshSession` | `sessionId`, `subject` |
+| `session.revoked` | `revokeSession` ended a session (also when the logout sent a used token) | `sessionId`, `subject?` |
+| `session.all_revoked` | `revokeAllSessions`, even if the subject had none | `subject` |
+| `refresh.reused` | `refreshSession` got a used refresh token: possible theft. The library then revokes the session (no separate `session.revoked`) | `sessionId`, `subject?` |
+| `access_token.revoked` | `revokeAccessToken` | `jti`, `subject?` |
+
+- `sessionId` is the same from login to logout and grants nothing. Events never carry tokens, token hashes, custom claims or keys.
+- `subject` is missing on `refresh.reused` (and on a logout with an already used token) when a custom `RefreshTokenStore` does not return `subject` with `status: 'reused'`. The bundled store does.
+- The listener is **not awaited** and cannot fail a login: if it throws or rejects, the error is dropped and `Auth event listener failed` is logged at warn, at most once every 30 s. Handle errors inside it if you need them. Its synchronous part still runs inside the call, so keep it short.
+- It is called without a `this`: pass `event => audit.record(event)`, not `audit.record`.
+- Concurrent requests can repeat an event (two replays of one token) or deliver a `session.refreshed` after the session ended. Once a `sessionId` was revoked or reused, treat it as ended.
+- Delivery is best effort: a process that dies right after a login may lose the event. If you need a guaranteed trail, write it in your own transaction.
+- It runs in the async context of the request, so an `AsyncLocalStorage` (or `nestjs-cls`) gives it the IP or user agent.
+- Failed logins, malformed or expired refresh tokens and guard 401 / 403 are not reported: your app already sees them.
+- New types may appear in a minor version: give a `switch` over `type` a `default`.
+
 ### Keys, `keyStore` and rotation
 
 Pass either `keys` or `keyStore`, not both.
@@ -722,6 +758,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 - the PEM contains literal `\n` sequences (common with env vars) instead of real newlines
 - `refreshTokenStore` or `revocationStore` does not expose the port methods
 - `jwksRoute` is not a boolean (`jwksRoute must be a boolean`), or the `registerAsync` factory returns it (`jwksRoute must be set next to useFactory, not returned by it`)
+- `onAuthEvent` is not a function (`onAuthEvent must be a function`)
 - an `expiresIn` (including `sessionMaxAge` when set) is missing, not positive, or a digit-only string (`"900"` is ambiguous; use `900` or `"15m"`)
 - `jwksUrl` is not `https` (`allowInsecureJwksUrl: true` allows `http` only, never `file:` or `data:`)
 - `allowGenericTyp` or `allowInsecureJwksUrl` is set to anything but `true` / `false` (the string `"false"` fails boot instead of enabling the weaker rule)
@@ -742,6 +779,7 @@ Error messages name the offending option and never include key material.
 | `AuthenticationClientModule.register(options)` / `.registerAsync(asyncOptions)` | Resource-server module |
 | `AuthenticationService` | `issueSession`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
 | `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions` | Session stores and types |
+| `AuthEvent`, `AuthEventListener` | Types of `onAuthEvent` (see [Audit events](#audit-events)) |
 | `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS`, `toPublicJwks` | Re-exported from `@mik3dev/auth-crypto` |
 | `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
 | `JwtClientAuthGuard` | Per-route guard for resource-server tokens. Ignores `@Public()` |
@@ -767,6 +805,7 @@ Error messages name the offending option and never include key material.
 | `sessionMaxAge` | `string \| number?` | Absolute cap on a session across rotations. Default none |
 | `refreshTokenStore` | `RefreshTokenStore?` | Default: in-memory (warns at boot) |
 | `revocationStore` | `TokenRevocationStore?` | Enables `revokeAccessToken` and the `jti` check |
+| `onAuthEvent` | `(event: AuthEvent) => void \| Promise<void>` | Optional listener for session events; not awaited (see [Audit events](#audit-events)) |
 | `jwksRoute` | `boolean?` | Default `true`. `false` removes `GET /.well-known/jwks.json`. With `registerAsync`, set it next to `useFactory` |
 | `clockToleranceSec` | `number?` | Allowed skew for `exp` / `nbf`. Default 0, max 300 |
 | `globalGuard` | `boolean?` | Default `true`. `false` makes the module's global guard a no-op |

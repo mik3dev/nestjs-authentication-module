@@ -50,5 +50,7 @@ describe.skipIf(!process.env.DATABASE_URL)('Postgres stores', () => {
     const { rows } = await pool.query('SELECT session, consumed_at FROM refresh_tokens WHERE token_hash = $1', ['h']);
     expect(rows[0].session).toBeNull();
     expect(Number(rows[0].consumed_at)).toBe(1_000);
+    // The subject outlives the session: it names the user in the `refresh.reused` event.
+    expect(await store.consume('h', 1_500)).toEqual({ status: 'reused', familyId: 'f', subject: 's' });
   });
 });

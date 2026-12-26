@@ -8,6 +8,7 @@ import type { ExpiresIn, KeyInput, KeyStore, SigningAlgorithm } from '@mik3dev/a
 import type { TokenExtractor } from './verification/extractors';
 import type { RefreshTokenStore } from './sessions/refresh-token-store';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
+import type { AuthEventListener } from './sessions/auth-events';
 
 /**
  * Options for the issuer module (signs and validates tokens).
@@ -49,6 +50,13 @@ export interface AuthModuleOptions {
    * an access token stays valid until `exp`. Use a shared store in clustered deployments.
    */
   revocationStore?: TokenRevocationStore;
+  /**
+   * Called when a session is issued, refreshed or revoked, when `refreshSession` gets a used
+   * token, and when an access token is revoked. It is not awaited and cannot fail the call: an
+   * error is logged as `Auth event listener failed`. It is called without a `this`, in the async
+   * context of the caller, so an `AsyncLocalStorage` gives it the request.
+   */
+  onAuthEvent?: AuthEventListener;
   /**
    * Serve `GET /.well-known/jwks.json`. Default true. With `false` the route does not exist:
    * publish `toPublicJwks(await keyStore.getVerificationKeys())` yourself if any resource server

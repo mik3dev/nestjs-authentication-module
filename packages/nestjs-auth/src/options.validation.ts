@@ -60,6 +60,9 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   optionalClockTolerance(o, fail);
   if (o.revocationStore !== undefined) requireRevocationStore(o.revocationStore, fail);
   optionalBoolean(o, 'jwksRoute', fail);
+  if (o.onAuthEvent !== undefined && typeof o.onAuthEvent !== 'function') {
+    fail('onAuthEvent must be a function');
+  }
 
   if ((o.keys === undefined) === (o.keyStore === undefined)) {
     fail('exactly one of keys or keyStore must be provided');

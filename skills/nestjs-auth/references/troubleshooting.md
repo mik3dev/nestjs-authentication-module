@@ -27,6 +27,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `clockToleranceSec must be a finite number between 0 and 300` | Out of range | Use 0-300; fix the clocks instead of raising it |
 | `extractors must be a non-empty array of functions` | Empty, sparse or non-function entries | Pass extractor functions (`fromBearerHeader`, `fromCookie(...)`) |
 | `validateUser must be a function` | Wrong type | Pass a function |
+| `onAuthEvent must be a function` | Wrong type (such as an event emitter object) | Pass a function that forwards to it |
 | `algorithms must be a non-empty subset of Ed25519, ES256, ES384, PS256, RS256, ML-DSA-65` | Unknown algorithm (`HS256`, `EdDSA`, ...) | Use the allow-list; `EdDSA` is `Ed25519` |
 | `jwksUrl must be a valid URL` | Unparseable or empty `jwksUrl` | Set the full URL |
 | `jwksUrl must use https (set allowInsecureJwksUrl: true only for local http development)` | `http:` (or another scheme) | Use https; `allowInsecureJwksUrl: true` only for local http |
@@ -115,6 +116,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | Warning | Cause | Fix |
 |---|---|---|
 | `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
+| `Auth event listener failed` | `onAuthEvent` threw or rejected; the login or refresh was not affected, that event is lost | Catch and log inside the listener to see the error |
 | `Revocation check failed` | `revocationStore.isRevoked` threw; requests are 401 | Fix the store's availability |
 | `Key resolution failed` | The key store threw during verification; requests are 401 | Fix / cache the custom `KeyStore` |
 | `JWKS refresh failed: <reason>` | A resource server's JWKS fetch failed (cold start too); cached keys stay in use, else 401 | See reasons below |

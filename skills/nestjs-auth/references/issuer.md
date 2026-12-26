@@ -99,6 +99,7 @@ export const auth = AuthenticationModule.registerAsync({
 | `sessionMaxAge` | no | no cap | Absolute cap on a session across refreshes; also caps access-token `exp` |
 | `refreshTokenStore` | no | `MemoryRefreshTokenStore` (boot warning) | See section 4 |
 | `revocationStore` | no | none | Enables `revokeAccessToken` and the `jti` check |
+| `onAuthEvent` | no | none | Listener for session events: audit, alerts (section 2, Audit events) |
 | `jwksRoute` | no | `true` | `false` removes the JWKS route (section 5). With `registerAsync`, set it next to `useFactory`, never in its result |
 | `clockToleranceSec` | no | `0` | Max `300` |
 | `globalGuard` | no | `true` | `false` makes the global guard a no-op (routes-and-guards.md) |
@@ -215,6 +216,47 @@ refreshed access token. After a role, permission, password or ban change:
 
 `revokeAllSessions` covers sessions that exist at call time; a later login is unaffected.
 
+### Audit events
+
+`onAuthEvent` is the only way to tell a reused refresh token from any other 401, and to link a login to
+its refreshes (`sessionId`, stable from login to logout).
+
+```ts
+import { AuthenticationModule, type AuthEvent, type AuthModuleOptions } from '@mik3dev/nestjs-auth';
+
+declare const options: AuthModuleOptions;
+/** Your audit log. */
+declare function record(entry: { type: string; sessionId?: string; subject?: string }): Promise<void>;
+declare function alertPossibleTheft(sessionId: string, subject?: string): Promise<void>;
+
+export const authModule = AuthenticationModule.register({
+  ...options,
+  onAuthEvent: async (event: AuthEvent) => {
+    switch (event.type) {
+      case 'refresh.reused':
+        return alertPossibleTheft(event.sessionId, event.subject);
+      default: // new types may appear in a minor version
+        return record(event);
+    }
+  },
+});
+```
+
+- Types: `session.issued` (`sessionId`, `subject`, `amr`), `session.refreshed` (`sessionId`, `subject`),
+  `session.revoked` (`sessionId`, `subject?`), `session.all_revoked` (`subject`), `refresh.reused`
+  (`sessionId`, `subject?`; only from `refreshSession`, which then revokes the session with no extra
+  `session.revoked`; a logout with a used token is a `session.revoked`),
+  `access_token.revoked` (`jti`, `subject?`). All have `at` (epoch ms). No tokens, hashes or claims.
+- Not awaited and cannot fail the call: a throw or rejection is dropped and logged as warn
+  `Auth event listener failed` (at most once per 30 s). Delivery is best effort: a trail that must not
+  lose entries belongs in the app's own transaction.
+- Called without a `this`: pass `event => audit.record(event)`, not `audit.record`.
+- Concurrent requests can repeat an event or deliver a `session.refreshed` late: once a `sessionId` was
+  revoked or reused, treat it as ended.
+- For the IP or user agent, read an `AsyncLocalStorage` (or `nestjs-cls`) in the listener: it runs in the
+  async context of the request.
+- Failed logins and guard 401 / 403 are not reported: record failed logins in your login route.
+
 ## 3. Logout window and access-token revocation
 
 `revokeSession` / `revokeAllSessions` end refresh tokens only. An access token stays valid until its
@@ -241,7 +283,7 @@ https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-
 | Method | Contract |
 |---|---|
 | `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }`. A record saved into an already revoked family must consume as `invalid` |
-| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId }`. Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
+| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject? }` (`subject` only feeds `onAuthEvent`). Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
 | `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |
 | `revokeSubject(subject)` | Revoke the families of `subject` that exist at call time, not later logins |
 
