@@ -52,14 +52,14 @@ describe('MemoryUsersRepository', () => {
     const repo = new MemoryUsersRepository();
     const user = await repo.create(input('a@x.com'));
     if (user === 'duplicate') throw new Error('unexpected duplicate');
-    await repo.updatePasswordHash(user.id, 'hash-2');
+    expect(await repo.updatePasswordHash(user.id, 'hash-1', 'hash-2')).toBe(true);
     await repo.setBanned(user.id, true);
     expect(await repo.findById(user.id)).toMatchObject({ passwordHash: 'hash-2', banned: true });
   });
 
   it('ignores updates for an unknown id', async () => {
     const repo = new MemoryUsersRepository();
-    await expect(repo.updatePasswordHash('nope', 'h')).resolves.toBeUndefined();
+    expect(await repo.updatePasswordHash('nope', 'hash-1', 'h')).toBe(false);
     await expect(repo.setBanned('nope', true)).resolves.toBeUndefined();
   });
 

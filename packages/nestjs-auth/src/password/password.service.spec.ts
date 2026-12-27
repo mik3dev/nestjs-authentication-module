@@ -98,6 +98,30 @@ describe.skipIf(!argon2Supported())('PasswordService', () => {
     expect(await service.check(PASSWORD)).toEqual({ ok: false, problems: ['breached'] });
   });
 
+  it('policy: the limits in force, defaults included, and nothing else', async () => {
+    const byDefault = await buildPasswordService({});
+    expect(byDefault.policy).toEqual({ minLength: 15, maxLength: 64 });
+    expect((await byDefault.check('a'.repeat(15))).ok).toBe(true);
+    expect((await byDefault.check('a'.repeat(65))).problems).toEqual(['too_long']);
+
+    const policy = { minLength: 8, maxLength: 100, forbiddenWords: ['acme'] };
+    const custom = await buildPasswordService({ policy });
+    policy.minLength = 1;
+    expect(custom.policy).toEqual({ minLength: 8, maxLength: 100 });
+    expect((await buildPasswordService({ policy: { minLength: 8 } })).policy).toEqual({
+      minLength: 8,
+      maxLength: 64,
+    });
+  });
+
+  it('policy cannot be changed', async () => {
+    const service = await buildPasswordService({});
+    expect(() => {
+      (service.policy as { minLength: number }).minLength = 1;
+    }).toThrow(TypeError);
+    expect(service.policy.minLength).toBe(15);
+  });
+
   it('generatePassword / generatePassphrase pass through', async () => {
     const service = await buildPasswordService({});
     expect(service.generatePassword({ length: 24 })).toHaveLength(24);

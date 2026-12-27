@@ -37,8 +37,12 @@ export class PgUsersRepository extends UsersRepository {
     }
   }
 
-  async updatePasswordHash(id: string, hash: string): Promise<void> {
-    await this.pool.query('UPDATE users SET password_hash = $2 WHERE id = $1', [id, hash]);
+  async updatePasswordHash(id: string, verifiedHash: string, newHash: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      'UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2',
+      [id, verifiedHash, newHash],
+    );
+    return rowCount === 1;
   }
 
   async setBanned(id: string, banned: boolean): Promise<void> {

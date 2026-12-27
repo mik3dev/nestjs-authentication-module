@@ -57,7 +57,8 @@ export class AppModule {}
 | `verifyDummy(password)` | Always `false`, same cost as a real verify |
 | `verifyAndRehash(hash, password)` | `{ ok: false }`, `{ ok: true }`, or `{ ok: true, newHash }` when `needsRehash` was true. Never calls `verifyDummy` |
 | `check(password)` | `{ ok, problems }`; problems are `too_short`, `too_long`, `contains_forbidden_word`, `breached` |
-| `generatePassword(options?)` / `generatePassphrase(options?)` | Random password (default 20 chars A-Z a-z 0-9) / EFF passphrase (default 6 words, `-`) |
+| `policy` | `{ minLength, maxLength }` in force, defaults included (a property). Use it in messages, never repeat the numbers |
+| `generatePassword(options?)` / `generatePassphrase(options?)` | Random password (default 20 chars A-Z a-z 0-9) / EFF passphrase (default 6 words, `-`). With 7 words or more it can exceed the default `maxLength` of 64 |
 
 ## 3. Login
 
@@ -66,7 +67,10 @@ export class AppModule {}
 2. Validate the body with bounds (string, max length) and cap the body size.
 3. Look up the user. **Unknown user: `await verifyDummy(password)` then 401**, so timing does not
    reveal which accounts exist.
-4. `verifyAndRehash`; on `ok: false` answer the same 401. Store `newHash` when present.
+4. `verifyAndRehash`; on `ok: false` answer the same 401. When `newHash` is present, store it **only over
+   the hash that was verified** (`UPDATE ... WHERE id = $1 AND password_hash = $2`) and answer the same
+   401 if nothing was written. An unconditional update can undo a password change that lands during
+   the login, and the old password works again.
 5. `issueSession` (issuer.md).
 
 ```ts
@@ -82,7 +86,8 @@ export interface UserRecord {
 /** Your repository; provide it under this class token. */
 export abstract class UsersRepository {
   abstract findByEmail(email: string): Promise<UserRecord | undefined>;
-  abstract updatePasswordHash(id: string, hash: string): Promise<void>;
+  /** Writes only if the stored hash is still `verifiedHash`; false when it wrote nothing. */
+  abstract updatePasswordHash(id: string, verifiedHash: string, newHash: string): Promise<boolean>;
 }
 
 @Controller('auth')
@@ -107,7 +112,13 @@ export class LoginController {
     }
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
     if (!result.ok) throw new UnauthorizedException();
-    if (result.newHash) await this.users.updatePasswordHash(user.id, result.newHash);
+    if (
+      result.newHash &&
+      // UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2; true if it wrote
+      !(await this.users.updatePasswordHash(user.id, user.passwordHash, result.newHash))
+    ) {
+      throw new UnauthorizedException(); // the password was changed during this login
+    }
     return this.auth.issueSession(user.id, { amr: ['pwd'] });
   }
 }

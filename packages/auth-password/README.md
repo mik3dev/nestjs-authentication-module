@@ -67,7 +67,10 @@ async function login(email: string, password: string) {
   if (!user || !ok) throw new UnauthorizedException(); // one generic response for both
 
   if (hasher.needsRehash(user.passwordHash)) {
-    await users.savePasswordHash(user.id, await hasher.hash(password)); // upgrade in place
+    // Only over the hash that was verified: UPDATE ... WHERE id = $1 AND password_hash = $2.
+    // Otherwise a password change that lands meanwhile is undone, and the old password works again.
+    const saved = await users.updatePasswordHash(user.id, user.passwordHash, await hasher.hash(password));
+    if (!saved) throw new UnauthorizedException();
   }
   return auth.issueSession(user.id, { amr: ['pwd'] }); // AuthenticationService from @mik3dev/nestjs-auth
 }
@@ -136,7 +139,7 @@ const result = await checkPassword(password, {
 // { ok: false, problems: ['too_short' | 'too_long' | 'contains_forbidden_word' | 'breached'] }
 ```
 
-Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) requires at least 15 characters when the password is the only factor, which is the default, and at least 8 when it is one of several: set `minLength: 8` for those logins. `maxLength` defaults to 64 and must be between 64 and 1024. Policy options are validated on each `checkPassword` call, not at boot. The breach check runs only when the other checks pass.
+Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) requires at least 15 characters when the password is the only factor, which is the default, and at least 8 when it is one of several: set `minLength: 8` for those logins. `maxLength` defaults to 64 and must be between 64 and 1024. `DEFAULT_PASSWORD_POLICY` (`{ minLength: 15, maxLength: 64 }`) has both defaults, for messages and hints. Policy options are validated on each `checkPassword` call, not at boot. The breach check runs only when the other checks pass.
 
 ### HIBP breach check
 
@@ -167,10 +170,10 @@ import { generatePassphrase, generatePassword } from '@mik3dev/auth-password';
 generatePassword(); // 20 chars from A-Z a-z 0-9 (about 119 bits)
 generatePassword({ length: 32, alphabet: 'abcdef0123456789' });
 generatePassphrase(); // 6 EFF words joined by '-' (about 77 bits)
-generatePassphrase({ words: 8, separator: ' ' });
+generatePassphrase({ words: 6, separator: ' ' });
 ```
 
-`generatePassword`: `length` 8 to 1024 (default 20; under 15 the result does not pass the default policy), `alphabet` of 2 to 1024 unique code points that NFKC does not change, alone or next to each other (`e` plus a combining accent is refused: it would shorten the password). `generatePassphrase`: `words` 4 to 64 (default 6), `separator` well-formed and up to 8 code points. `hash()` takes at most 1024 UTF-8 bytes, so keep long outputs with non-ASCII symbols or separators under that. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias. With the default `-` separator a passphrase does not split back into words unambiguously (some EFF words, such as `drop-down`, contain `-`); entropy is unaffected. Use another separator if you need to split.
+`generatePassword`: `length` 8 to 1024 (default 20; under 15 the result does not pass the default policy), `alphabet` of 2 to 1024 unique code points that NFKC does not change, alone or next to each other (`e` plus a combining accent is refused: it would shorten the password). `generatePassphrase`: `words` 4 to 64 (default 6; with a one-character separator 6 words always pass the default policy, but 7 or more can exceed its `maxLength` of 64, and 8 do about one time in three: raise `maxLength` to use them), `separator` well-formed and up to 8 code points. `hash()` takes at most 1024 UTF-8 bytes, so keep long outputs with non-ASCII symbols or separators under that. Every pick is a uniform `crypto.randomInt`, so there is no modulo bias. With the default `-` separator a passphrase does not split back into words unambiguously (some EFF words, such as `drop-down`, contain `-`); entropy is unaffected. Use another separator if you need to split.
 
 ## Versioning
 

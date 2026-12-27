@@ -32,7 +32,10 @@ export interface PasswordGeneratorOptions {
 
 /** Options for `generatePassphrase`. Unknown keys are rejected. */
 export interface PassphraseGeneratorOptions {
-  /** Number of words, 4-64. Default 6. */
+  /**
+   * Number of words, 4-64. Default 6. With 7 or more the result can be longer than the 64
+   * characters the default policy allows (EFF words have up to 9): raise its `maxLength`.
+   */
   readonly words?: number;
   /** Joiner, well-formed, at most 8 code points (empty allowed). Default '-'. */
   readonly separator?: string;

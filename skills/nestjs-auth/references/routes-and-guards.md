@@ -27,6 +27,10 @@ Failures: `401 Unauthorized` (no token, bad token, `validateUser` said no) or `4
 (authenticated but roles / scopes / `amr` / CSRF fail). The response never says which check failed;
 keep it that way.
 
+Over HTTP the guards' 401 carries `WWW-Authenticate`: `Bearer realm="api"` without a token,
+`Bearer realm="api", error="invalid_token"` with one that was refused. Do not add an exception filter
+for it. A header already set on the response (for example by `validateUser`, for step-up) is kept.
+
 ## 2. Which guard
 
 | App | Global guard comes from | Per-route guard |

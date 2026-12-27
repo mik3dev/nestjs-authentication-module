@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { checkPassword } from './policy';
+import { checkPassword, DEFAULT_PASSWORD_POLICY } from './policy';
 
 const OPTIONS_ERROR = 'invalid password policy options';
 
@@ -324,5 +324,21 @@ describe('checkPassword calls the validated isBreached', () => {
     };
     await checkPassword('a'.repeat(15), { breachChecker: checker });
     expect(checker.seen).toBe(checker);
+  });
+});
+
+describe('DEFAULT_PASSWORD_POLICY', () => {
+  it('is what checkPassword applies without options', async () => {
+    const { minLength, maxLength } = DEFAULT_PASSWORD_POLICY;
+    expect(DEFAULT_PASSWORD_POLICY).toEqual({ minLength: 15, maxLength: 64 });
+    const problems = async (length: number) => (await checkPassword('a'.repeat(length))).problems;
+    expect(await problems(minLength - 1)).toEqual(['too_short']);
+    expect(await problems(minLength)).toEqual([]);
+    expect(await problems(maxLength)).toEqual([]);
+    expect(await problems(maxLength + 1)).toEqual(['too_long']);
+  });
+
+  it('is frozen', () => {
+    expect(Object.isFrozen(DEFAULT_PASSWORD_POLICY)).toBe(true);
   });
 });

@@ -35,7 +35,14 @@ export class AuthService {
     }
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
     if (!result.ok || user.banned) throw new UnauthorizedException();
-    if (result.newHash) await this.users.updatePasswordHash(user.id, result.newHash);
+    // Written only over the hash that was verified. If it is gone, the password was changed during
+    // this login (or a parallel login upgraded it first): storing newHash would undo that change.
+    if (
+      result.newHash &&
+      !(await this.users.updatePasswordHash(user.id, user.passwordHash, result.newHash))
+    ) {
+      throw new UnauthorizedException();
+    }
     // An empty scope list is invalid for issueSession: omit it.
     const session = await this.auth.issueSession(user.id, {
       amr: ['pwd'],

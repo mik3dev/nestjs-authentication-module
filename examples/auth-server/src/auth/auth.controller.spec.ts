@@ -190,7 +190,8 @@ describe('auth-server sessions', () => {
       dummy.mockRestore();
     });
 
-    it('rehashes a hash made with weaker parameters and stores the new one', async () => {
+    /** A user whose stored hash uses weaker parameters than the app's hasher. */
+    const userToUpgrade = async (): Promise<{ id: string; email: string; oldHash: string }> => {
       const envelope = createEnvelope({
         keks: [{ id: config.kekId, mode: 'aes-kw', key: Buffer.from(config.kek), current: true }],
       });
@@ -207,16 +208,40 @@ describe('auth-server sessions', () => {
       const oldHash = await weak.hash(PASSWORD);
       const created = await users.create({ email, passwordHash: oldHash });
       if (created === 'duplicate') throw new Error('unexpected duplicate');
+      return { id: created.id, email, oldHash };
+    };
 
+    it('rehashes a hash made with weaker parameters and stores the new one', async () => {
+      const { id: userId, email, oldHash } = await userToUpgrade();
       const update = vi.spyOn(users, 'updatePasswordHash');
       const res = await login(email);
       expect(res.status).toBe(200);
       expect(update).toHaveBeenCalledTimes(1);
-      const [id, newHash] = update.mock.calls[0]!;
-      expect(id).toBe(created.id);
+      const [id, verifiedHash, newHash] = update.mock.calls[0]!;
+      expect(id).toBe(userId);
+      expect(verifiedHash).toBe(oldHash);
       expect(newHash).toMatch(/^\$argon2id\$.*t=3,/);
-      expect((await users.findById(created.id))?.passwordHash).toBe(newHash);
+      expect((await users.findById(userId))?.passwordHash).toBe(newHash);
       update.mockRestore();
+    });
+
+    it('a password change during the upgrade wins: 401, and the old password stays out', async () => {
+      const { id, email, oldHash } = await userToUpgrade();
+      const passwords = app.get(PasswordService);
+      const changed = await passwords.hash('a brand new password');
+      const verifyAndRehash = passwords.verifyAndRehash.bind(passwords);
+      vi.spyOn(passwords, 'verifyAndRehash').mockImplementationOnce(async (hash, password) => {
+        const result = await verifyAndRehash(hash, password);
+        expect(await users.updatePasswordHash(id, oldHash, changed)).toBe(true);
+        return result;
+      });
+      const issue = vi.spyOn(app.get(AuthenticationService), 'issueSession');
+
+      expect((await login(email)).status).toBe(401);
+      expect(issue).not.toHaveBeenCalled();
+      expect((await users.findById(id))?.passwordHash).toBe(changed);
+      expect((await login(email)).status).toBe(401);
+      expect((await login(email, 'a brand new password')).status).toBe(200);
     });
 
     it('rejects a refresh token used as a bearer token', async () => {

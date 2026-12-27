@@ -305,12 +305,13 @@ Keys are generated at boot and live only in memory. They are lost on restart (ev
 
 #### JWKS route
 
-`AuthenticationModule` serves `GET /.well-known/jwks.json` (public, `Cache-Control: public, max-age=300`). `app.setGlobalPrefix()` applies to it like to any controller. `jwksRoute: false` removes the route: use it when a CDN or gateway serves the JWKS, or when the app already owns that path. With `registerAsync`, set it next to `useFactory` (Nest registers controllers before the factory runs; a factory that returns `jwksRoute` fails boot).
+`AuthenticationModule` serves `GET /.well-known/jwks.json` (public, `Cache-Control: public, max-age=300`; `no-store` on the 500 of a key-store failure). `app.setGlobalPrefix()` applies to it like to any controller. `jwksRoute: false` removes the route: use it when a CDN or gateway serves the JWKS, or when the app already owns that path. With `registerAsync`, set it next to `useFactory` (Nest registers controllers before the factory runs; a factory that returns `jwksRoute` fails boot).
 
 Resource servers with a `jwksUrl` still need the keys. To publish them from another path, share the store as in [`MemoryKeyStore`](#memorykeystore) and add your own controller:
 
 ```typescript
-import { Controller, Get, Header, Inject } from '@nestjs/common';
+import { Controller, Get, Inject, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { MemoryKeyStore, Public, toPublicJwks, type PublicJwk } from '@mik3dev/nestjs-auth';
 
 @Public()
@@ -319,9 +320,11 @@ export class KeysController {
   constructor(@Inject(MemoryKeyStore) private readonly keyStore: MemoryKeyStore) {}
 
   @Get('keys')
-  @Header('Cache-Control', 'public, max-age=300')
-  async keys(): Promise<{ keys: PublicJwk[] }> {
-    return toPublicJwks(await this.keyStore.getVerificationKeys());
+  async keys(@Res({ passthrough: true }) response: Response): Promise<{ keys: PublicJwk[] }> {
+    const jwks = toPublicJwks(await this.keyStore.getVerificationKeys());
+    // After the read, not with @Header: that one also marks a 500 as cacheable.
+    response.header('Cache-Control', 'public, max-age=300');
+    return jwks;
   }
 }
 ```
@@ -387,6 +390,8 @@ Restrict the accepted algorithms with `algorithms: ['ES256']` when you know what
 ## Protecting routes
 
 Each module installs a **global guard that is on by default**: every route needs a valid access token unless it is marked `@Public()`. A failed check is `401 Unauthorized` (no token, bad token, `validateUser` said no) or `403 Forbidden` (authenticated but not allowed: roles, scopes, `amr` or CSRF). Responses never say which requirement failed.
+
+Over HTTP, a 401 from the guards carries the `WWW-Authenticate` header that [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-3) asks for: `Bearer realm="api"` when the request brought no token, and `Bearer realm="api", error="invalid_token"` when it brought one that was refused. It never says why. A header that your app has already set, for example in `validateUser` to ask for a second factor, is kept. GraphQL and socket.io answers do not have it, and neither do the 401s thrown in your handlers and services, such as the one of `refreshSession`. A guard of yours that catches our 401 and lets the request in (optional login, for example) leaves the header on that response; it is harmless there.
 
 ```typescript
 import { Controller, Get, Post } from '@nestjs/common';
@@ -656,7 +661,8 @@ Sealing protects the key at rest (in env vars, config or a database), not in mem
 | `hash(password)`, `verify(hash, password)`, `needsRehash(hash)`, `verifyDummy(password)` | The argon2id hasher (see [`@mik3dev/auth-password`](../auth-password)) |
 | `verifyAndRehash(hash, password)` | `{ ok: false }` on a mismatch; `{ ok: true, newHash }` when `needsRehash(hash)` is true (weaker params, short salt / tag, non-current pepper), else `{ ok: true }` |
 | `check(password)` | The policy result (`PasswordCheckResult`), with the HIBP check when `breachCheck` is set |
-| `generatePassword(options?)`, `generatePassphrase(options?)` | Random passwords / EFF passphrases |
+| `policy` | `{ minLength, maxLength }` in force, defaults included: use it in messages and hints |
+| `generatePassword(options?)`, `generatePassphrase(options?)` | Random passwords / EFF passphrases. Not checked against `policy`: see [Generators](../auth-password#generators) |
 
 - `hasher` and `policy` go to `createPasswordHasher` and `checkPassword`. Unknown top-level keys fail boot (only `hasher`, `policy`, `breachCheck`), and so do unknown keys next to `useFactory`.
 - The default policy asks for at least 15 characters. With a second factor, `policy: { minLength: 8 }` is enough.
@@ -730,11 +736,19 @@ export class LoginController {
     }
     const result = await this.passwords.verifyAndRehash(user.passwordHash, body.password);
     if (!result.ok) throw new UnauthorizedException();
-    if (result.newHash) await this.users.updatePasswordHash(user.id, result.newHash);
+    if (
+      result.newHash &&
+      // UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2; true if it wrote
+      !(await this.users.updatePasswordHash(user.id, user.passwordHash, result.newHash))
+    ) {
+      throw new UnauthorizedException(); // the password was changed during this login
+    }
     return this.auth.issueSession(user.id, { amr: ['pwd'] });
   }
 }
 ```
+
+Store `newHash` only over the hash that was verified, as above. `UPDATE ... WHERE id = $1` alone has a race: hashing takes a while, and if the user changes the password meanwhile, the login writes back a hash of the **old** password, which then works again. A parallel login of the same user that upgraded the hash first gets the same 401; trying again works.
 
 Wire it once at the app level:
 

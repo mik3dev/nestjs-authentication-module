@@ -36,9 +36,11 @@ export class MemoryUsersRepository extends UsersRepository {
     return copy(user);
   }
 
-  async updatePasswordHash(id: string, hash: string): Promise<void> {
+  async updatePasswordHash(id: string, verifiedHash: string, newHash: string): Promise<boolean> {
     const user = this.byId.get(id);
-    if (user) user.passwordHash = hash;
+    if (user?.passwordHash !== verifiedHash) return false;
+    user.passwordHash = newHash;
+    return true;
   }
 
   async setBanned(id: string, banned: boolean): Promise<void> {

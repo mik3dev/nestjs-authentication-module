@@ -8,6 +8,7 @@ import { forgetSocketUser, readUser, resolveTarget } from './context';
 interface Stub {
   type: string;
   request?: unknown;
+  response?: unknown;
   args?: unknown[];
   client?: unknown;
   rpc?: unknown;
@@ -17,7 +18,7 @@ interface Stub {
 function ctx(s: Stub): ExecutionContext {
   return {
     getType: () => s.type,
-    switchToHttp: () => ({ getRequest: () => s.request }),
+    switchToHttp: () => ({ getRequest: () => s.request, getResponse: () => s.response }),
     switchToWs: () => ({ getClient: () => s.client, getData: () => s.data }),
     switchToRpc: () => ({ getContext: () => s.rpc }),
     getArgByIndex: (i: number) => s.args?.[i],
@@ -70,6 +71,33 @@ describe('resolveTarget', () => {
     resolveTarget(ctx({ type: 'ws', client }))!.setUser({ sub: 'w' });
     expect(client.data).toBe(data);
     expect(data).toEqual({ keep: 1, user: { sub: 'w' } });
+  });
+
+  it('http sets the challenge on a Fastify-like reply, but not over one already set', () => {
+    // Fastify is not a dependency here: its reply lower-cases names and needs its own `this`.
+    const reply = {
+      headers: {} as Record<string, string>,
+      header(name: string, value: string) {
+        this.headers[name.toLowerCase()] = value;
+        return this;
+      },
+      getHeader(name: string) {
+        return this.headers[name.toLowerCase()];
+      },
+    };
+    const t = resolveTarget(ctx({ type: 'http', request: {}, response: reply }))!;
+    t.challenge!('Bearer realm="api"');
+    t.challenge!('Bearer realm="other"');
+    expect(reply.headers).toEqual({ 'www-authenticate': 'Bearer realm="api"' });
+  });
+
+  it('only http can answer with a challenge, and a response without headers is left alone', () => {
+    const http = resolveTarget(ctx({ type: 'http', request: {} }))!;
+    expect(() => http.challenge!('Bearer realm="api"')).not.toThrow();
+    const graphql = resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req: {} }, {}] }))!;
+    expect(graphql.challenge).toBeUndefined();
+    const ws = resolveTarget(ctx({ type: 'ws', client: { handshake: {} } }))!;
+    expect(ws.challenge).toBeUndefined();
   });
 
   it('graphql subscriptions (info.operation.operation) are undefined', () => {

@@ -5,6 +5,7 @@ import {
   Inject,
   InternalServerErrorException,
   Logger,
+  Res,
 } from '@nestjs/common';
 import { KeyError, toPublicJwks, type KeyStore, type PublicJwk } from '@mik3dev/auth-crypto';
 import { AUTH_KEY_STORE } from './tokens';
@@ -21,7 +22,10 @@ export class JwksController {
   /** Not memoized: the store holds the computed JWKs, and a rotation must show up at once. */
   @Get('jwks.json')
   @Header('Cache-Control', 'public, max-age=300')
-  async getJwks(): Promise<{
+  async getJwks(
+    // The part that Express's response and Fastify's reply share.
+    @Res({ passthrough: true }) response?: { header(name: string, value: string): unknown },
+  ): Promise<{
     /** The public JWK of every published key (next, active, retiring). */
     keys: PublicJwk[];
   }> {
@@ -29,6 +33,8 @@ export class JwksController {
       return toPublicJwks(await this.store.getVerificationKeys());
     } catch (error: unknown) {
       this.logger.error(`Error generating JWKS: ${describe(error)}`);
+      // Nest has already set the @Header above: a shared cache must not keep the error.
+      response?.header('Cache-Control', 'no-store');
       // An HttpException without cause: Nest neither logs nor serializes the original error.
       throw new InternalServerErrorException();
     }
