@@ -284,6 +284,7 @@ Every export, option, default and type of the four packages was reviewed, becaus
 4. **`sid`, `client_id` and `cnf` are reserved claims**, so session ids, OAuth clients and key-bound tokens (§10) can use them in a minor version.
 5. **Internal names are no longer exported:** the metadata keys and `AuthModuleKind` (nestjs-auth), `DEFAULT_ALGORITHM` and the two RSA sizes (auth-crypto). `public-api.spec.ts` in each package pins the exported values.
 6. **What semver covers** is written in the root README ("Versioning").
+7. **`verifyJwt` requires `issuer` and `audience`** (added after `1.0.0-alpha.4`, #52): a missing or empty value is a `KeyError`. jose skips a check whose expected value is `undefined`, so an environment variable that was not set accepted a token for any API. An invalid `typ` rule (`null` skipped that check) or `clockToleranceSec` (jose reads the string `'1y'` as a year) is a `KeyError` too. `audience` also takes a list, where one match is enough (#54); the module options still take one audience.
 
 Reviewed and kept:
 

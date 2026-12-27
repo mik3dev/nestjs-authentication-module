@@ -62,6 +62,9 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `status must be one of next, active, retiring` | Typo in `status` | Use one of the three |
 | `unknown key field "<name>"` | Mistyped field in an entry of `keys` | Only `privateKey`, `publicKey`, `kid`, `alg`, `status` |
 | `unknown option "<name>"` | Mistyped option of `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` or `verifyJwt` | Fix the name |
+| `issuer must be a non-empty string` or `audience must be a non-empty string or a non-empty list of them` | `verifyJwt` called with a missing or empty value, often an environment variable that is not set | Set it: nothing was verified |
+| `typ must be a rule with a list of values` | `verifyJwt` called with a `typ` that is not `{ values: [...] }` | Pass a rule, or leave `typ` out |
+| `clockToleranceSec must be a non-negative number of seconds` | `verifyJwt` called with a string (an environment variable) or a negative number | Convert it to a number |
 | `either privateKey or publicKey is required` | Empty `KeyInput` | Give one |
 | `privateKey does not match publicKey` | Mismatched pair in one entry | Fix the pair, or pass only `privateKey` |
 | `kid of the privateKey JWK does not match kid of the publicKey JWK` | Two JWKs with different `kid` | Make them equal, or set `KeyInput.kid` |

@@ -197,6 +197,100 @@ describe('unknown token options', () => {
   });
 });
 
+describe('verifyJwt expected claims', () => {
+  const ISSUER_ERROR = 'issuer must be a non-empty string';
+  const AUDIENCE_ERROR = 'audience must be a non-empty string or a non-empty list of them';
+  const NOT_STRINGS = [undefined, null, '', 0, true, {}];
+
+  /** `expected` is untyped: these values reach the function from JavaScript or behind a cast. */
+  const verifyWith = async (expected: Record<string, unknown>) => {
+    const key = await keyFor('Ed25519');
+    const options = { ...opts(key), ...expected } as VerifyOptions;
+    return verifyJwt(await sign(key), localKeyResolver([key]), options);
+  };
+
+  // jose skips a check whose expected value is undefined: the token would pass for any API.
+  it.each([...NOT_STRINGS, [ISS]].map(v => [v]))('refuses issuer %j', async issuer => {
+    await expect(verifyWith({ issuer })).rejects.toThrow(new KeyError(ISSUER_ERROR));
+  });
+
+  const withHole = Object.assign([], { 1: AUD });
+  it.each(
+    [...NOT_STRINGS, [], [undefined], [AUD, ''], [AUD, undefined], withHole, [[AUD]]].map(v => [v]),
+  )('refuses audience %j', async audience => {
+    await expect(verifyWith({ audience })).rejects.toThrow(new KeyError(AUDIENCE_ERROR));
+  });
+
+  it('refuses options without issuer or audience', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key);
+    const resolver = localKeyResolver([key]);
+    const bare = { algorithms: [key.alg] };
+    await expect(
+      verifyJwt(token, resolver, { ...bare, audience: AUD } as unknown as VerifyOptions),
+    ).rejects.toThrow(new KeyError(ISSUER_ERROR));
+    await expect(
+      verifyJwt(token, resolver, { ...bare, issuer: ISS } as unknown as VerifyOptions),
+    ).rejects.toThrow(new KeyError(AUDIENCE_ERROR));
+  });
+
+  it('accepts a token for any one audience of a list, and refuses one for none of them', async () => {
+    await expect(verifyWith({ audience: ['other', AUD] })).resolves.toMatchObject({ aud: AUD });
+    await expect(verifyWith({ audience: ['other', 'another'] })).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('matches a list against a token with several audiences', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await rawToken(key, { sub: 'u1', aud: ['x', AUD] }, jwt =>
+      jwt.setIssuer(ISS).setExpirationTime('60s'),
+    );
+    const verify = (audience: readonly string[]) =>
+      verifyJwt(token, localKeyResolver([key]), opts(key, { audience }));
+    await expect(verify(Object.freeze([AUD, 'y']))).resolves.toMatchObject({ sub: 'u1' });
+    await expect(verify(['y'])).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it('checks the values it validated, even if the list changes while the key is resolved', async () => {
+    const key = await keyFor('Ed25519');
+    const audience = ['other'];
+    const resolver = async () => {
+      audience.push(AUD);
+      return key.publicKey;
+    };
+    await expect(
+      verifyJwt(await sign(key), resolver, opts(key, { audience })),
+    ).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it.each([null, false, '', 'at+jwt', {}, { values: 'at+jwt' }])(
+    'refuses a typ rule of %j instead of skipping the check',
+    async typ => {
+      await expect(verifyWith({ typ })).rejects.toThrow(
+        new KeyError('typ must be a rule with a list of values'),
+      );
+    },
+  );
+
+  // jose reads a string as a timespan: '1y' would accept a token that expired months ago.
+  it.each(['1y', '5', Number.NaN, Number.POSITIVE_INFINITY, -1, true])(
+    'refuses clockToleranceSec %s',
+    async clockToleranceSec => {
+      const key = await keyFor('Ed25519');
+      const now = Math.floor(Date.now() / 1000);
+      const expired = await rawToken(key, { sub: 'u1' }, jwt =>
+        jwt
+          .setIssuer(ISS)
+          .setAudience(AUD)
+          .setExpirationTime(now - 86_400),
+      );
+      const options = { ...opts(key), clockToleranceSec } as VerifyOptions;
+      await expect(verifyJwt(expired, localKeyResolver([key]), options)).rejects.toThrow(
+        new KeyError('clockToleranceSec must be a non-negative number of seconds'),
+      );
+    },
+  );
+});
+
 describe('verifyJwt error hygiene', () => {
   it.each(['expired', 'wrong-aud', 'wrong-iss', 'nbf'])(
     'verifyJwt: %s failure leaks no claims through TokenError.cause',

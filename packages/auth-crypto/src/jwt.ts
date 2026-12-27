@@ -56,13 +56,16 @@ export type KeyResolver = (header: JwsHeaderLike) => Promise<KeyObject>;
 
 /** Options for `verifyJwt`. */
 export interface VerifyOptions {
-  /** Required `iss` claim. */
+  /** Required `iss` claim. A value that is not a non-empty string is a `KeyError`. */
   issuer: string;
-  /** Required `aud` claim. */
-  audience: string;
+  /**
+   * Required `aud` claim. With a list, one match is enough. An empty value or list is a `KeyError`,
+   * never "any audience".
+   */
+  audience: string | readonly string[];
   /** Algorithms a token header may use; there is no default. */
   algorithms: readonly SigningAlgorithm[];
-  /** Clock skew tolerated when checking `exp` and `nbf`, in seconds. */
+  /** Clock skew tolerated when checking `exp` and `nbf`, in seconds: a number, 0 or more. */
   clockToleranceSec?: number;
   /** Undefined means no typ check. */
   typ?: TypRule;
@@ -192,6 +195,38 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
   if (!ok) throw new TokenError({ cause: { name: 'TypMismatch' } });
 }
 
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '';
+
+/**
+ * The options that decide what is accepted, read once and checked. TypeScript refuses these values,
+ * but they arrive from JavaScript or behind a cast, often as a setting that is missing, and jose
+ * would then check less: it skips `iss` or `aud` when the expected value is `undefined`, and reads a
+ * string tolerance as a timespan (`'1y'`).
+ */
+function checkedOptions(options: VerifyOptions): {
+  issuer: string;
+  audience: string[];
+  typ: TypRule | undefined;
+  clockTolerance: number;
+} {
+  const { issuer, audience, typ } = options;
+  const clockTolerance = options.clockToleranceSec ?? 0;
+  if (!isNonEmptyString(issuer)) throw new KeyError('issuer must be a non-empty string');
+  // Spread before the check: it turns the holes of a sparse list, which `every` skips, into undefined.
+  const audiences: unknown[] = Array.isArray(audience) ? [...audience] : [audience];
+  if (audiences.length === 0 || !audiences.every(isNonEmptyString)) {
+    throw new KeyError('audience must be a non-empty string or a non-empty list of them');
+  }
+  if (typ !== undefined && !Array.isArray(typ?.values)) {
+    throw new KeyError('typ must be a rule with a list of values');
+  }
+  if (!Number.isFinite(clockTolerance) || clockTolerance < 0) {
+    throw new KeyError('clockToleranceSec must be a non-negative number of seconds');
+  }
+  return { issuer, audience: audiences, typ, clockTolerance };
+}
+
 /**
  * Verifies a JWT and returns its claims.
  *
@@ -199,7 +234,8 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
  * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
  * required. Any failure throws
  * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors. An unknown
- * option is a mistake in the code, not in the token: `KeyError`.
+ * option, a missing or empty `issuer` or `audience`, or an invalid `typ` or `clockToleranceSec` is a
+ * mistake in the code, not in the token: `KeyError`.
  */
 export async function verifyJwt(
   token: string,
@@ -208,6 +244,7 @@ export async function verifyJwt(
 ): Promise<Record<string, unknown>> {
   // A mistyped `typ` would otherwise skip that check in silence.
   assertKnownOptions(options, VERIFY_OPTIONS);
+  const { issuer, audience, typ, clockTolerance } = checkedOptions(options);
   try {
     const { payload, protectedHeader } = await jwtVerify(
       token,
@@ -222,14 +259,14 @@ export async function verifyJwt(
         }
       },
       {
-        issuer: options.issuer,
-        audience: options.audience,
+        issuer,
+        audience,
         algorithms: [...options.algorithms],
         requiredClaims: ['sub', 'exp'],
-        clockTolerance: options.clockToleranceSec ?? 0,
+        clockTolerance,
       },
     );
-    if (options.typ) assertTyp(protectedHeader, options.typ);
+    if (typ !== undefined) assertTyp(protectedHeader, typ);
     return payload as Record<string, unknown>;
   } catch (cause) {
     // A TokenError from the resolver already carries a sanitized cause; keep it readable.
