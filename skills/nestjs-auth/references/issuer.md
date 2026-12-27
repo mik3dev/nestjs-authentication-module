@@ -303,7 +303,7 @@ issuer logs a boot warning when `refreshTokenStore` is defaulted. There is no de
 ## 5. JWKS endpoint
 
 - `GET /.well-known/jwks.json` is registered by the module (controller `JwksController`), is
-  `@Public()` and answers `Cache-Control: public, max-age=300`.
+  `@Public()` and answers `Cache-Control: public, max-age=300` (`no-store` when it fails).
 - It publishes the `next`, `active` and `retiring` public keys, recomputed on each request, so a
   rotation shows at once. A key-store error is logged as `Error generating JWKS: ...` and answered 500.
 - `app.setGlobalPrefix()` applies to it like any controller: point the resource servers' `jwksUrl` at
@@ -311,7 +311,8 @@ issuer logs a boot warning when `refreshTokenStore` is defaulted. There is no de
 - `jwksRoute: false` removes the route (a CDN or gateway serves the JWKS, or the app owns the path).
   Resource servers with a `jwksUrl` still need the keys: serve them from a `@Public()` controller with
   `toPublicJwks(await keyStore.getVerificationKeys())` (exported by `@mik3dev/nestjs-auth`), read on
-  every request, with a cache of 5 minutes or less. With static `keys`, provide
+  every request, with a cache of 5 minutes or less (set the header after reading the keys: `@Header`
+  would also mark a 500 as cacheable). With static `keys`, provide
   `StaticKeyStore.create(keys)` yourself, pass it as `keyStore` instead of `keys` and inject it there:
   the module's own store is not exported.
 - Rotation and key choice: keys-and-rotation.md.

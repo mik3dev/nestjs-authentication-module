@@ -1,5 +1,6 @@
 import {
   ForbiddenException,
+  HttpException,
   UnauthorizedException,
   type CanActivate,
   type ExecutionContext,
@@ -9,10 +10,16 @@ import type { AuthModuleOptions, JwtPayload } from '../interfaces';
 import { isCookieExtractor } from '../verification/extractors';
 import { passesCsrf } from '../verification/csrf';
 import type { TokenExtractor } from '../verification/extractors';
-import { extractorSet, type ExtractorSet, type TokenVerifier } from '../verification/token-verifier';
-import { authWith, isAuthorized, isPublic, readRequirements } from './authorize';
+import {
+  extractorSet,
+  extractToken,
+  type ExtractedToken,
+  type ExtractorSet,
+  type TokenVerifier,
+} from '../verification/token-verifier';
+import { authWith, isAuthorized, isPublic, readRequirements, type Requirements } from './authorize';
 import type { AuthModuleKind } from '../decorators/metadata-keys';
-import { forgetSocketUser, resolveTarget } from './context';
+import { forgetSocketUser, resolveTarget, type AuthTarget } from './context';
 import { toWsDenial } from './ws-exception';
 
 /** The only slice of the module options the guards need (never keys or stores). */
@@ -38,6 +45,13 @@ export interface GuardConfig {
   /** The module this guard belongs to. */
   module: AuthModuleKind;
 }
+
+/**
+ * RFC 6750 section 3: a 401 carries a challenge, `Bearer` needs at least one parameter, and a
+ * request without a token gets no error code. The realm is a fixed name, never an option's value.
+ */
+const CHALLENGE_NO_TOKEN = 'Bearer realm="api"';
+const CHALLENGE_REFUSED = `${CHALLENGE_NO_TOKEN}, error="invalid_token"`;
 
 const unauthorized = () => new UnauthorizedException('Unauthorized');
 const forbidden = () => new ForbiddenException('Forbidden');
@@ -98,10 +112,31 @@ async function authenticate(
   if (cfg.honorPublic && !requiresAuth && isPublic(reflector, context)) return true;
   const target = resolveTarget(context);
   if (!target) throw unauthorized();
-  const { payload, extractor } = await cfg.verifier.verify(
+  const found = extractToken(
     target.request,
     target.kind === 'ws' ? cfg.extractors.ws : cfg.extractors.http,
   );
+  if (found === undefined) {
+    target.challenge?.(CHALLENGE_NO_TOKEN);
+    throw unauthorized();
+  }
+  try {
+    return await checkToken(cfg, context, target, requirements, found);
+  } catch (error) {
+    if (error instanceof HttpException && error.getStatus() === 401) target.challenge?.(CHALLENGE_REFUSED);
+    throw error;
+  }
+}
+
+/** Verify, CSRF, validateUser, authorize, set user. */
+async function checkToken(
+  cfg: GuardConfig,
+  context: ExecutionContext,
+  target: AuthTarget,
+  requirements: Requirements,
+  { token, extractor }: ExtractedToken,
+): Promise<true> {
+  const payload = await cfg.verifier.verify(token);
   if (
     isCookieExtractor(extractor) &&
     !passesCsrf(target.request, extractor.cookie, { alwaysCheck: target.csrfAlwaysCheck })

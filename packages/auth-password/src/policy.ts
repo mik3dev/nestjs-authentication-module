@@ -26,10 +26,20 @@ export interface PasswordPolicyOptions {
 }
 
 const OPTIONS_ERROR = 'invalid password policy options';
-/** NIST SP 800-63B-4: at least 15 when the password is the only factor, 8 with another factor. */
-const DEFAULT_MIN_LENGTH = 15;
 const MIN_FORBIDDEN_WORD = 4;
 const MAX_LENGTH_FLOOR = 64;
+
+/**
+ * The lengths `checkPassword` applies when the options leave them out, in code points after NFKC:
+ * use them in messages and hints instead of repeating the numbers. 15 is the NIST SP 800-63B-4
+ * minimum for a password as the only factor; behind a second factor 8 is enough.
+ */
+export const DEFAULT_PASSWORD_POLICY: Readonly<{
+  /** Shortest accepted password. */
+  minLength: number;
+  /** Longest accepted password. */
+  maxLength: number;
+}> = Object.freeze({ minLength: 15, maxLength: MAX_LENGTH_FLOOR });
 const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set([
   'minLength',
   'maxLength',
@@ -61,8 +71,8 @@ function resolve(options: unknown): ResolvedPolicy {
   const input = options === undefined ? {} : options;
   if (typeof input !== 'object' || input === null || isArray(input, fail)) return fail();
   const o = readOwnOptions(input, OPTION_KEYS, fail);
-  const minLength = intOption(o.minLength, DEFAULT_MIN_LENGTH, 1);
-  const maxLength = intOption(o.maxLength, MAX_LENGTH_FLOOR, MAX_LENGTH_FLOOR);
+  const minLength = intOption(o.minLength, DEFAULT_PASSWORD_POLICY.minLength, 1);
+  const maxLength = intOption(o.maxLength, DEFAULT_PASSWORD_POLICY.maxLength, MAX_LENGTH_FLOOR);
   if (maxLength > MAX_PASSWORD_BYTES) return fail();
   if (maxLength < minLength) return fail();
 

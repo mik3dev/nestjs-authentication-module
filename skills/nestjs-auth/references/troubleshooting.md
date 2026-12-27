@@ -159,7 +159,8 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 
 ## 9. Unexpected 401 / 403 (no message, by design)
 
-401 checklist:
+401 checklist (over HTTP, `WWW-Authenticate` with `error="invalid_token"` means that a token arrived and
+was refused; without it no token was found, so start at 1 and 2):
 
 1. Route should be open? Add `@Public()` (and no per-route guard, which ignores it).
 2. Token sent where the extractors look (`Authorization: Bearer <jwt>`, or the cookie / handshake you

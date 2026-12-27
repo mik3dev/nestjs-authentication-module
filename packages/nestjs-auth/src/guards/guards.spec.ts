@@ -51,7 +51,7 @@ const context = (req: Request, target: StubTarget = {}) =>
     getType: () => 'http',
     getHandler: () => target.handler ?? noop,
     getClass: () => target.cls ?? NoMeta,
-    switchToHttp: () => ({ getRequest: () => req }),
+    switchToHttp: () => ({ getRequest: () => req, getResponse: () => undefined }),
   }) as unknown as ExecutionContext;
 
 const wsContext = (

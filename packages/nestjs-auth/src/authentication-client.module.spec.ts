@@ -28,7 +28,7 @@ const context = (req: object) =>
     getType: () => 'http',
     getHandler: () => () => undefined,
     getClass: () => Object,
-    switchToHttp: () => ({ getRequest: () => req }),
+    switchToHttp: () => ({ getRequest: () => req, getResponse: () => undefined }),
   }) as never;
 const compile = (dynamicModule: object) =>
   Test.createTestingModule({ imports: [dynamicModule as never] }).compile();

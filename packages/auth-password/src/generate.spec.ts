@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EFF_LARGE_WORDLIST } from './eff-wordlist';
 import { generatePassphrase, generatePassword } from './generate';
-import { checkPassword } from './policy';
+import { checkPassword, DEFAULT_PASSWORD_POLICY } from './policy';
 
 const DEFAULT_ALPHABET = /^[A-Za-z0-9]+$/;
 const PASSWORD_ERROR = 'invalid password generator options';
@@ -301,4 +301,14 @@ describe('generator properties over random options', () => {
       }
     }
   });
+});
+
+// The README and the TSDoc of `words` say this: 6 words always pass, 7 or more may be too long.
+it('6 words and a one-character separator always fit the default policy; 7 may not', () => {
+  const lengths = EFF_LARGE_WORDLIST.map(w => w.length);
+  const longest = (words: number) => words * Math.max(...lengths) + (words - 1);
+  const { minLength, maxLength } = DEFAULT_PASSWORD_POLICY;
+  expect(longest(6)).toBeLessThanOrEqual(maxLength);
+  expect(6 * Math.min(...lengths) + 5).toBeGreaterThanOrEqual(minLength);
+  expect(longest(7)).toBeGreaterThan(maxLength);
 });

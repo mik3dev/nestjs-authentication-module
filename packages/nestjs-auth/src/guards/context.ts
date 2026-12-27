@@ -8,6 +8,8 @@ export interface AuthTarget {
   setUser(user: unknown): void;
   /** socket.io handshakes always get the CSRF origin check. */
   csrfAlwaysCheck: boolean;
+  /** Sets `WWW-Authenticate` on the response of a 401. Only plain HTTP has one of its own. */
+  challenge?(value: string): void;
 }
 
 type Bag = Record<string, unknown>;
@@ -52,15 +54,31 @@ function graphqlRequest(context: ExecutionContext): Bag | undefined {
   return isObject(req) ? req : undefined;
 }
 
+/** Express's response and Fastify's reply both have these two methods. */
+interface HeaderResponse {
+  header(name: string, value: string): unknown;
+  getHeader(name: string): unknown;
+}
+
+/** Keeps a challenge that the app has set itself, for example in `validateUser` (step-up). */
+function setChallenge(response: unknown, value: string): void {
+  const { header, getHeader } = (response ?? {}) as Partial<HeaderResponse>;
+  if (typeof header !== 'function' || typeof getHeader !== 'function') return;
+  if (getHeader.call(response, 'WWW-Authenticate') !== undefined) return;
+  header.call(response, 'WWW-Authenticate', value);
+}
+
 /** Resolves the request and user slot for http, graphql and ws; other types are unsupported. */
 export function resolveTarget(context: ExecutionContext): AuthTarget | undefined {
   switch (context.getType<string>()) {
     case 'http': {
-      const request = context.switchToHttp().getRequest<Bag>();
+      const http = context.switchToHttp();
+      const request = http.getRequest<Bag>();
       return {
         kind: 'http',
         request,
         csrfAlwaysCheck: false,
+        challenge: value => setChallenge(http.getResponse(), value),
         setUser: (user) => {
           request.user = user;
         },

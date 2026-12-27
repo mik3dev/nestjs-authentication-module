@@ -24,7 +24,25 @@ export function extractorSet(configured?: TokenExtractor[]): ExtractorSet {
     : { http: [fromBearerHeader], ws: [fromSocketIoHandshake] };
 }
 
-/** Extracts, verifies and claim-checks one kind of token. Internal: built by the modules. */
+/** A token found in a request, and the extractor that found it. */
+export interface ExtractedToken {
+  token: string;
+  extractor: TokenExtractor;
+}
+
+/** The first string an extractor returns, or `undefined` when the request brings no token. */
+export function extractToken(
+  request: unknown,
+  extractors: readonly TokenExtractor[],
+): ExtractedToken | undefined {
+  for (const extractor of extractors) {
+    const token = extractor(request);
+    if (typeof token === 'string') return { token, extractor };
+  }
+  return undefined;
+}
+
+/** Verifies and claim-checks one kind of token. Internal: built by the modules. */
 export class TokenVerifier {
   private lastResolutionLogAt = Number.NEGATIVE_INFINITY;
   private lastRevocationLogAt = Number.NEGATIVE_INFINITY;
@@ -38,25 +56,8 @@ export class TokenVerifier {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  /**
-   * The validated payload and the extractor that found the token (first string wins).
-   * Every failure is the same `UnauthorizedException('Unauthorized')`.
-   */
-  async verify(
-    request: unknown,
-    extractors: readonly TokenExtractor[],
-  ): Promise<{ payload: JwtPayload; extractor: TokenExtractor }> {
-    let token: string | undefined;
-    let extractor: TokenExtractor | undefined;
-    for (const candidate of extractors) {
-      const found = candidate(request);
-      if (typeof found === 'string') {
-        token = found;
-        extractor = candidate;
-        break;
-      }
-    }
-    if (token === undefined || extractor === undefined) throw unauthorized();
+  /** The validated payload. Every failure is the same `UnauthorizedException('Unauthorized')`. */
+  async verify(token: string): Promise<JwtPayload> {
     let payload: Record<string, unknown>;
     try {
       payload = await verifyJwt(token, this.resolver, this.options);
@@ -67,7 +68,7 @@ export class TokenVerifier {
     }
     const checked = assertRequiredClaims(payload, this.rule);
     await this.assertNotRevoked(checked);
-    return { payload: checked, extractor };
+    return checked;
   }
 
   /** Denylist check by `jti`; skipped without a store or a `jti` (generic mode). Fails closed. */

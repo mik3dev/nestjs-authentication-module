@@ -1,5 +1,6 @@
 import {
   checkPassword,
+  DEFAULT_PASSWORD_POLICY,
   generatePassphrase,
   generatePassword,
   type PassphraseGeneratorOptions,
@@ -50,11 +51,24 @@ export class PasswordService {
   readonly #hasher: PasswordHasher;
   readonly #policy: PasswordPolicyOptions;
 
+  /** The lengths `check` applies, defaults included: for messages and hints. Frozen. */
+  readonly policy: Readonly<{
+    /** Shortest accepted password, in code points after NFKC. */
+    minLength: number;
+    /** Longest accepted password, in code points after NFKC. */
+    maxLength: number;
+  }>;
+
   /** Built by `PasswordModule`; not meant to be constructed by apps (bad input throws). */
   constructor(hasher: PasswordHasher, policy: PasswordPolicyOptions) {
     if (!isValidInput(hasher, policy)) throw new Error(SERVICE_ERROR);
     this.#hasher = hasher;
     this.#policy = policy;
+    const { minLength, maxLength } = DEFAULT_PASSWORD_POLICY;
+    this.policy = Object.freeze({
+      minLength: policy.minLength ?? minLength,
+      maxLength: policy.maxLength ?? maxLength,
+    });
   }
 
   /** Hashes a password into a PHC string; see `PasswordHasher.hash`. */
@@ -84,7 +98,10 @@ export class PasswordService {
 
   /**
    * Login path: verify, and when ok and the hash needs rehashing, a fresh hash for the app to
-   * store. Never runs `verifyDummy` (the unknown-user timing path is the app's).
+   * store. Store it only if the stored hash is still `hash` (`UPDATE ... WHERE password_hash = ?`)
+   * and refuse the login otherwise: a password change that landed meanwhile would be undone, and
+   * the old password would work again. Never runs `verifyDummy` (the unknown-user timing path is
+   * the app's).
    */
   async verifyAndRehash(hash: string, password: string): Promise<VerifyAndRehashResult> {
     if (!(await this.#hasher.verify(hash, password))) return { ok: false };

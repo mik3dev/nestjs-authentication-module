@@ -1,13 +1,15 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Body,
   Controller,
   Get,
   HttpCode,
+  HttpException,
   Logger,
   Module,
   Post,
+  UnauthorizedException,
   UseGuards,
   type INestApplication,
 } from '@nestjs/common';
@@ -195,6 +197,158 @@ describe('issuer application', () => {
     const res = await request(app.getHttpServer()).get('/.well-known/jwks.json').expect(200);
     expect(res.headers['cache-control']).toBe('public, max-age=300');
     expect(res.body.keys).toHaveLength(1);
+  });
+});
+
+// RFC 6750 section 3: the header is a MUST, and `Bearer` needs at least one parameter. An error code
+// is only for a request that brought a token.
+describe('WWW-Authenticate', () => {
+  const NO_TOKEN = 'Bearer realm="api"';
+  const BAD_TOKEN = 'Bearer realm="api", error="invalid_token"';
+
+  @Controller('challenge')
+  class ChallengeController {
+    @Get()
+    read() {
+      return {};
+    }
+
+    @Post()
+    write() {
+      return {};
+    }
+
+    @Get('admin')
+    @Roles('admin')
+    admin() {
+      return {};
+    }
+
+    @Public()
+    @Get('per-route')
+    @UseGuards(JwtAuthGuard)
+    perRoute() {
+      return {};
+    }
+  }
+
+  let app: INestApplication;
+  let auth: AuthenticationService;
+  let deny: (response: { header(name: string, value: string): unknown }) => unknown;
+  const session = async () => (await auth.issueSession('u1', { amr: ['pwd'] })).accessToken;
+  const get = (path = '/challenge') => request(app.getHttpServer()).get(path);
+
+  beforeAll(async () => {
+    @Module({
+      imports: [
+        AuthenticationModule.register({
+          ...serverOptions,
+          extractors: [
+            fromBearerHeader,
+            fromCookie('access_token', { csrf: true, allowedOrigins: ['https://app.test'] }),
+          ],
+          validateUser: (_payload, context) =>
+            deny(context.switchToHttp().getResponse()) as boolean,
+        }),
+      ],
+      controllers: [ChallengeController],
+    })
+    class ChallengeApp {}
+    app = await start(ChallengeApp);
+    auth = app.get(AuthenticationService);
+  });
+  beforeEach(() => {
+    deny = () => true;
+  });
+  afterAll(() => app.close());
+
+  it.each(['/challenge', '/challenge/per-route'])('%s: no token gets no error code', async path => {
+    const res = await get(path).expect(401);
+    expect(res.headers['www-authenticate']).toBe(NO_TOKEN);
+    expect(res.body).toMatchObject({ statusCode: 401, message: 'Unauthorized' });
+  });
+
+  it.each(['/challenge', '/challenge/per-route'])(
+    '%s: a refused token is invalid_token',
+    async path => {
+      const res = await get(path).auth('not-a-jwt', { type: 'bearer' }).expect(401);
+      expect(res.headers['www-authenticate']).toBe(BAD_TOKEN);
+      expect(res.body).toMatchObject({ statusCode: 401, message: 'Unauthorized' });
+    },
+  );
+
+  it('a refused cookie token is invalid_token too', async () => {
+    const res = await get().set('Cookie', 'access_token=not-a-jwt').expect(401);
+    expect(res.headers['www-authenticate']).toBe(BAD_TOKEN);
+  });
+
+  it('validateUser saying no, or throwing its own 401, is invalid_token', async () => {
+    const token = await session();
+    deny = () => false;
+    const refused = await get().auth(token, { type: 'bearer' }).expect(401);
+    expect(refused.headers['www-authenticate']).toBe(BAD_TOKEN);
+    for (const error of [new UnauthorizedException('banned'), new HttpException('banned', 401)]) {
+      deny = () => {
+        throw error;
+      };
+      const thrown = await get().auth(token, { type: 'bearer' }).expect(401);
+      expect(thrown.headers['www-authenticate']).toBe(BAD_TOKEN);
+    }
+  });
+
+  it('keeps a challenge that the app has set itself', async () => {
+    const stepUp = 'Bearer error="insufficient_user_authentication", acr_values="mfa"';
+    deny = response => {
+      response.header('WWW-Authenticate', stepUp);
+      return false;
+    };
+    const res = await get()
+      .auth(await session(), { type: 'bearer' })
+      .expect(401);
+    expect(res.headers['www-authenticate']).toBe(stepUp);
+  });
+
+  it('is not sent with a 200, a 403 or a 500', async () => {
+    const token = await session();
+    const ok = await get().auth(token, { type: 'bearer' }).expect(200);
+    const role = await get('/challenge/admin').auth(token, { type: 'bearer' }).expect(403);
+    const csrf = await request(app.getHttpServer())
+      .post('/challenge')
+      .set('Cookie', `access_token=${token}`)
+      .expect(403);
+    deny = () => {
+      throw new Error('user store down');
+    };
+    const failed = await get().auth(token, { type: 'bearer' }).expect(500);
+    for (const res of [ok, role, csrf, failed]) {
+      expect(res.headers).not.toHaveProperty('www-authenticate');
+    }
+  });
+});
+
+describe('JWKS route during a key store outage', () => {
+  it('the 500 is not cacheable, and the next answer is', async () => {
+    const store = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+    const read = vi.spyOn(store, 'getVerificationKeys');
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    @Module({
+      imports: [
+        AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore: store }),
+      ],
+    })
+    class OutageApp {}
+    const app = await start(OutageApp);
+    try {
+      read.mockRejectedValueOnce(new Error('store down'));
+      const down = await request(app.getHttpServer()).get('/.well-known/jwks.json').expect(500);
+      expect(down.headers['cache-control']).toBe('no-store');
+      const up = await request(app.getHttpServer()).get('/.well-known/jwks.json').expect(200);
+      expect(up.headers['cache-control']).toBe('public, max-age=300');
+    } finally {
+      error.mockRestore();
+      await app.close();
+    }
   });
 });
 
