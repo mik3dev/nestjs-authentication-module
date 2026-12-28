@@ -1,7 +1,20 @@
-/** What a refresh token's session carries across rotations. */
+/**
+ * What a refresh token's session carries across rotations.
+ *
+ * Store it whole, as one JSON value: a later minor version may add fields. `clientId`, `audience` and
+ * `loginId` are required keys so that a store that rebuilds the session field by field does not
+ * compile without them: a lost `audience` would turn a token for another API into one for the
+ * issuer's own. When read, `null` or a missing key means not given.
+ */
 export interface SessionData {
   /** The `sub` of the session. */
   subject: string;
+  /** The client the session was issued to: claim `client_id`. */
+  clientId: string | undefined;
+  /** The `aud` of its access tokens, only when `issueSession` was given one. */
+  audience: string | undefined;
+  /** The login it belongs to: claim `sid`. */
+  loginId: string | undefined;
   /** Authentication methods (RFC 8176). */
   amr: string[];
   /** Original authentication time, epoch seconds. */
@@ -31,12 +44,12 @@ export interface RefreshTokenRecord {
   session: SessionData;
 }
 
-/** Outcome of `RefreshTokenStore.consume`. */
+/** Answer of `RefreshTokenStore.find` and `RefreshTokenStore.consume`. */
 export type ConsumeResult =
   | {
-      /** The token was valid and is now consumed. */
+      /** The token is valid; after `consume`, it is now used. */
       status: 'ok';
-      /** The consumed token's record. */
+      /** The token's record. */
       record: RefreshTokenRecord;
     }
   /** The token was already consumed: a replay. The caller should revoke `familyId`. */
@@ -47,6 +60,12 @@ export type ConsumeResult =
       familyId: string;
       /** The session's subject, only used to report the reuse in `onAuthEvent`. */
       subject?: string;
+      /**
+       * `SessionData.clientId` of the used token, so keep it when the token is used. With it, a used
+       * token presented by another client does not end the session of its owner. Not given
+       * (`undefined`, `null`, empty) always counts as a replay.
+       */
+      clientId: string | undefined;
     }
   | {
       /** Unknown, expired or revoked-family token. */
@@ -59,6 +78,13 @@ export type ConsumeResult =
 export interface RefreshTokenStore {
   /** Stores a record. Saving into an already revoked family yields a token that consumes as `invalid`. */
   save(record: RefreshTokenRecord): Promise<void>;
+  /**
+   * What `consume` would answer now, without changing anything, not even the time of last use. It is
+   * how `refreshSession` checks the client before it uses the token up. It must see
+   * what `consume` sees (the primary, used tokens included): a token that it misses is compared only
+   * after `consume`, when another client has already used it up.
+   */
+  find(tokenHash: string, now: number): Promise<ConsumeResult>;
   /**
    * Marks `tokenHash` consumed and returns it. MUST be atomic per `tokenHash`: of any number of
    * concurrent calls for one hash, exactly one gets `ok` and the others get `reused`.
@@ -81,6 +107,7 @@ export interface RefreshTokenStore {
 interface ConsumedMarker {
   readonly familyId: string;
   readonly subject: string;
+  readonly clientId: string | undefined;
   readonly expiresAt: number;
   readonly familyExpiresAt?: number;
   /** `now` of the latest consume of this token (ok or reused). */
@@ -96,7 +123,8 @@ function isMarker(entry: Entry): entry is ConsumedMarker {
 
 function toMarker(record: RefreshTokenRecord, consumedAt: number): ConsumedMarker {
   const { familyId, expiresAt, familyExpiresAt } = record;
-  const base = { familyId, subject: record.session.subject, expiresAt, consumedAt };
+  const { subject, clientId } = record.session;
+  const base = { familyId, subject, clientId, expiresAt, consumedAt };
   return familyExpiresAt === undefined ? base : { ...base, familyExpiresAt };
 }
 
@@ -164,21 +192,37 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     this.tokens.set(record.tokenHash, structuredClone(record));
   }
 
+  async find(tokenHash: string, now: number): Promise<ConsumeResult> {
+    return this.look(tokenHash, now);
+  }
+
   async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
+    if (Number.isFinite(now)) this.latestNow = Math.max(this.latestNow, now);
+    this.prune(now);
+    const result = this.look(tokenHash, now);
+    const entry = this.tokens.get(tokenHash);
+    if (entry !== undefined && result.status !== 'invalid') {
+      this.tokens.set(
+        tokenHash,
+        isMarker(entry)
+          ? { ...entry, consumedAt: Math.max(entry.consumedAt, now) }
+          : toMarker(entry, now),
+      );
+    }
+    return result;
+  }
+
+  /** The answer for a token as it is now. Synchronous, so `consume` stays atomic. */
+  private look(tokenHash: string, now: number): ConsumeResult {
     // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
     if (!Number.isFinite(now)) return { status: 'invalid' };
-    this.latestNow = Math.max(this.latestNow, now);
-    this.prune(now);
     const entry = this.tokens.get(tokenHash);
     // Expiry is checked per entry: a prune may not have run since the token expired.
     if (entry === undefined || now >= entry.expiresAt) return { status: 'invalid' };
     if (this.revokedFamilies.has(entry.familyId)) return { status: 'invalid' };
-    if (isMarker(entry)) {
-      this.tokens.set(tokenHash, { ...entry, consumedAt: Math.max(entry.consumedAt, now) });
-      return { status: 'reused', familyId: entry.familyId, subject: entry.subject };
-    }
-    this.tokens.set(tokenHash, toMarker(entry, now));
-    return { status: 'ok', record: structuredClone(entry) };
+    if (!isMarker(entry)) return { status: 'ok', record: structuredClone(entry) };
+    const { familyId, subject, clientId } = entry;
+    return { status: 'reused', familyId, subject, clientId };
   }
 
   async revokeFamily(familyId: string): Promise<void> {

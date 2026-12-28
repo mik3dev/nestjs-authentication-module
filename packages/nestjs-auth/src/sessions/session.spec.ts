@@ -158,18 +158,15 @@ describe('toSessionData', () => {
     expect(data.roles).toEqual(['admin']);
   });
 
-  it('reserved and __proto__ claims are stripped and Object.prototype is untouched', () => {
+  it('a __proto__ claim is stripped and Object.prototype is untouched', () => {
     const claims = JSON.parse(
       '{"__proto__": {"polluted": true}, "tenant": "t1", "constructor": "c"}',
     ) as Record<string, unknown>;
-    for (const name of RESERVED_CLAIMS) claims[name] = 'evil';
-
     const data = toSessionData('u1', { amr: ['pwd'], claims }, NOW);
     expect(data.claims).toEqual({ tenant: 't1', constructor: 'c' });
     expect(Object.hasOwn(data.claims, '__proto__')).toBe(false);
     expect(Object.getPrototypeOf(data.claims)).toBe(Object.prototype);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-    for (const name of RESERVED_CLAIMS) expect(data.claims).not.toHaveProperty(name);
   });
 
   it('accepts a null-prototype claims object', () => {
@@ -178,7 +175,7 @@ describe('toSessionData', () => {
   });
 
   it('reserves the claims the service sets and the names kept for later', () => {
-    expect([...RESERVED_CLAIMS].sort()).toEqual(
+    expect([...RESERVED_CLAIMS.keys()].sort()).toEqual(
       [
         'iss',
         'aud',
@@ -215,6 +212,13 @@ describe('accessTokenClaims', () => {
       amr: ['pwd'],
       auth_time: 1,
     });
+  });
+
+  it('drops every reserved name a stored session may still carry, without an error', () => {
+    const stored: Record<string, unknown> = { tenant: 't1' };
+    for (const name of RESERVED_CLAIMS.keys()) stored[name] = 'evil';
+    const claims = JSON.parse(JSON.stringify(accessTokenClaims(session(stored)))) as object;
+    expect(claims).toEqual({ tenant: 't1', sub: 'u1', amr: ['pwd'], auth_time: 1 });
   });
 
   it('treats missing claims as none and rejects non-object claims', () => {

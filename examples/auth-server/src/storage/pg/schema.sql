@@ -20,6 +20,10 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
   session           json,             -- (json, not jsonb: keeps \u0000 in claims) cleared on consume (the row becomes a slim marker)
   consumed_at       double precision
 );
+-- Kept when the token is used, unlike the session: refresh checks the client of a used token too.
+-- ALTER, not a line above, so that a table made by an older version gets it as well. It locks the
+-- table for a moment at every boot: a busy app runs it once, as a migration.
+ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS client_id text;
 CREATE INDEX IF NOT EXISTS refresh_tokens_subject_idx ON refresh_tokens (subject);
 -- revokeFamily and the tombstone cleanup below look rows up by family.
 CREATE INDEX IF NOT EXISTS refresh_tokens_family_idx ON refresh_tokens (family_id);

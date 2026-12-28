@@ -185,6 +185,10 @@ export interface JwtPayload {
   scope?: string;
   /** Roles of the subject */
   roles?: string[];
+  /** The client the token was issued to (RFC 9068) */
+  client_id?: string;
+  /** The login the token belongs to, shared by the apps of a single sign-on */
+  sid?: string;
   /** Additional custom claims can be added as needed */
   [key: string]: unknown;
 }

@@ -44,13 +44,46 @@ describe.skipIf(!process.env.DATABASE_URL)('Postgres stores', () => {
       tokenHash: 'h',
       familyId: 'f',
       expiresAt: 2_000,
-      session: { subject: 's', amr: [], authTimeSec: 1, claims: {} },
+      session: {
+        subject: 's',
+        clientId: 'app-1',
+        audience: undefined,
+        loginId: undefined,
+        amr: [],
+        authTimeSec: 1,
+        claims: {},
+      },
     });
     await store.consume('h', 1_000);
     const { rows } = await pool.query('SELECT session, consumed_at FROM refresh_tokens WHERE token_hash = $1', ['h']);
     expect(rows[0].session).toBeNull();
     expect(Number(rows[0].consumed_at)).toBe(1_000);
-    // The subject outlives the session: it names the user in the `refresh.reused` event.
-    expect(await store.consume('h', 1_500)).toEqual({ status: 'reused', familyId: 'f', subject: 's' });
+    // The subject and the client outlive the session: the event names the user, refresh checks the client.
+    const reused = { status: 'reused', familyId: 'f', subject: 's', clientId: 'app-1' };
+    expect(await store.consume('h', 1_500)).toEqual(reused);
+    // A look does not count as a use.
+    expect(await store.find('h', 1_800)).toEqual(reused);
+    const after = await pool.query('SELECT consumed_at FROM refresh_tokens WHERE token_hash = $1', ['h']);
+    expect(after.rows[0].consumed_at).toBe(1_500);
+  });
+
+  it('migrate adds client_id to a table made by an older version, and keeps its tokens', async () => {
+    const pool = await freshPool();
+    await pool.query('ALTER TABLE refresh_tokens DROP COLUMN client_id');
+    const session = JSON.stringify({ subject: 's', amr: ['pwd'], authTimeSec: 1, claims: {} });
+    await pool.query(
+      `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at, session, consumed_at)
+       VALUES ('live', 'f1', 's', 2000, $1, NULL), ('used', 'f2', 's', 2000, NULL, 500)`,
+      [session],
+    );
+    await migrate(pool);
+    const store = new PgRefreshTokenStore(pool);
+    expect(await store.consume('live', 1_000)).toMatchObject({ status: 'ok', record: { familyId: 'f1' } });
+    expect(await store.consume('used', 1_000)).toEqual({
+      status: 'reused',
+      familyId: 'f2',
+      subject: 's',
+      clientId: undefined,
+    });
   });
 });

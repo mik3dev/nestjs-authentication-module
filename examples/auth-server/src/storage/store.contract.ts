@@ -13,7 +13,16 @@ const record = (over: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord => {
     familyId: `family-${counter}-${Math.random().toString(16).slice(2)}`,
     expiresAt: T0 + TTL,
     familyExpiresAt: T0 + 2 * TTL,
-    session: { subject: 'user-1', amr: ['pwd'], authTimeSec: T0 / 1000, roles: ['admin'], claims: { a: 1 } },
+    session: {
+      subject: 'user-1',
+      clientId: 'app-1',
+      audience: 'https://api-1',
+      loginId: 'login-1',
+      amr: ['pwd'],
+      authTimeSec: T0 / 1000,
+      roles: ['admin'],
+      claims: { a: 1 },
+    },
     ...over,
   };
 };
@@ -26,7 +35,50 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       const rec = record();
       await store.save(rec);
       expect(await store.consume(rec.tokenHash, T0)).toEqual({ status: 'ok', record: rec });
-      expect(await store.consume(rec.tokenHash, T0 + 1)).toMatchObject({ status: 'reused', familyId: rec.familyId });
+      expect(await store.consume(rec.tokenHash, T0 + 1)).toEqual({
+        status: 'reused',
+        familyId: rec.familyId,
+        subject: 'user-1',
+        clientId: 'app-1',
+      });
+    });
+
+    it('a used token of a session without a client brings back none', async () => {
+      const store = await make();
+      const base = record();
+      const session = { ...base.session, clientId: undefined, audience: undefined, loginId: undefined };
+      await store.save({ ...base, session });
+      expect(await store.consume(base.tokenHash, T0)).toEqual({ status: 'ok', record: { ...base, session } });
+      const used = await store.consume(base.tokenHash, T0 + 1);
+      expect(used).toMatchObject({ status: 'reused' });
+      expect((used as { clientId?: unknown }).clientId).toBeUndefined();
+    });
+
+    it('find answers what consume would, in every state, and changes nothing', async () => {
+      const store = await make();
+      const [live, used, expired, usedExpired, revoked, usedRevoked] = Array.from({ length: 6 }, () => record());
+      for (const rec of [live, used, expired, usedExpired, revoked, usedRevoked]) await store.save(rec!);
+      for (const rec of [used, usedExpired, usedRevoked]) await store.consume(rec!.tokenHash, T0);
+      await store.revokeFamily(revoked!.familyId);
+      await store.revokeFamily(usedRevoked!.familyId);
+      const states: Array<[string, number, string]> = [
+        [live!.tokenHash, Number.NaN, 'invalid'],
+        [live!.tokenHash, Number.POSITIVE_INFINITY, 'invalid'],
+        [live!.tokenHash, Number.NEGATIVE_INFINITY, 'invalid'],
+        [live!.tokenHash, T0 + 1, 'ok'],
+        [used!.tokenHash, T0 + 1, 'reused'],
+        [revoked!.tokenHash, T0 + 1, 'invalid'],
+        [usedRevoked!.tokenHash, T0 + 1, 'invalid'],
+        ['nope', T0 + 1, 'invalid'],
+        [expired!.tokenHash, expired!.expiresAt, 'invalid'],
+        [usedExpired!.tokenHash, usedExpired!.expiresAt, 'invalid'],
+      ];
+      for (const [hash, now, status] of states) {
+        const found = [await store.find(hash, now), await store.find(hash, now)];
+        const consumed = await store.consume(hash, now);
+        expect(consumed.status).toBe(status);
+        expect(found).toEqual([consumed, consumed]);
+      }
     });
 
     it('keeps familyExpiresAt undefined when the record has none', async () => {

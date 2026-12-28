@@ -1,12 +1,30 @@
 import type { ConsumeResult, RefreshTokenRecord, RefreshTokenStore, SessionData } from '@mik3dev/nestjs-auth';
 import type { Pool } from 'pg';
 
-type ConsumedRow = {
+type LiveRow = {
   family_id: string;
   expires_at: number;
   family_expires_at: number | null;
   session: SessionData;
 };
+type UsedRow = { family_id: string; subject: string; client_id: string | null };
+
+const ok = (tokenHash: string, row: LiveRow): ConsumeResult => ({
+  status: 'ok',
+  record: {
+    tokenHash,
+    familyId: row.family_id,
+    expiresAt: row.expires_at,
+    ...(row.family_expires_at === null ? {} : { familyExpiresAt: row.family_expires_at }),
+    session: row.session,
+  },
+});
+const reused = (row: UsedRow): ConsumeResult => ({
+  status: 'reused',
+  familyId: row.family_id,
+  subject: row.subject,
+  clientId: row.client_id ?? undefined,
+});
 
 const NOT_REVOKED = 'NOT EXISTS (SELECT 1 FROM revoked_families r WHERE r.family_id = t.family_id)';
 
@@ -21,12 +39,13 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     // Re-saving an existing hash must not reset its consumed state. A revoked family stores the row
     // too: it consumes as invalid (see consume).
     await this.pool.query(
-      `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at, family_expires_at, session)
-       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (token_hash) DO NOTHING`,
+      `INSERT INTO refresh_tokens (token_hash, family_id, subject, client_id, expires_at, family_expires_at, session)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (token_hash) DO NOTHING`,
       [
         record.tokenHash,
         record.familyId,
         record.session.subject,
+        record.session.clientId ?? null,
         record.expiresAt,
         record.familyExpiresAt === undefined ? null : record.familyExpiresAt,
         JSON.stringify(record.session),
@@ -34,11 +53,23 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     );
   }
 
+  async find(tokenHash: string, now: number): Promise<ConsumeResult> {
+    if (!Number.isFinite(now)) return { status: 'invalid' };
+    const { rows } = await this.pool.query<LiveRow & UsedRow & { consumed_at: number | null }>(
+      `SELECT t.family_id, t.subject, t.client_id, t.expires_at, t.family_expires_at, t.session, t.consumed_at
+         FROM refresh_tokens t WHERE t.token_hash = $1 AND t.expires_at > $2 AND ${NOT_REVOKED}`,
+      [tokenHash, now],
+    );
+    const row = rows[0];
+    if (row === undefined) return { status: 'invalid' };
+    return row.consumed_at === null ? ok(tokenHash, row) : reused(row);
+  }
+
   async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
     // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
     if (!Number.isFinite(now)) return { status: 'invalid' };
     // `o` is the pre-update row: RETURNING gives the session while the stored one is cleared (slim marker).
-    const consumed = await this.pool.query<ConsumedRow>(
+    const consumed = await this.pool.query<LiveRow>(
       `UPDATE refresh_tokens t SET consumed_at = $2, session = NULL
          FROM refresh_tokens o
         WHERE t.token_hash = $1 AND o.token_hash = t.token_hash
@@ -47,29 +78,16 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
       [tokenHash, now],
     );
     const row = consumed.rows[0];
-    if (row) {
-      return {
-        status: 'ok',
-        record: {
-          tokenHash,
-          familyId: row.family_id,
-          expiresAt: row.expires_at,
-          ...(row.family_expires_at === null ? {} : { familyExpiresAt: row.family_expires_at }),
-          session: row.session,
-        },
-      };
-    }
+    if (row) return ok(tokenHash, row);
     // Already consumed (and still live, family not revoked) = a replay; anything else is invalid.
-    const reused = await this.pool.query<{ family_id: string; subject: string }>(
+    const used = await this.pool.query<UsedRow>(
       `UPDATE refresh_tokens t SET consumed_at = GREATEST(consumed_at, $2)
         WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND t.expires_at > $2 AND ${NOT_REVOKED}
-        RETURNING t.family_id, t.subject`,
+        RETURNING t.family_id, t.subject, t.client_id`,
       [tokenHash, now],
     );
-    const replay = reused.rows[0];
-    return replay
-      ? { status: 'reused', familyId: replay.family_id, subject: replay.subject }
-      : { status: 'invalid' };
+    const replay = used.rows[0];
+    return replay ? reused(replay) : { status: 'invalid' };
   }
 
   async revokeFamily(familyId: string): Promise<void> {

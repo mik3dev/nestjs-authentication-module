@@ -37,6 +37,9 @@ Change the import path, then check the breaking changes:
 Breaking changes since `1.0.0-alpha.4`:
 
 - **An outage is a 503, not a 401.** When a guard cannot read the keys (the key store throws, the JWKS was never fetched) or the `revocationStore`, it cannot tell whether the token is good. It still refuses the request, now with `503 Service Unavailable` and no `WWW-Authenticate`, so that clients keep the token and retry instead of sending the user to log in. A client or proxy that expected 401 there should treat 503 as temporary.
+- **A `RefreshTokenStore` of your own has to change** (see [Stores](#stores)): add `find`, return `clientId` with `status: 'reused'`, and keep the whole `session`, which has three new fields. TypeScript points at each place; a store without `find` fails boot. Sessions already stored keep working, as long as the app does not start to pass `clientId` for them. With several instances, upgrade all of them before you use `clientId`, `audience` or `loginId`: an older one that refreshes such a session ignores all three.
+- **A reserved name in `claims` throws** (`claim "sid" is reserved: use the loginId option`) instead of being dropped. An app that spreads a whole user object there (`claims: { ...user }`) has to pick the fields it wants.
+- `client_id` and `sid`, reserved without a way to set them since `1.0.0-alpha.4`, now have one: the `clientId` and `loginId` options. Sessions that still carry them inside `claims` are not migrated: once you pass `clientId`, those users log in again.
 
 Breaking changes since `1.0.0-alpha.3`:
 
@@ -139,7 +142,7 @@ export class AuthController {
   async login(/* @Body() credentials */) {
     const user = { id: '42' }; // after verifying the user's credentials
     return this.auth.issueSession(user.id, { amr: ['pwd'] });
-    // { accessToken, refreshToken, tokenType: 'Bearer', expiresIn, refreshExpiresIn }
+    // { accessToken, tokenType: 'Bearer', expiresIn, jti, exp, sessionId, refreshToken, refreshExpiresIn }
   }
 
   // Body: { "refresh_token": "<token>" }
@@ -164,15 +167,72 @@ export class AuthController {
 }
 ```
 
-`issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON once reserved names are dropped), otherwise `Error('invalid claims')`. The service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope` and `roles` itself; it does not set `nbf`. Caller values for those are dropped, and so are `nbf`, `token_use`, `sid`, `client_id` and `cnf` (reserved, never set). Invalid input, or an unknown option such as `role`, throws a plain `Error` (a programmer error, not a 401).
+`issueSession(subject, { amr, authTimeSec?, scope?, roles?, clientId?, audience?, loginId?, claims? })`: `amr` (RFC 8176) is required and non-empty; `scope` is a string or a list; `claims` are extra access-token claims and must be JSON values (string, finite number, boolean, null, arrays, plain objects; depth up to 32; at most 4 KiB as UTF-8 JSON), otherwise `Error('invalid claims')`. `clientId`, `audience` and `loginId` are for an issuer with several apps or APIs (see [Several clients and APIs](#several-clients-and-apis)). Only the service sets `iss`, `aud`, `sub`, `exp`, `iat`, `jti`, `amr`, `auth_time`, `scope`, `roles`, `client_id` and `sid`: one of those in `claims` throws, and so do `nbf`, `token_use` and `cnf` (reserved, never set). Invalid input, or an unknown option such as `role`, throws a plain `Error` (a programmer error, not a 401).
 
-Access tokens use RFC 9068's `typ: at+jwt` and `jti`, but not its full claim profile (no `client_id`).
+The result has what you need to keep a record of what was issued: `sessionId` (the same in every refresh, in `onAuthEvent` and in the store, where it is `familyId`), and `jti` and `exp` of the access token, which are what `revokeAccessToken` takes. It also has `scope`, as a string, when there is one. None of them grants anything.
+
+Access tokens follow RFC 9068 (`typ: at+jwt`, `jti`). Its required `client_id` is there when you pass `clientId`.
 
 - **Refresh tokens** are 32 random bytes in base64url (43 chars), single-use, and sliding: each refresh issues a successor that lives `refreshTokenExpiresIn`, capped by `sessionMaxAge` (absolute cap on the whole session, default none). The access token lifetime is also capped by the remaining `sessionMaxAge`, so no access token outlives the session deadline. A refresh with less than 1 s left to the deadline is a 401. Rate-limit the refresh endpoint (the library does not).
-- **Session data is frozen at login** (`amr`, `auth_time`, `scope`, `roles`, `claims`). A refresh re-issues the same data. After a role or password change call `revokeAllSessions(subject)` so users log in again.
+- **Session data is frozen at login** (`amr`, `auth_time`, `scope`, `roles`, `clientId`, `audience`, `loginId`, `claims`). A refresh re-issues the same data. After a role or password change call `revokeAllSessions(subject)` so users log in again.
 - **Strict reuse detection.** Presenting an already-used refresh token revokes the whole session (family) and logs `Refresh token reuse detected` (warn). Two concurrent refreshes with the same token therefore log the user out: the client must serialize refreshes.
-- **Failures.** Every token failure in `refreshSession` (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`) is the same `401 Unauthorized`. Store and key-store errors propagate unchanged (not 401). The signing key is fetched before the token is consumed, so a key-store outage does not burn it; any later failure burns it and the user must log in again.
+- **Failures.** Every token failure in `refreshSession` (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`, presented by another client) is the same `401 Unauthorized`. Store and key-store errors propagate unchanged (not 401). The signing key is fetched before the token is consumed, so a key-store outage does not burn it; any later failure burns it and the user must log in again.
 - `revokeAllSessions(subject)` revokes the sessions that exist at call time; a later login is unaffected.
+
+#### Several clients and APIs
+
+An issuer that serves several apps (clients) or APIs, such as an OAuth 2.1 authorization server, says at login who the session is for:
+
+```typescript
+import { Injectable } from '@nestjs/common';
+import { AuthenticationService } from '@mik3dev/nestjs-auth';
+
+@Injectable()
+export class TokenService {
+  constructor(private readonly auth: AuthenticationService) {}
+
+  // The user is logged in, and your app has checked the client and the audience it asks for.
+  login(userId: string, loginId: string) {
+    return this.auth.issueSession(userId, {
+      amr: ['pwd'],
+      clientId: 'app-1', // claim client_id
+      audience: 'https://api-1.example.com', // claim aud; default: the module's audience
+      loginId, // claim sid: the login that several apps share
+    });
+  }
+
+  // clientId may come straight from the request: anything but the client of the session is a 401
+  refresh(refreshToken: unknown, clientId: unknown) {
+    return this.auth.refreshSession(refreshToken, { clientId });
+  }
+
+  logout(refreshToken: unknown, clientId: unknown) {
+    return this.auth.revokeSession(refreshToken, { clientId });
+  }
+
+  // client_credentials: no user, no refresh token, nothing stored
+  machine(clientId: string) {
+    return this.auth.issueAccessToken(clientId, { clientId, scope: 'reports:read' });
+  }
+}
+```
+
+- **The refresh token is bound to the client.** A session issued with `clientId` needs the same one on every refresh, and a session without one matches only a call without one. On a mismatch the answer is the usual 401, the token is not used up, the session stays alive, and `Refresh refused: client mismatch` is logged at warn (at most once every 30 s, without ids). The comparison is not authentication: when the client has a secret or a key, check it before you call.
+- **A used token** presented by another client does not end the session of its owner. In any other case it is a replay and ends it, as always.
+- **`revokeSession(token)` without the second argument** ends the session for whoever holds the token. With it, a mismatch does nothing.
+- **`audience`** is one value per session. The issuer's own guard accepts only the module's `audience`, so a token for another API is refused there. If the client chooses the audience, check it against your own list first.
+- **`loginId` is not `sessionId`.** A single sign-on login has one `loginId` and one session per app.
+- **`issueAccessToken(subject, options?)`** takes the options of `issueSession`, with `amr` optional: without it the token has no `amr`, and has `auth_time` only if you pass `authTimeSec`. It returns `{ accessToken, tokenType, expiresIn, jti, exp, scope? }`. `sessionMaxAge` does not apply and no event is emitted. If the subject is a client id, make sure that it can never equal a user id.
+
+To end every session of a login or of a client, add a method to your own store. It usually belongs in the same transaction as another change ("disable the client" and "end its sessions"), which only your app can open. With SQL, save `session.clientId` and `session.loginId` in columns, keep them when the token is used, so that a refresh in progress is caught too, and mark the families as revoked:
+
+```sql
+INSERT INTO revoked_families (family_id)
+SELECT DISTINCT family_id FROM refresh_tokens WHERE login_id = $1 -- or client_id = $1
+ON CONFLICT DO NOTHING;
+```
+
+`onAuthEvent` does not see these revocations, and access tokens already issued live until `exp`.
 
 #### Logout window and access-token revocation
 
@@ -197,12 +257,16 @@ The `jti` stays denied until `exp` + 300 s, which covers any `clockToleranceSec`
 
 Both are ports. The library ships in-memory implementations; in production your app provides its own for the database it uses (Redis, SQL):
 
-- `RefreshTokenStore`: `save`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored. `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
+- `RefreshTokenStore`: `save`, `find`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored.
+  - `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
+  - `find` answers what `consume` would, and changes nothing, not even the time of last use. It must see what `consume` sees, so read the primary and include used tokens. With a token that `find` misses, the client is compared only after `consume`: another client still gets a 401, but it has used the token up.
+  - Store `session` whole, as one JSON value: a later minor version may add fields. Columns next to it, for your queries, are fine. If a store loses `session.audience`, a refresh turns a token for another API into one for the module's `audience`.
+  - Keep the client of a used token and return it: `{ status: 'reused', familyId, subject, clientId }`.
 - `TokenRevocationStore`: `revoke(jti, expiresAt)`, `isRevoked(jti, now)`.
 
-`refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. Both stores prune at most once per 60 s (amortized, driven by the clock passed to `consume` / `isRevoked`). A used refresh token leaves a slim marker (family, subject, expiries, use time; no session data) until the later of its expiry and 5 minutes after use. So the memory refresh store holds about refresh TTL ÷ refresh interval markers per active session (e.g. 30 d at a 15 min refresh ≈ 2,900 small markers per user); use a shared store for long TTLs or many users. A revoked session leaves a small tombstone until the family's latest token expiry, or 5 minutes after its latest use if that is later (it covers a successor still being saved). That in-flight grace is a fixed 5 minutes: a successor save stalled longer than that after the consume, on a revoked family, is stored live. Only a family revoked directly on the store, with no known use, keeps its tombstone until a save (or restart). Use a shared store in production.
+`refreshTokenStore` defaults to `MemoryRefreshTokenStore`. There is no revocation store unless you configure one (`MemoryTokenRevocationStore` is exported for that). Both memory stores are **single-process**: with several instances, refresh tokens and revocations are not shared, and restarting loses every session. The module logs a warning at boot when `refreshTokenStore` is defaulted. Both stores prune at most once per 60 s (amortized, driven by the clock passed to `consume` / `isRevoked`). A used refresh token leaves a slim marker (family, subject, client, expiries, use time; no other session data) until the later of its expiry and 5 minutes after use. So the memory refresh store holds about refresh TTL ÷ refresh interval markers per active session (e.g. 30 d at a 15 min refresh ≈ 2,900 small markers per user); use a shared store for long TTLs or many users. A revoked session leaves a small tombstone until the family's latest token expiry, or 5 minutes after its latest use if that is later (it covers a successor still being saved). That in-flight grace is a fixed 5 minutes: a successor save stalled longer than that after the consume, on a revoked family, is stored live. Only a family revoked directly on the store, with no known use, keeps its tombstone until a save (or restart). Use a shared store in production.
 
-For a reference, see the [Postgres stores](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/storage/pg) of the example auth server and the [contract tests](https://github.com/mik3dev/nestjs-authentication-module/blob/main/examples/auth-server/src/storage/store.contract.ts) that any implementation should pass.
+For a reference, see the [Postgres stores](https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/storage/pg) of the example auth server and the [contract tests](https://github.com/mik3dev/nestjs-authentication-module/blob/main/examples/auth-server/src/storage/store.contract.ts) that any implementation should pass. Copy and run them: the compiler does not see a store in plain JavaScript or behind a cast, and a lost `audience` gives no error.
 
 #### Audit events
 
@@ -806,8 +870,8 @@ Error messages name the offending option and never include key material.
 |---|---|
 | `AuthenticationModule.register(options)` / `.registerAsync(asyncOptions)` | Issuer module |
 | `AuthenticationClientModule.register(options)` / `.registerAsync(asyncOptions)` | Resource-server module |
-| `AuthenticationService` | `issueSession`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
-| `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions` | Session stores and types |
+| `AuthenticationService` | `issueSession`, `issueAccessToken`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
+| `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions`, `IssuedAccessToken`, `IssueAccessTokenOptions`, `ClientCheckOptions` | Session stores and types |
 | `AuthEvent`, `AuthEventListener` | Types of `onAuthEvent` (see [Audit events](#audit-events)) |
 | `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS`, `toPublicJwks` | Re-exported from `@mik3dev/auth-crypto` |
 | `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
@@ -828,7 +892,7 @@ Error messages name the offending option and never include key material.
 | `keys` | `KeyInput[]?` | Static keys; one `active` with a `privateKey`. Exactly one of `keys` / `keyStore` |
 | `keyStore` | `KeyStore?` | For example `MemoryKeyStore` |
 | `issuer` | `string` | `iss` claim |
-| `audience` | `string` | `aud` claim; use one per service |
+| `audience` | `string` | `aud` claim; use one per service. `issueSession` can set another one per session |
 | `accessTokenExpiresIn` | `string \| number` | e.g. `'15m'` or seconds |
 | `refreshTokenExpiresIn` | `string \| number` | Sliding lifetime of each refresh token, e.g. `'7d'` |
 | `sessionMaxAge` | `string \| number?` | Absolute cap on a session across rotations. Default none |
@@ -867,7 +931,6 @@ What a minor version can and cannot change is in [Versioning](https://github.com
 - `MemoryRefreshTokenStore` and `MemoryTokenRevocationStore` are single-process; use shared stores when running several instances.
 - Access tokens are valid until `exp` unless you use `revocationStore` + `revokeAccessToken`.
 - `MemoryKeyStore` is not shared across instances and does not survive restarts. It has no emergency revoke: to drop a compromised key, restart (which invalidates every token) or use `StaticKeyStore` and remove the key.
-- Per-token audience is not supported yet.
 - The modules are always global; there is no `isGlobal: false` option.
 - RPC / microservice token extraction and the raw `ws` adapter are not supported; GraphQL subscriptions are denied, not supported.
 - Register each module once per application. Validating tokens from several issuers with several `AuthenticationClientModule` registrations is not supported yet (planned).
