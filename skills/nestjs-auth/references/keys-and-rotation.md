@@ -116,7 +116,7 @@ redeployed.
   Keys are lost on restart (every token dies) and differ per instance (each instance serves its own
   JWKS). Development, tests and single-instance services only. No emergency revoke: restart instead.
 - A custom store (KMS, database): `getVerificationKeys()` runs on **every** verified request and every
-  JWKS request. Cache it in memory. A throwing store makes the request 401 and logs warn
+  JWKS request. Cache it in memory. A throwing store makes the request 503 and logs warn
   `Key resolution failed` (at most once per 30 s). At boot a custom store is checked: unique kids, the
   active key among the verification keys, and the active key has a `privateKey`.
 
@@ -219,7 +219,7 @@ export class ReloadingKeyStore implements KeyStore {
       await this.inFlight;
     }
     if (this.store && Date.now() - this.loadedAt >= MAX_STALE_MS) this.store = undefined;
-    // Boot fails on this; afterwards verification is 401 (`Key resolution failed`) and signing throws.
+    // Boot fails on this; afterwards verification is 503 (`Key resolution failed`) and signing throws.
     if (!this.store) throw new Error('signing keys unavailable');
     return this.store;
   }

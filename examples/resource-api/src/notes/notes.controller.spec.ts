@@ -84,7 +84,7 @@ describe('resource-api HTTP routes', () => {
 describe('resource-api with an unreachable JWKS', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('answers 401 (not 500), stays alive and recovers after the 30 s cooldown', async () => {
+  it('answers 503 (not 401), stays alive and recovers after the 30 s cooldown', async () => {
     const first = await startIssuer();
     const { port, privateKey, jwksUrl } = first;
     const token = await first.issue('user-1');
@@ -95,11 +95,11 @@ describe('resource-api with an unreachable JWKS', () => {
     let revived: TestIssuer | undefined;
     try {
       const server = app.getHttpServer();
-      await request(server).get('/notes').set(...bearer(token)).expect(401);
-      await request(server).get('/notes').set(...bearer(token)).expect(401);
+      await request(server).get('/notes').set(...bearer(token)).expect(503);
+      await request(server).get('/notes').set(...bearer(token)).expect(503);
       revived = await startIssuer({ privateKey, port }); // same key, same port
       // Inside the cooldown the JWKS is not refetched yet.
-      await request(server).get('/notes').set(...bearer(token)).expect(401);
+      await request(server).get('/notes').set(...bearer(token)).expect(503);
       vi.setSystemTime(Date.now() + 31_000);
       const res = await request(server).get('/notes').set(...bearer(token));
       expect(res.status).toBe(200);

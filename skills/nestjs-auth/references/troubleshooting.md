@@ -126,9 +126,9 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 |---|---|---|
 | `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
 | `Auth event listener failed` | `onAuthEvent` threw or rejected; the login or refresh was not affected, that event is lost | Catch and log inside the listener to see the error |
-| `Revocation check failed` | `revocationStore.isRevoked` threw; requests are 401 | Fix the store's availability |
-| `Key resolution failed` | The key store threw during verification; requests are 401 | Fix / cache the custom `KeyStore` |
-| `JWKS refresh failed: <reason>` | A resource server's JWKS fetch failed (cold start too); cached keys stay in use, else 401 | See reasons below |
+| `Revocation check failed` | `revocationStore.isRevoked` threw; requests are 503 | Fix the store's availability |
+| `Key resolution failed` | The key store threw during verification; requests are 503 | Fix / cache the custom `KeyStore` |
+| `JWKS refresh failed: <reason>` | A resource server's JWKS fetch failed (cold start too); cached keys stay in use, else 503 | See reasons below |
 
 `<reason>` is one of: `JWKS request failed` (network, DNS, timeout, TLS, a redirect: redirects are refused),
 `JWKS request returned HTTP <status>` (wrong URL or path, global prefix), `JWKS response has no body`,
@@ -157,7 +157,7 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 | `envelope plaintext must be 1-65536 bytes` | Empty or too large plaintext | Seal secrets only; split or use another tool for bulk data |
 | `envelope plaintext must be a well-formed string or a Uint8Array` | Wrong type or lone surrogates | Pass a `Buffer` or valid string |
 
-## 9. Unexpected 401 / 403 (no message, by design)
+## 9. Unexpected 401 / 403 / 503 (no message, by design)
 
 401 checklist (over HTTP, `WWW-Authenticate` with `error="invalid_token"` means that a token arrived and
 was refused; without it no token was found, so start at 1 and 2):
@@ -167,9 +167,9 @@ was refused; without it no token was found, so start at 1 and 2):
    configured)? Explicit `extractors` replace the defaults.
 3. `issuer` and `audience` identical on issuer and resource server?
 4. Token from another issuer (no `typ: at+jwt`, no `jti`)? `allowGenericTyp: true` on the client.
-5. Header `alg` in `algorithms`, `kid` present (remote JWKS)? Look for `JWKS refresh failed`.
+5. Header `alg` in `algorithms`, `kid` present and published by the issuer (remote JWKS)?
 6. Expired, or clocks skewed? `clockToleranceSec` (max 300).
-7. Revoked `jti`, or `Revocation check failed` / `Key resolution failed` in the logs?
+7. Revoked `jti`?
 8. `validateUser` returned `null`, `undefined` or `false`? GraphQL without `context: ({ req }) => ({ req })`? A
    subscription? An rpc handler?
 9. Refresh: every refresh failure is 401; look for `Refresh token reuse detected`.
@@ -177,3 +177,7 @@ was refused; without it no token was found, so start at 1 and 2):
 403: a `@Roles` / `@Scopes` / `@RequireAmr` requirement failed (claims are frozen at login: re-login
 after a role change), or the CSRF check refused a cookie-borne token on an unsafe method (check
 `Origin` against `allowedOrigins`).
+
+503 from a guard: the token was not checked, because the keys or the denylist could not be read. The log
+says which: `JWKS refresh failed`, `Key resolution failed` or `Revocation check failed` (section 7). The
+token may be good, so a client retries later and does not log the user out. Do not turn it into a 401.

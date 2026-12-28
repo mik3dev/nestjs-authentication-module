@@ -141,7 +141,8 @@ describe.skipIf(!process.env.DATABASE_URL)('migrate: resource-api reader role', 
     }
   });
 
-  it('two issuers in different databases create the same role at once: both boot', async () => {
+  // Each DROP DATABASE waits for a checkpoint: seconds on a busy disk, so the default 5 s is too short.
+  it('two issuers in different databases create the same role at once: both boot', { timeout: 30_000 }, async () => {
     const racer = { name: `t_race_${randomBytes(4).toString('hex')}`, password: randomBytes(18).toString('base64url') };
     extraRoles.push(racer.name);
     const admin = new Pool({ connectionString: process.env.DATABASE_URL });

@@ -755,14 +755,25 @@ describe('one registration per application', () => {
 });
 
 describe('unreachable jwksUrl', () => {
-  it('logs a warning and answers 401', async () => {
+  it('logs a warning and answers 503, while a request without a usable token is still 401', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     // Port 1 on loopback refuses connections.
     const app = await start(clientModule('http://127.0.0.1:1/.well-known/jwks.json'));
     try {
       const token = await signRaw(claims());
-      await get(app, '/orders', token).expect(401);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('JWKS refresh failed'));
+      // The second request falls inside the JWKS cooldown: nothing is fetched, same answer.
+      for (let i = 0; i < 2; i++) {
+        const res = await get(app, '/orders', token).expect(503);
+        expect(res.body).toMatchObject({ statusCode: 503, message: 'Service Unavailable' });
+        expect(res.headers).not.toHaveProperty('www-authenticate');
+      }
+      const refreshes = warn.mock.calls.filter(a => String(a[0]).includes('JWKS refresh failed'));
+      expect(refreshes).toHaveLength(1);
+
+      const bare = await request(app.getHttpServer()).get('/orders').expect(401);
+      expect(bare.headers['www-authenticate']).toBe('Bearer realm="api"');
+      const garbage = await get(app, '/orders', 'a.b.c').expect(401);
+      expect(garbage.headers['www-authenticate']).toBe('Bearer realm="api", error="invalid_token"');
     } finally {
       warn.mockRestore();
       await app.close();

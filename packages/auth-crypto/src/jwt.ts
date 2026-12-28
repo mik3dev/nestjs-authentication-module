@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import { jwtVerify, SignJWT } from 'jose';
 import { isSigningAlgorithm, type SigningAlgorithm } from './algorithms';
-import { KeyError, TokenError } from './errors';
+import { KeyError, KeysUnavailableError, TokenError } from './errors';
 import type { KeyStore } from './key-store';
 import type { ManagedKey } from './keys';
 import { assertKnownOptions } from './known-options';
@@ -46,7 +46,10 @@ export interface JwsHeaderLike {
 }
 
 /**
- * Finds the verification key for a token header; it rejects when no key matches.
+ * Finds the verification key for a token header.
+ *
+ * It rejects with a `TokenError` when no key matches. Any other error means that the keys could not be
+ * read, and `verifyJwt` reports it as `KeysUnavailableError`.
  *
  * The built-in resolvers (`localKeyResolver`, `keyStoreResolver`, `RemoteJwks`) only return a key for the `alg`
  * it was imported for. A custom resolver must enforce that binding itself: reject a header `alg` its key was not
@@ -154,9 +157,23 @@ export function localKeyResolver(keys: readonly ManagedKey[]): KeyResolver {
   return async header => pick(snapshot, header);
 }
 
+/**
+ * Whatever goes wrong inside the store, it says nothing about the token. An empty list is a failure
+ * too: a working store has at least its active key.
+ */
+async function readKeys(store: KeyStore): Promise<readonly ManagedKey[]> {
+  try {
+    const keys = await store.getVerificationKeys();
+    if (keys.length > 0) return keys;
+  } catch {
+    // Reported below by name, never by message.
+  }
+  throw new KeysUnavailableError({ cause: { name: 'KeyResolutionError' } });
+}
+
 /** Re-reads the store on every call, so rotated-in keys are seen without rebuilding. */
 export function keyStoreResolver(store: KeyStore): KeyResolver {
-  return async header => pick(await store.getVerificationKeys(), header);
+  return async header => pick(await readKeys(store), header);
 }
 
 const CAUSE_FIELDS = ['name', 'code', 'claim', 'reason'] as const;
@@ -174,6 +191,13 @@ function sanitizeCause(error: unknown): Record<string, string> {
     if (typeof value === 'string') out[field] = value;
   }
   return out;
+}
+
+/** One of two fixed names and nothing else: a resolver's own error may describe its key source. */
+function keysUnavailable(error: unknown): KeysUnavailableError {
+  const cause = error instanceof KeysUnavailableError ? sanitizeCause(error.cause) : {};
+  const name = cause.name === 'JwksUnavailable' ? 'JwksUnavailable' : 'KeyResolutionError';
+  return new KeysUnavailableError({ cause: { name } });
 }
 
 /** Lowercases and strips one leading `application/` (RFC 7515 4.1.9). */
@@ -232,8 +256,9 @@ function checkedOptions(options: VerifyOptions): {
  *
  * Checks the header algorithm against `options.algorithms` (the built-in resolvers also bind it to the
  * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
- * required. Any failure throws
- * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors. An unknown
+ * required. A token that fails throws
+ * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors. When the keys
+ * cannot be read, the token is not checked and the error is `KeysUnavailableError`. An unknown
  * option, a missing or empty `issuer` or `audience`, or an invalid `typ` or `clockToleranceSec` is a
  * mistake in the code, not in the token: `KeyError`.
  */
@@ -254,8 +279,7 @@ export async function verifyJwt(
           return await resolver({ alg: header.alg, kid: header.kid });
         } catch (error) {
           if (error instanceof TokenError) throw error;
-          // A store or network failure: say so by name, never by message.
-          throw new TokenError({ cause: { name: 'KeyResolutionError' } });
+          throw keysUnavailable(error);
         }
       },
       {
@@ -269,6 +293,7 @@ export async function verifyJwt(
     if (typ !== undefined) assertTyp(protectedHeader, typ);
     return payload as Record<string, unknown>;
   } catch (cause) {
+    if (cause instanceof KeysUnavailableError) throw cause;
     // A TokenError from the resolver already carries a sanitized cause; keep it readable.
     const source = cause instanceof TokenError && cause.cause !== undefined ? cause.cause : cause;
     throw new TokenError({ cause: sanitizeCause(source) });

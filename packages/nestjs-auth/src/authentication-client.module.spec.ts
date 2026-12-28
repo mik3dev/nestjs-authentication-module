@@ -6,7 +6,7 @@ import {
   Injectable,
   Logger,
   Module,
-  UnauthorizedException,
+  ServiceUnavailableException,
   type INestApplication,
 } from '@nestjs/common';
 import request from 'supertest';
@@ -101,7 +101,7 @@ describe('AuthenticationClientModule', () => {
     ]);
   });
 
-  it('an unreachable JWKS fails closed (401) without logging the token', async () => {
+  it('an unreachable JWKS fails closed (503) without logging the token', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const module = await compile(
       AuthenticationClientModule.register({
@@ -113,7 +113,7 @@ describe('AuthenticationClientModule', () => {
     const token = await signRaw(claims());
     await expect(
       module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
   });
 
@@ -168,7 +168,7 @@ describe('AuthenticationClientModule', () => {
     const token = await signRaw(claims());
     await expect(
       module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
     const messages = warn.mock.calls.map(args => String(args[0]));
     expect(messages.filter(m => m.includes('JWKS refresh failed'))).toHaveLength(1);
     expect(messages.filter(m => m.includes('Key resolution failed'))).toHaveLength(0);

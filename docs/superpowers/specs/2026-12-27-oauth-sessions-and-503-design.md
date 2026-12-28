@@ -1,6 +1,6 @@
 # Sessions for several clients and APIs, and 503 during an outage: design
 
-Date: 2026-12-27. Status: approach picked by the owner (option A below); this document is pending approval.
+Date: 2026-12-27. Status: approved by the owner on 2026-12-28 (PR #59), with option A below.
 Issues: [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48),
 [#49](https://github.com/mik3dev/nestjs-authentication-module/issues/49) and point 3 of
 [#53](https://github.com/mik3dev/nestjs-authentication-module/issues/53).
@@ -70,11 +70,15 @@ is no good" and send the user to log in again, so an outage becomes a wave of lo
 
 | Situation | Today | New |
 |---|---|---|
-| The key store throws | 401 | **503** |
+| The key store throws, or returns an empty list | 401 | **503** |
 | No usable JWKS: first fetch failed, still in its cooldown, or cached set too old | 401 | **503** |
 | `revocationStore.isRevoked` throws | 401 | **503** |
 | No token, bad signature, expired, wrong audience, `alg` not allowed, no `kid` with a JWKS | 401 | 401 |
 | Unknown `kid` while a usable JWKS is cached | 401 | 401 |
+
+A signature cannot be checked without its key, so during an outage of the keys a forged or expired token gets the
+503 too, as long as its header names an allowed `alg` (and a `kid`, with a JWKS). It is refused either way, and is a
+401 again once the keys can be read.
 
 - **`auth-crypto`:** a new exported `KeysUnavailableError`, message `Verification keys unavailable`, thrown by
   `verifyJwt` and by `RemoteJwks`. It is **not** a `TokenError`: the token was not checked and may be good. Its

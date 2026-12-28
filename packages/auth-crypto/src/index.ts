@@ -8,7 +8,7 @@ export {
   type KeyStatus,
   type SigningAlgorithm,
 } from './algorithms';
-export { KeyError, TokenError } from './errors';
+export { KeyError, KeysUnavailableError, TokenError } from './errors';
 export {
   assertDistinctKeys,
   importKey,

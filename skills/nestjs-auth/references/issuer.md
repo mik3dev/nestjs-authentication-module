@@ -269,7 +269,7 @@ export const authModule = AuthenticationModule.register({
    that object becomes `request.user`: return `{ ...payload, ... }` so `jti` and `exp` survive.
 
 Every guard then checks the store by `jti` after the token's claims. If the store throws, the request
-is 401 and warn `Revocation check failed` is logged (at most once per 30 s per verifier).
+is 503 and warn `Revocation check failed` is logged (at most once per 30 s per verifier).
 `revokeAccessToken` does not touch refresh tokens: call `revokeSession` too.
 
 ## 4. Stores

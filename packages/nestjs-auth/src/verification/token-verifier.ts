@@ -1,5 +1,10 @@
-import { UnauthorizedException, type Logger } from '@nestjs/common';
-import { TokenError, verifyJwt, type KeyResolver, type VerifyOptions } from '@mik3dev/auth-crypto';
+import { ServiceUnavailableException, UnauthorizedException, type Logger } from '@nestjs/common';
+import {
+  KeysUnavailableError,
+  verifyJwt,
+  type KeyResolver,
+  type VerifyOptions,
+} from '@mik3dev/auth-crypto';
 import type { JwtPayload } from '../interfaces';
 import { assertRequiredClaims, type ClaimRule } from './claims';
 import { fromBearerHeader, fromSocketIoHandshake, type TokenExtractor } from './extractors';
@@ -56,15 +61,20 @@ export class TokenVerifier {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  /** The validated payload. Every failure is the same `UnauthorizedException('Unauthorized')`. */
+  /**
+   * The validated payload. A token that fails is always the same `UnauthorizedException('Unauthorized')`.
+   * When the keys or the denylist cannot be read the token was not checked: it is refused too, but with
+   * `ServiceUnavailableException`, so that a client does not throw away a token that may be good.
+   */
   async verify(token: string): Promise<JwtPayload> {
     let payload: Record<string, unknown>;
     try {
       payload = await verifyJwt(token, this.resolver, this.options);
     } catch (error) {
-      // Only a key-source failure is logged, with a fixed message: the cause describes the token.
-      if (isKeyResolutionFailure(error)) this.logKeyResolutionFailure();
-      throw unauthorized();
+      if (!(error instanceof KeysUnavailableError)) throw unauthorized();
+      // Fixed message, no details. `JwksUnavailable` is already reported by `onRefreshError`.
+      if (causeName(error) === 'KeyResolutionError') this.logKeyResolutionFailure();
+      throw unavailable();
     }
     const checked = assertRequiredClaims(payload, this.rule);
     await this.assertNotRevoked(checked);
@@ -79,7 +89,7 @@ export class TokenVerifier {
       revoked = await this.revocation.isRevoked(payload.jti, this.now());
     } catch {
       this.logRevocationFailure();
-      throw unauthorized();
+      throw unavailable();
     }
     if (revoked) throw unauthorized();
   }
@@ -99,14 +109,14 @@ export class TokenVerifier {
   }
 }
 
-/** A resolver (key store) failure; `JwksUnavailable` is already reported by `onRefreshError`. */
-function isKeyResolutionFailure(error: unknown): boolean {
-  return (
-    error instanceof TokenError &&
-    (error.cause as { name?: unknown } | undefined)?.name === 'KeyResolutionError'
-  );
+function causeName(error: Error): unknown {
+  return (error.cause as { name?: unknown } | undefined)?.name;
 }
 
 function unauthorized(): UnauthorizedException {
   return new UnauthorizedException('Unauthorized');
+}
+
+function unavailable(): ServiceUnavailableException {
+  return new ServiceUnavailableException('Service Unavailable');
 }
