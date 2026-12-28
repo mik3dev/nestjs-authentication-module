@@ -118,13 +118,7 @@ export function assertAuthModuleOptions(options: unknown): asserts options is Au
   const fail = failIssuer;
   const o = asObject(options, fail);
 
-  rejectUnknown(
-    o,
-    ISSUER_OPTIONS,
-    CLIENT_OPTIONS,
-    'is an AuthenticationClientModule option',
-    fail,
-  );
+  rejectUnknown(o, ISSUER_OPTIONS, CLIENT_OPTIONS, 'is an AuthenticationClientModule option', fail);
   requireNonEmptyString(o, 'issuer', fail);
   requireNonEmptyString(o, 'audience', fail);
   requireGuardOptions(o, fail);
@@ -269,9 +263,13 @@ function requireRefreshTokenStore(store: unknown, fail: Fail): void {
   if (
     typeof s !== 'object' ||
     s === null ||
-    !['save', 'consume', 'revokeFamily', 'revokeSubject'].every(m => typeof s[m] === 'function')
+    !['save', 'find', 'consume', 'revokeFamily', 'revokeSubject'].every(
+      m => typeof s[m] === 'function',
+    )
   ) {
-    fail('refreshTokenStore must expose save(), consume(), revokeFamily() and revokeSubject()');
+    fail(
+      'refreshTokenStore must expose save(), find(), consume(), revokeFamily() and revokeSubject()',
+    );
   }
 }
 

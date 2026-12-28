@@ -25,7 +25,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `keys must be a non-empty array of key objects` | `keys` empty or not objects | Pass `[{ privateKey }]` (issuer) / `[{ publicKey }]` (client) |
 | `keys must be public keys only (privateKey is not allowed on a resource server)` | A `privateKey` on `AuthenticationClientModule` | Give it the public key only; never ship the signing key to verifiers |
 | `keyStore must expose getActiveSigningKey() and getVerificationKeys()` | Not a `KeyStore` | Implement both methods |
-| `refreshTokenStore must expose save(), consume(), revokeFamily() and revokeSubject()` | Incomplete store | Implement the full port (issuer.md section 4) |
+| `refreshTokenStore must expose save(), find(), consume(), revokeFamily() and revokeSubject()` | Incomplete store | Implement the full port (issuer.md section 4) |
 | `revocationStore must expose revoke() and isRevoked()` | Incomplete store | Implement both |
 | `clockToleranceSec must be a finite number between 0 and 300` | Out of range | Use 0-300; fix the clocks instead of raising it |
 | `extractors must be a non-empty array of functions` | Empty, sparse or non-function entries | Pass extractor functions (`fromBearerHeader`, `fromCookie(...)`) |
@@ -107,7 +107,10 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 
 | Message | Cause | Fix |
 |---|---|---|
-| `unknown session option "<name>"` | Mistyped option of `issueSession` (`role` for `roles`), or an object spread into it | Only `amr`, `authTimeSec`, `scope`, `roles`, `claims`; anything else goes inside `claims` |
+| `unknown session option "<name>"` | Mistyped option of `issueSession` (`role` for `roles`), or an object spread into it | Only `amr`, `authTimeSec`, `scope`, `roles`, `clientId`, `audience`, `loginId`, `claims`; anything else goes inside `claims` |
+| `unknown client option "<name>"` | Mistyped option of `refreshSession` / `revokeSession` | Only `{ clientId }` |
+| `invalid clientId`, `invalid audience`, `invalid loginId` | Not a non-empty string (`audience` takes one value, not a list) | Pass a string, or leave the option out |
+| `claim "<name>" is reserved` (`: use the <option> option`) | A name that only the service sets is in `claims`, often from spreading a user object | Use the option it names, or pick the fields for `claims` one by one |
 | `invalid session subject` | `issueSession` / `revokeAllSessions` with an empty or non-string subject | Pass the user id string |
 | `invalid amr` | `amr` missing or empty | `{ amr: ['pwd'] }` |
 | `invalid authTimeSec` | Not a non-negative integer (seconds) | Use epoch seconds, or omit |
@@ -125,6 +128,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | Warning | Cause | Fix |
 |---|---|---|
 | `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
+| `Refresh refused: client mismatch` | `refreshSession` was called with a client that is not the one of the session, or without it. 401; the session stays alive | Pass the `clientId` given to `issueSession`. If it already is, someone presents tokens of another client |
 | `Auth event listener failed` | `onAuthEvent` threw or rejected; the login or refresh was not affected, that event is lost | Catch and log inside the listener to see the error |
 | `Revocation check failed` | `revocationStore.isRevoked` threw; requests are 503 | Fix the store's availability |
 | `Key resolution failed` | The key store threw during verification; requests are 503 | Fix / cache the custom `KeyStore` |

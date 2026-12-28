@@ -1,11 +1,7 @@
 import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
-import { AuthenticationService, type JwtPayload, type Session } from '@mik3dev/nestjs-auth';
+import { AuthenticationService, type Session } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { UsersRepository } from '../users/users.repository.js';
-
-/** Reads the claims of a token this app just signed (no verification needed: it is ours). */
-const claimsOf = (token: string): JwtPayload =>
-  JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as JwtPayload;
 
 @Injectable()
 export class AuthService {
@@ -55,7 +51,7 @@ export class AuthService {
     // Try both even if the first fails; a store error wins over the 401 (the session may be live).
     const revoked = await Promise.allSettled([
       this.auth.revokeSession(session.refreshToken),
-      this.auth.revokeAccessToken(claimsOf(session.accessToken)),
+      this.auth.revokeAccessToken({ sub: user.id, jti: session.jti, exp: session.exp }),
     ]);
     const failed = revoked.find((r): r is PromiseRejectedResult => r.status === 'rejected');
     if (failed) throw failed.reason;

@@ -183,8 +183,9 @@ interface RefreshTokenStore {
 
 - **Order in `refreshSession`:** signing key, `find`, compare, `consume`, and from there as today. `consume` is
   still the only step that decides, and still has to be atomic. If `find` throws, the token is not used up.
-- **`find` changes nothing**, not even the time of last use of a used token. It reads from the primary: a replica
-  that lags would refuse a token that was just issued.
+- **`find` changes nothing**, not even the time of last use of a used token. It reads from the primary. When it
+  misses a token, `consume` still runs and its answer is compared too, so a store whose `find` does not report used
+  tokens keeps replay detection. The price: another client can then use up a token that `find` missed.
 - **`reused` gains `clientId: string | undefined`**, a required key, so that a store that forgets it does not
   compile.
 - **`SessionData` gains `clientId`, `audience` and `loginId`, also as required keys** (`string | undefined`). A

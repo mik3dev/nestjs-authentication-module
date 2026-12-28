@@ -8,7 +8,15 @@ function record(overrides: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord
     tokenHash: 'h1',
     familyId: 'f1',
     expiresAt: 10_000,
-    session: { subject: 'u1', amr: ['pwd'], authTimeSec: 1, claims: { tenant: 't' } },
+    session: {
+      subject: 'u1',
+      clientId: 'app-1',
+      audience: 'https://api-1',
+      loginId: 'login-1',
+      amr: ['pwd'],
+      authTimeSec: 1,
+      claims: { tenant: 't' },
+    },
     ...overrides,
   };
 }
@@ -36,7 +44,38 @@ describe('MemoryRefreshTokenStore', () => {
     await store.save(record());
     const first = await store.consume('h1', 1000);
     expect(first).toEqual({ status: 'ok', record: record() });
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
+    expect(await store.consume('h1', 1001)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+    });
+  });
+
+  it('find answers what consume would and changes nothing, not even the last use', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record());
+    await store.save(record({ tokenHash: 'used' }));
+    await store.consume('used', 1000);
+    const snapshot = () => structuredClone([[...storedEntries(store)], pruneRuns(store)]);
+    const before = snapshot();
+    const ok = await store.find('h1', 9000);
+    expect(ok).toEqual({ status: 'ok', record: record() });
+    expect(await store.find('used', 9000)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+    });
+    for (const now of [Number.NaN, Number.POSITIVE_INFINITY, 10_000, 90_000_000]) {
+      expect(await store.find('h1', now)).toEqual({ status: 'invalid' });
+    }
+    expect(await store.find('nope', 9000)).toEqual({ status: 'invalid' });
+    // A copy: changing it does not reach the store.
+    if (ok.status === 'ok') ok.record.session.clientId = 'evil';
+    expect(snapshot()).toEqual(before);
+    await store.revokeFamily('f1');
+    expect(await store.find('h1', 9000)).toEqual({ status: 'invalid' });
   });
 
   it('concurrent consume of one hash: exactly one ok, the rest reused', async () => {
@@ -69,7 +108,12 @@ describe('MemoryRefreshTokenStore', () => {
     expect(result).toEqual({ status: 'ok', record: record() });
     if (result.status === 'ok') result.record.session.claims.tenant = 'mutated-after-consume';
     // a second consume reports reuse; the stored claims were never the caller's object
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
+    expect(await store.consume('h1', 1001)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+    });
   });
 
   it('keeps familyExpiresAt as stored', async () => {
@@ -147,7 +191,12 @@ describe('MemoryRefreshTokenStore', () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record({ tokenHash: 'a', expiresAt: 10_000 }));
     await store.consume('a', 1000);
-    expect(await store.consume('a', 2000)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
+    expect(await store.consume('a', 2000)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+    });
     await store.revokeFamily('f1');
     await store.consume('x', 2000 + GRACE_MS - 1);
     expect(tombstoneCount(store)).toBe(1);
@@ -180,12 +229,17 @@ describe('MemoryRefreshTokenStore', () => {
     await store.save(record());
     await store.consume('h1', 1000);
     await store.save(record());
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
+    expect(await store.consume('h1', 1001)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+    });
   });
 
   it('revokeSubject revokes that subject families only; a later save for the subject works', async () => {
     const store = new MemoryRefreshTokenStore();
-    const other = { subject: 'u2', amr: ['pwd'], authTimeSec: 1, claims: {} };
+    const other = { ...record().session, subject: 'u2' };
     await store.save(record({ tokenHash: 'a', familyId: 'f1' }));
     await store.save(record({ tokenHash: 'b', familyId: 'f2', session: other }));
     await store.revokeSubject('u1');
@@ -202,14 +256,25 @@ describe('MemoryRefreshTokenStore', () => {
     const entry = storedEntries(store).get('h1');
     expect(entry).not.toHaveProperty('session');
     expect(entry).not.toHaveProperty('tokenHash');
-    expect(entry).toEqual({ familyId: 'f1', subject: 'u1', expiresAt: 10_000, consumedAt: 1000 });
+    expect(entry).toEqual({
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+      expiresAt: 10_000,
+      consumedAt: 1000,
+    });
   });
 
   it('a consumed marker still detects reuse and revokeSubject', async () => {
     const store = new MemoryRefreshTokenStore();
     await store.save(record());
     expect((await store.consume('h1', 1000)).status).toBe('ok');
-    expect(await store.consume('h1', 1001)).toEqual({ status: 'reused', familyId: 'f1', subject: 'u1' });
+    expect(await store.consume('h1', 1001)).toEqual({
+      status: 'reused',
+      familyId: 'f1',
+      subject: 'u1',
+      clientId: 'app-1',
+    });
     await store.revokeSubject('u1');
     await store.save(record({ tokenHash: 'succ', expiresAt: 50_000 }));
     expect(await store.consume('succ', 1002)).toEqual({ status: 'invalid' });
@@ -279,6 +344,7 @@ describe('MemoryRefreshTokenStore', () => {
       status: 'reused',
       familyId: 'f1',
       subject: 'u1',
+      clientId: 'app-1',
     });
   });
 

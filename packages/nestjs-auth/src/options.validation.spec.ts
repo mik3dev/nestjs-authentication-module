@@ -351,18 +351,32 @@ describe('unknown options', () => {
   const useFactory = (): unknown => server;
 
   it.each([
-    ['issuer', () => assertAuthModuleOptions({ ...server, sessionMaxAgee: '30d' }), 'sessionMaxAgee'],
+    [
+      'issuer',
+      () => assertAuthModuleOptions({ ...server, sessionMaxAgee: '30d' }),
+      'sessionMaxAgee',
+    ],
     ['issuer, undefined', () => assertAuthModuleOptions({ ...server, isuer: undefined }), 'isuer'],
-    ['client', () => assertAuthClientModuleOptions({ ...client, revocationstore: {} }), 'revocationstore'],
+    [
+      'client',
+      () => assertAuthClientModuleOptions({ ...client, revocationstore: {} }),
+      'revocationstore',
+    ],
     ['issuer async', () => assertAuthModuleAsyncOptions({ useFactory, imprts: [] }), 'imprts'],
-    ['client async', () => assertAuthClientModuleAsyncOptions({ useFactory, useClass: Map }), 'useClass'],
+    [
+      'client async',
+      () => assertAuthClientModuleAsyncOptions({ useFactory, useClass: Map }),
+      'useClass',
+    ],
   ])('names a mistyped option (%s)', (_case, run, name) => {
     expect(run).toThrow(`Invalid options: unknown option "${name}"`);
   });
 
   it('reports the unknown name before the option it was meant to be', () => {
     const { issuer, ...rest } = server;
-    expect(() => assertAuthModuleOptions({ ...rest, isuer: issuer })).toThrow('unknown option "isuer"');
+    expect(() => assertAuthModuleOptions({ ...rest, isuer: issuer })).toThrow(
+      'unknown option "isuer"',
+    );
   });
 
   it('says where an option of the other module belongs', () => {
@@ -391,7 +405,9 @@ describe('unknown options', () => {
   ])('registerAsync itself refuses it, before the factory runs (%s)', (_case, module) => {
     const factory = vi.fn();
     const options = { useFactory: factory, globalGuard: false };
-    expect(() => module.registerAsync(options)).toThrow('globalGuard must be returned by useFactory');
+    expect(() => module.registerAsync(options)).toThrow(
+      'globalGuard must be returned by useFactory',
+    );
     expect(factory).not.toHaveBeenCalled();
   });
 
@@ -430,6 +446,7 @@ describe('unknown options', () => {
         sessionMaxAge: '30d',
         refreshTokenStore: {
           save: method,
+          find: method,
           consume: method,
           revokeFamily: method,
           revokeSubject: method,

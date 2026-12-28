@@ -5,16 +5,24 @@ import { MAX_CLOCK_TOLERANCE_SEC } from './options.validation';
 import type { AuthModuleOptions, JwtPayload } from './interfaces';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
+import { KEY_RESOLUTION_LOG_INTERVAL_MS } from './verification/token-verifier';
 import { authEventEmitter, type AuthEvent } from './sessions/auth-events';
 import { toSeconds } from './sessions/duration';
-import type { RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
+import type { ConsumeResult, RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
 import {
   accessTokenClaims,
   assertSubject,
   hashRefreshToken,
+  isClientMismatch,
   isRefreshTokenShape,
   newRefreshToken,
+  presentedClient,
+  toAccessTokenData,
   toSessionData,
+  type AccessTokenData,
+  type ClientCheckOptions,
+  type IssueAccessTokenOptions,
+  type IssuedAccessToken,
   type IssueSessionOptions,
   type Session,
 } from './sessions/session';
@@ -45,6 +53,7 @@ const subjectField = (subject: unknown): { subject?: string } =>
 export class AuthenticationService {
   private readonly logger = new Logger(AuthenticationService.name);
   private readonly emit: (event: AuthEvent) => void;
+  private lastMismatchLogAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     @Inject(AUTH_KEY_STORE) private readonly keyStore: KeyStore,
@@ -71,15 +80,38 @@ export class AuthenticationService {
   }
 
   /**
+   * Issues one access token without a session: machine-to-machine access (`client_credentials`), or an
+   * app with refresh turned off. Nothing is stored, no event is emitted and `sessionMaxAge` does not
+   * apply. When `subject` is a client id, make sure that it can never equal a user id.
+   */
+  async issueAccessToken(
+    subject: string,
+    options: IssueAccessTokenOptions = {},
+  ): Promise<IssuedAccessToken> {
+    const now = this.clock();
+    const data = toAccessTokenData(subject, options, now);
+    const key = await this.keyStore.getActiveSigningKey();
+    return this.signAccessToken(key, data, toSeconds(this.options.accessTokenExpiresIn), now);
+  }
+
+  /**
    * Consumes `refreshToken` and returns a new session in the same family. A replayed token
    * revokes the whole family. Every token failure is `UnauthorizedException('Unauthorized')`.
+   *
+   * A session issued with a `clientId` needs the same one here. A token presented by anyone else is not
+   * used up and its session stays alive.
    */
-  async refreshSession(refreshToken: unknown): Promise<Session> {
+  async refreshSession(refreshToken: unknown, options?: ClientCheckOptions): Promise<Session> {
+    const clientId = presentedClient(options);
     if (!isRefreshTokenShape(refreshToken)) throw unauthorized();
     // Fetch the key first: a key-store outage must not burn the presented token.
     const key = await this.keyStore.getActiveSigningKey();
     const now = this.clock();
-    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), now);
+    const result = await this.consumeAs(clientId, refreshToken, now);
+    if (result === undefined) {
+      this.logMismatch(now);
+      throw unauthorized();
+    }
     if (result.status === 'reused') {
       // Before the revoke: a store outage must not hide the detection.
       const { familyId: sessionId, subject } = result;
@@ -104,12 +136,20 @@ export class AuthenticationService {
     return issued;
   }
 
-  /** Logout: revokes the token's family. Malformed, unknown or expired tokens are a silent no-op. */
-  async revokeSession(refreshToken: unknown): Promise<void> {
+  /**
+   * Logout: revokes the token's family. Malformed, unknown or expired tokens are a silent no-op, and so
+   * is a token of another client when `options` is given. Without `options`, whoever holds the token can
+   * end the session.
+   */
+  async revokeSession(refreshToken: unknown, options?: ClientCheckOptions): Promise<void> {
+    const clientId = presentedClient(options);
     if (!isRefreshTokenShape(refreshToken)) return;
     const now = this.clock();
-    const result = await this.refreshTokens.consume(hashRefreshToken(refreshToken), now);
-    if (result.status !== 'ok' && result.status !== 'reused') return;
+    const result =
+      options === undefined
+        ? await this.refreshTokens.consume(hashRefreshToken(refreshToken), now)
+        : await this.consumeAs(clientId, refreshToken, now);
+    if (result?.status !== 'ok' && result?.status !== 'reused') return;
     const sessionId = result.status === 'ok' ? result.record.familyId : result.familyId;
     await this.refreshTokens.revokeFamily(sessionId);
     // `session?.`: a custom store may return a record without it, which logout never needed.
@@ -141,6 +181,28 @@ export class AuthenticationService {
   }
 
   /**
+   * Consumes a token for the client that presents it. `undefined` when it belongs to another one, which
+   * is found out before the token is used up.
+   */
+  private async consumeAs(
+    clientId: unknown,
+    refreshToken: string,
+    now: number,
+  ): Promise<ConsumeResult | undefined> {
+    const hash = hashRefreshToken(refreshToken);
+    if (isClientMismatch(await this.refreshTokens.find(hash, now), clientId)) return undefined;
+    // Only this answer decides. It is compared again in case the store's `find` missed the token.
+    const result = await this.refreshTokens.consume(hash, now);
+    return isClientMismatch(result, clientId) ? undefined : result;
+  }
+
+  private logMismatch(now: number): void {
+    if (now - this.lastMismatchLogAt < KEY_RESOLUTION_LOG_INTERVAL_MS) return;
+    this.lastMismatchLogAt = now;
+    this.logger.warn('Refresh refused: client mismatch');
+  }
+
+  /**
    * Signs the access token, then saves the new refresh token before returning it. Both
    * lifetimes are capped by the family deadline, which callers keep at least 1 s away.
    */
@@ -158,7 +220,7 @@ export class AuthenticationService {
       familyExpiresAt === undefined
         ? accessTtlSec
         : Math.min(accessTtlSec, Math.floor((familyExpiresAt - now) / 1000));
-    const accessToken = await this.signAccessToken(key, session, expiresIn, now);
+    const issued = await this.signAccessToken(key, session, expiresIn, now);
     const refreshToken = newRefreshToken();
     await this.refreshTokens.save({
       tokenHash: hashRefreshToken(refreshToken),
@@ -168,32 +230,42 @@ export class AuthenticationService {
       session,
     });
     return {
-      accessToken,
+      ...issued,
+      sessionId: familyId,
       refreshToken,
-      tokenType: 'Bearer',
-      expiresIn,
       refreshExpiresIn: Math.floor((expiresAt - now) / 1000),
     };
   }
 
   /**
-   * Header `typ: at+jwt`, a fresh uuid `jti`; `exp` and `Session.expiresIn` share one source.
+   * Header `typ: at+jwt`, a fresh uuid `jti`; the token and what is returned share one source.
    * `iat` comes from the same `now` (AUTH_CLOCK) as `expiresIn`, so a slow store cannot push
    * `exp` past the family deadline.
    */
-  private signAccessToken(
+  private async signAccessToken(
     key: ManagedKey,
-    session: SessionData,
+    data: AccessTokenData,
     expiresIn: number,
     now: number,
-  ): Promise<string> {
-    return signJwt(key, accessTokenClaims(session), {
+  ): Promise<IssuedAccessToken> {
+    const jti = randomUUID();
+    const issuedAt = Math.floor(now / 1000);
+    const accessToken = await signJwt(key, accessTokenClaims(data), {
       issuer: this.options.issuer,
-      audience: this.options.audience,
+      // Only null or undefined means the default: anything else a store gives back must not become it.
+      audience: data.audience ?? this.options.audience,
       expiresIn,
       typ: ACCESS_TOKEN_TYP,
-      jwtId: randomUUID(),
-      issuedAt: Math.floor(now / 1000),
+      jwtId: jti,
+      issuedAt,
     });
+    const issued = {
+      accessToken,
+      tokenType: 'Bearer',
+      expiresIn,
+      jti,
+      exp: issuedAt + expiresIn,
+    } as const;
+    return data.scope === undefined ? issued : { ...issued, scope: data.scope };
   }
 }

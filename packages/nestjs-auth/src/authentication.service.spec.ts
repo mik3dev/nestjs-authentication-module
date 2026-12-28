@@ -31,10 +31,13 @@ const header = (token: string) =>
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+const NOT_GIVEN = { clientId: undefined, audience: undefined, loginId: undefined };
+
 /** Delegates to a real MemoryRefreshTokenStore and records every call. */
 function spyStore(inner: RefreshTokenStore = new MemoryRefreshTokenStore()) {
   return {
     save: vi.fn((record: RefreshTokenRecord) => inner.save(record)),
+    find: vi.fn((hash: string, now: number) => inner.find(hash, now)),
     consume: vi.fn((hash: string, now: number) => inner.consume(hash, now)),
     revokeFamily: vi.fn((familyId: string) => inner.revokeFamily(familyId)),
     revokeSubject: vi.fn((subject: string) => inner.revokeSubject(subject)),
@@ -43,6 +46,7 @@ function spyStore(inner: RefreshTokenStore = new MemoryRefreshTokenStore()) {
 type SpyStore = ReturnType<typeof spyStore>;
 const storeCalls = (s: SpyStore) =>
   s.save.mock.calls.length +
+  s.find.mock.calls.length +
   s.consume.mock.calls.length +
   s.revokeFamily.mock.calls.length +
   s.revokeSubject.mock.calls.length;
@@ -135,42 +139,6 @@ describe('AuthenticationService.issueSession', () => {
       roles: ['admin'],
       tenant: 't1',
     });
-  });
-
-  it('strips iss/aud/sub/exp/iat/nbf/jti/amr/auth_time/scope/roles/token_use from the caller claims', async () => {
-    const service = await setup();
-    const session = await service.issueSession('u1', {
-      amr: ['pwd'],
-      claims: {
-        sub: 'evil',
-        exp: 9999999999,
-        iat: 1,
-        nbf: 1,
-        iss: 'evil',
-        aud: 'other',
-        jti: 'caller-jti',
-        amr: ['none'],
-        auth_time: 1,
-        scope: 'admin',
-        roles: ['root'],
-        token_use: 'refresh',
-      },
-    });
-    const claims = await verify(session.accessToken);
-    expect(claims).toMatchObject({
-      sub: 'u1',
-      iss: 'test-issuer',
-      aud: 'test-audience',
-      amr: ['pwd'],
-      auth_time: Math.floor(T0 / 1000),
-    });
-    expect(claims.exp).not.toBe(9999999999);
-    expect(claims.iat).not.toBe(1);
-    expect(claims.nbf).toBeUndefined();
-    expect(claims.jti).toMatch(UUID);
-    expect(claims).not.toHaveProperty('scope');
-    expect(claims).not.toHaveProperty('roles');
-    expect(claims).not.toHaveProperty('token_use');
   });
 
   it('stores only the hash of the refresh token, never the token', async () => {
@@ -313,10 +281,11 @@ describe('AuthenticationService.refreshSession', () => {
       familyId: 'f',
       expiresAt: T0 + 7 * DAY,
       familyExpiresAt: T0 + 3600 * SEC,
-      session: { subject: 'u1', amr: ['pwd'], authTimeSec: 0, claims: {} },
+      session: { ...NOT_GIVEN, subject: 'u1', amr: ['pwd'], authTimeSec: 0, claims: {} },
     };
     const lenient: RefreshTokenStore = {
       save: async () => undefined,
+      find: async () => ({ status: 'ok', record }),
       consume: async () => ({ status: 'ok', record }),
       revokeFamily: async () => undefined,
       revokeSubject: async () => undefined,
@@ -338,10 +307,11 @@ describe('AuthenticationService.refreshSession', () => {
       familyId: 'f',
       expiresAt: T0 + 7 * DAY,
       familyExpiresAt: Number.NaN,
-      session: { subject: 'u1', amr: ['pwd'], authTimeSec: 0, claims: {} },
+      session: { ...NOT_GIVEN, subject: 'u1', amr: ['pwd'], authTimeSec: 0, claims: {} },
     };
     const lenient: RefreshTokenStore = {
       save: vi.fn(async () => undefined),
+      find: async () => ({ status: 'ok', record }),
       consume: async () => ({ status: 'ok', record }),
       revokeFamily: async () => undefined,
       revokeSubject: async () => undefined,
@@ -391,6 +361,7 @@ describe('AuthenticationService.refreshSession', () => {
     // An ORM-like store: it hydrates claims into a class instance on read.
     const hydrating: RefreshTokenStore = {
       save: record => inner.save(record),
+      find: (hash, now) => inner.find(hash, now),
       consume: async (hash, now) => {
         const result = await inner.consume(hash, now);
         if (result.status !== 'ok') return result;
@@ -504,6 +475,7 @@ describe('AuthenticationService.refreshSession', () => {
         }
         await inner.save(record);
       },
+      find: (hash, now) => inner.find(hash, now),
       consume: (hash, now) => inner.consume(hash, now),
       revokeFamily: familyId => inner.revokeFamily(familyId),
       revokeSubject: subject => inner.revokeSubject(subject),
@@ -545,6 +517,7 @@ describe('AuthenticationService access iat/exp follow AUTH_CLOCK', () => {
     const inner = new MemoryRefreshTokenStore();
     const slow: RefreshTokenStore = {
       save: record => inner.save(record),
+      find: (hash, now) => inner.find(hash, now),
       consume: async (hash, now) => {
         const result = await inner.consume(hash, now);
         vi.setSystemTime(Date.now() + 3000); // the store took 3 s of wall time

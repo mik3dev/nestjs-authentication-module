@@ -114,7 +114,7 @@ describe('onAuthEvent: what is reported', () => {
 
   it('leaves subject out when a custom store does not return it on reuse', async () => {
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(store, 'consume').mockResolvedValue({ status: 'reused', familyId: 'f1' });
+    vi.spyOn(store, 'consume').mockResolvedValue({ status: 'reused', familyId: 'f1' } as never);
     const service = await setup();
     await expect(service.refreshSession(newRefreshToken())).rejects.toThrow('Unauthorized');
     await service.revokeSession(newRefreshToken());
@@ -125,7 +125,7 @@ describe('onAuthEvent: what is reported', () => {
   });
 
   it('reports the reuse even when revoking the family fails', async () => {
-    vi.spyOn(store, 'consume').mockResolvedValue({ status: 'reused', familyId: 'f1' });
+    vi.spyOn(store, 'consume').mockResolvedValue({ status: 'reused', familyId: 'f1' } as never);
     vi.spyOn(store, 'revokeFamily').mockRejectedValue(new Error('store down'));
     const service = await setup();
     await expect(service.refreshSession(newRefreshToken())).rejects.toThrow('store down');

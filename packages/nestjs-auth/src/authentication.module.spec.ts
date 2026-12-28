@@ -88,20 +88,23 @@ describe('AuthenticationModule', () => {
         null,
         'store',
         {},
-        { save: store.save, consume: store.consume, revokeFamily: store.revokeFamily },
-        {
+        ...['save', 'find', 'consume', 'revokeFamily', 'revokeSubject'].map(missing => ({
           save: store.save,
+          find: store.find,
           consume: store.consume,
           revokeFamily: store.revokeFamily,
-          revokeSubject: 'no',
-        },
+          revokeSubject: store.revokeSubject,
+          [missing]: undefined,
+        })),
       ]) {
         expect(() =>
           AuthenticationModule.register({
             ...serverOptions,
             refreshTokenStore: refreshTokenStore as never,
           }),
-        ).toThrow('refreshTokenStore');
+        ).toThrow(
+          'refreshTokenStore must expose save(), find(), consume(), revokeFamily() and revokeSubject()',
+        );
       }
       for (const sessionMaxAge of [0, -1, 1.5, '', '15  m', '10', null]) {
         expect(() =>

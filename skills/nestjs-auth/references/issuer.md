@@ -116,14 +116,16 @@ export const auth = AuthenticationModule.registerAsync({
 
 | Method | Does | Fails with |
 |---|---|---|
-| `issueSession(subject, { amr, authTimeSec?, scope?, roles?, claims? })` | Starts a session (one refresh family); returns `Session` | plain `Error` on bad input (a 500: a bug, not a 401) |
-| `refreshSession(refreshToken)` | Consumes the token, returns a new `Session` in the same family | `401 Unauthorized` for every token failure |
-| `revokeSession(refreshToken)` | Logout: revokes the token's family | never for a bad token (silent no-op) |
+| `issueSession(subject, { amr, authTimeSec?, scope?, roles?, clientId?, audience?, loginId?, claims? })` | Starts a session (one refresh family); returns `Session` | plain `Error` on bad input (a 500: a bug, not a 401) |
+| `issueAccessToken(subject, options?)` | One access token, no session: nothing stored, no event. Options of `issueSession`, all optional | plain `Error` on bad input |
+| `refreshSession(refreshToken, { clientId }?)` | Consumes the token, returns a new `Session` in the same family | `401 Unauthorized` for every token failure, another client included |
+| `revokeSession(refreshToken, { clientId }?)` | Logout: revokes the token's family | never for a bad token or another client (silent no-op) |
 | `revokeAllSessions(subject)` | Revokes every session of the subject existing now | `Error('invalid session subject')` |
 | `revokeAccessToken(payload)` | Denies one access token by `jti` until `exp` + 300 s | `Error('revocationStore is not configured')`, `Error('payload must have jti and exp')` |
 
-`Session` = `{ accessToken, refreshToken, tokenType: 'Bearer', expiresIn, refreshExpiresIn }`
-(lifetimes in seconds).
+`Session` = `{ accessToken, tokenType: 'Bearer', expiresIn, jti, exp, scope?, sessionId, refreshToken,
+refreshExpiresIn }` (lifetimes in seconds, `exp` in epoch seconds). `jti` and `exp` are what
+`revokeAccessToken` takes: do not decode your own token. `issueAccessToken` returns the first six.
 
 `issueSession` rules:
 
@@ -131,10 +133,10 @@ export const auth = AuthenticationModule.registerAsync({
 - `scope` is a string or a list of strings without whitespace (joined with spaces). `roles` is a
   string array.
 - `claims` must be JSON values (no `Date`, class instance, `undefined`, `NaN`), depth <= 32, at most
-  4 KiB as UTF-8 JSON after reserved names are dropped, else `Error('invalid claims')`.
-- These names are reserved and silently dropped from `claims`: `iss`, `aud`, `sub`, `exp`, `iat`,
-  `nbf`, `jti`, `amr`, `auth_time`, `scope`, `roles`, `token_use`, `sid`, `client_id`, `cnf`. The
-  service sets them itself (never `nbf`, `token_use`, `sid`, `client_id` or `cnf`).
+  4 KiB as UTF-8 JSON, else `Error('invalid claims')`.
+- These names are reserved and throw in `claims`: `iss`, `aud`, `sub`, `exp`, `iat`, `nbf`, `jti`, `amr`,
+  `auth_time`, `scope`, `roles`, `token_use`, `sid`, `client_id`, `cnf`. The service sets them itself
+  (never `nbf`, `token_use` or `cnf`). Do not spread a user object into `claims`.
 - Call it only after your own credential check. The library never sees passwords (passwords.md).
 
 ```ts
@@ -186,6 +188,49 @@ export class AuthController {
 }
 ```
 
+### Several clients and APIs
+
+For an issuer that serves more than one app or API (for example an OAuth 2.1 server). An app with one
+front end and one API needs none of this.
+
+```ts
+import { Injectable } from '@nestjs/common';
+import { AuthenticationService } from '@mik3dev/nestjs-auth';
+
+@Injectable()
+export class TokenService {
+  constructor(private readonly auth: AuthenticationService) {}
+
+  // The user is logged in; the client and the audience were checked against your own lists.
+  login(userId: string, clientId: string, audience: string, loginId: string) {
+    return this.auth.issueSession(userId, { amr: ['pwd'], clientId, audience, loginId });
+  }
+
+  // clientId as it came in the request, or the client your app authenticated.
+  refresh(refreshToken: unknown, clientId: unknown) {
+    return this.auth.refreshSession(refreshToken, { clientId });
+  }
+
+  // client_credentials: no user, no refresh token.
+  machine(clientId: string) {
+    return this.auth.issueAccessToken(clientId, { clientId, scope: 'reports:read' });
+  }
+}
+```
+
+- `clientId` is claim `client_id`, `audience` is `aud` (default: the module's), `loginId` is `sid`. Each is a
+  non-empty string, stored with the session and repeated on every refresh.
+- A session with a `clientId` needs the same one on every refresh; a session without one needs none.
+  A mismatch is a 401 that does not use the token up. It is a comparison, not authentication: check the
+  client's secret or key first when it has one.
+- `audience`: the issuer's own guard accepts only the module's `audience`. A client that names an
+  audience must be checked against your list.
+- `loginId` is one login shared by several apps (single sign-on); `sessionId` is one app's session.
+- `issueAccessToken` with a client id as subject: that id must never equal a user id.
+- To end the sessions of a login or a client, add a method to your own store that marks their families as
+  revoked, in the same transaction as the change that causes it. Save `session.clientId` / `session.loginId`
+  in columns and keep them on used tokens. `onAuthEvent` does not see it.
+
 ### Refresh rules
 
 - Refresh tokens are opaque: 32 random bytes in base64url (43 chars). Not JWTs; there is no refresh
@@ -196,8 +241,8 @@ export class AuthController {
 - Reuse detection is strict: presenting an already-used token revokes the whole family and logs warn
   `Refresh token reuse detected`. Two concurrent refreshes with one token therefore log the user out.
   Make clients serialize refreshes (one in flight, others wait for its result).
-- Every token failure (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`) is the same
-  401. Store and key-store errors propagate unchanged (not 401).
+- Every token failure (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`, another client)
+  is the same 401. Store and key-store errors propagate unchanged (not 401).
 - The signing key is fetched before the token is consumed, so a key-store outage does not burn it. Any
   failure after the consume burns it: the user must log in again.
 - Rate-limit `/auth/refresh` and `/auth/login` yourself (for example `@nestjs/throttler`); the library
@@ -205,8 +250,8 @@ export class AuthController {
 
 ### Session data is frozen at login
 
-`amr`, `auth_time`, `scope`, `roles` and `claims` are stored with the family and copied into every
-refreshed access token. After a role, permission, password or ban change:
+`amr`, `auth_time`, `scope`, `roles`, `clientId`, `audience`, `loginId` and `claims` are stored with the
+family and copied into every refreshed access token. After a role, permission, password or ban change:
 
 1. Call `revokeAllSessions(subject)`: no refresh succeeds after that; the user logs in again.
 2. Access tokens already issued stay valid until `exp`. To cut them off, call
@@ -276,20 +321,24 @@ is 503 and warn `Revocation check failed` is logged (at most once per 30 s per v
 
 Both are ports. Pass your own implementation (Redis, SQL); Postgres versions are in the example app:
 https://github.com/mik3dev/nestjs-authentication-module/tree/main/examples/auth-server/src/storage/pg
+Run its contract tests (`../store.contract.ts`) against yours.
 
 `RefreshTokenStore` (all times epoch ms):
 
 | Method | Contract |
 |---|---|
 | `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }` (`familyId` is the `sessionId` of `onAuthEvent`). A record saved into an already revoked family must consume as `invalid` |
-| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject? }` (`subject` only feeds `onAuthEvent`). Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
+| `find(tokenHash, now)` | What `consume` would answer, changing nothing, not even the time of last use. Read the primary, not a replica, and include used tokens: the client of a token that `find` misses is compared only after `consume` has used it up |
+| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject?, clientId }` (`subject` only feeds `onAuthEvent`; `clientId` is `session.clientId`, `undefined` without one). Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
 | `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |
 | `revokeSubject(subject)` | Revoke the families of `subject` that exist at call time, not later logins |
 
 - Implement `consume` as one atomic operation: a single conditional `UPDATE ... WHERE consumed_at IS
   NULL ... RETURNING` in SQL, or a Lua script / `WATCH`-`MULTI` in Redis. A read-then-write is a race
   that lets a stolen token be refreshed twice.
-- Keep a consumed token as a marker (family, subject, expiry) until it would have expired, so a replay
+- Store `session` whole, as one JSON value: later minor versions may add fields. Losing `session.audience`
+  gives no error and turns a token for another API into one for the module's `audience`.
+- Keep a consumed token as a marker (family, subject, client, expiry) until it would have expired, so a replay
   is reported as `reused` (family revoked) instead of `invalid`.
 
 `TokenRevocationStore`: `revoke(jti, expiresAt)` (finite epoch ms; the entry may be forgotten after it)
