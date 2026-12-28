@@ -1,5 +1,21 @@
 # @mik3dev/auth-crypto
 
+## 1.0.0-alpha.5
+
+### Patch Changes
+
+- e32bc45: - **Breaking:** while the keys or the `revocationStore` cannot be read, the guards answer `503 Service Unavailable` (`WsException('Service Unavailable')` on socket.io) instead of 401. Requests are still refused. Clients take a 401 as a bad token and log the user out, so an outage became a wave of logins.
+  - **Breaking:** `verifyJwt` and `RemoteJwks` report keys that cannot be read as the new `KeysUnavailableError`, which is not a `TokenError`. A key store that throws or returns an empty list counts as such. A custom `KeyResolver` has to throw `TokenError` when no key matches; any other error now means that the keys could not be read.
+- c3d169b: `verifyJwt` checks the options that decide what it accepts, and throws a `KeyError` when one is wrong. Before, these values, which TypeScript refuses but which can arrive from JavaScript or behind a cast, accepted tokens they should not:
+
+  - `issuer` or `audience` `undefined`, for example an environment variable that is not set: that check was skipped.
+  - `typ: null`: that check was skipped.
+  - `clockToleranceSec` as a string: `'1y'` accepted tokens that had expired up to a year before.
+
+  The Nest modules were not affected, since they validate their options at boot.
+
+  `audience` also accepts a list, where one match is enough. The type `VerifyOptions['audience']` is now `string | readonly string[]`.
+
 ## 1.0.0-alpha.4
 
 ### Patch Changes
