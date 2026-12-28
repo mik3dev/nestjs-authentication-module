@@ -1,5 +1,25 @@
 # @mik3dev/nestjs-auth
 
+## 1.0.0-alpha.5
+
+### Patch Changes
+
+- aecd799: - `issueSession` takes `clientId` (claim `client_id`), `audience` (claim `aud`, default the module's) and `loginId` (claim `sid`). They are kept with the session and repeated on every refresh.
+  - `refreshSession(token, { clientId })` and `revokeSession(token, { clientId })` check who presents the token. A session issued with a `clientId` needs the same one on every refresh. A mismatch is a 401 that does not use the token up and leaves the session alive.
+  - New `issueAccessToken(subject, options?)`: one access token without a session, for `client_credentials` or an app with refresh turned off.
+  - `Session` also returns `sessionId`, `jti`, `exp` and `scope`.
+  - **Breaking:** a custom `RefreshTokenStore` has to add `find()`, return `clientId` with `status: 'reused'`, and keep the new `clientId`, `audience` and `loginId` of the session. Without `find()` the app does not boot. Upgrade every issuer instance before you use the new options: an older one ignores them on refresh.
+  - **Breaking:** a reserved name in `claims` throws instead of being dropped, with the name of the option that sets it.
+- e32bc45: - **Breaking:** while the keys or the `revocationStore` cannot be read, the guards answer `503 Service Unavailable` (`WsException('Service Unavailable')` on socket.io) instead of 401. Requests are still refused. Clients take a 401 as a bad token and log the user out, so an outage became a wave of logins.
+  - **Breaking:** `verifyJwt` and `RemoteJwks` report keys that cannot be read as the new `KeysUnavailableError`, which is not a `TokenError`. A key store that throws or returns an empty list counts as such. A custom `KeyResolver` has to throw `TokenError` when no key matches; any other error now means that the keys could not be read.
+- 70639d4: - The guards' 401 carries `WWW-Authenticate` over HTTP, as RFC 6750 requires: `Bearer realm="api"` when the request brought no token, with `error="invalid_token"` when it was refused. A header that the app has already set is kept.
+  - The JWKS route answers a key-store failure with `Cache-Control: no-store`. Before, the 500 was marked as cacheable for 5 minutes.
+  - `PasswordService.policy` has the `minLength` and `maxLength` in force, defaults included.
+  - Docs: the login example stored the upgraded password hash without checking that the stored one was still the hash it had verified. **If you copied it and your app can change passwords, update it**: a change that landed during a login could be undone, and the old password would work again.
+- Updated dependencies [e32bc45]
+- Updated dependencies [c3d169b]
+  - @mik3dev/auth-crypto@1.0.0-alpha.5
+
 ## 1.0.0-alpha.4
 
 ### Patch Changes
