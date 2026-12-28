@@ -13,3 +13,15 @@ export class TokenError extends Error {
     this.name = 'TokenError';
   }
 }
+
+/**
+ * The verification keys could not be read (a key store that throws, a JWKS that cannot be fetched), so
+ * the token was not checked. Not a `TokenError`: the token may be good, and the same one may pass later.
+ * Never accept it meanwhile. `cause` is only `{ name }`: `KeyResolutionError` or `JwksUnavailable`.
+ */
+export class KeysUnavailableError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super('Verification keys unavailable', options);
+    this.name = 'KeysUnavailableError';
+  }
+}

@@ -3,7 +3,7 @@ import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { decodeProtectedHeader, SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
-import { KeyError, TokenError } from './errors';
+import { KeyError, KeysUnavailableError, TokenError } from './errors';
 import { signJwt, keyStoreResolver, localKeyResolver, verifyJwt, type VerifyOptions } from './jwt';
 import { importKey, type ManagedKey } from './keys';
 import { MemoryKeyStore } from './key-store';
@@ -399,27 +399,83 @@ describe('resolvers', () => {
     await expect(localKeyResolver([key])({ kid: key.kid })).rejects.toBeInstanceOf(TokenError);
   });
 
-  it('a resolver that throws a plain Error yields TokenError cause KeyResolutionError', async () => {
+  it('a resolver that throws a plain Error yields KeysUnavailableError, not a TokenError', async () => {
     const key = await keyFor('Ed25519');
     const token = await sign(key);
     const resolver = async () => {
       throw new Error('store down: secret-detail');
     };
     const err = await verifyJwt(token, resolver, opts(key)).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(TokenError);
-    expect((err as TokenError).cause).toEqual({ name: 'KeyResolutionError' });
+    expect(err).toBeInstanceOf(KeysUnavailableError);
+    expect(err).not.toBeInstanceOf(TokenError);
+    expect(err).toMatchObject({
+      name: 'KeysUnavailableError',
+      message: 'Verification keys unavailable',
+    });
+    expect((err as Error).cause).toEqual({ name: 'KeyResolutionError' });
     expect(inspect(err, { depth: 6 })).not.toContain('secret-detail');
+  });
+
+  it.each<[string, () => Promise<ManagedKey[]>]>([
+    ['rejects', () => Promise.reject(new Error('down'))],
+    [
+      'throws',
+      () => {
+        throw new Error('down');
+      },
+    ],
+    ['rejects with a TokenError', () => Promise.reject(new TokenError())],
+    ['returns no list', () => Promise.resolve(undefined as never)],
+    ['returns an empty list', () => Promise.resolve([])],
+  ])('a key store that %s yields KeysUnavailableError', async (_name, getVerificationKeys) => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key);
+    const store = { getActiveSigningKey: () => Promise.resolve(key), getVerificationKeys };
+    const err = await verifyJwt(token, keyStoreResolver(store), opts(key)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeysUnavailableError);
+    expect((err as Error).cause).toEqual({ name: 'KeyResolutionError' });
+  });
+
+  it.each([
+    [{ name: 'JwksUnavailable', reason: 'secret-detail' }, 'JwksUnavailable'],
+    [{ name: 'secret-detail' }, 'KeyResolutionError'],
+    [new Error('secret-detail'), 'KeyResolutionError'],
+    [undefined, 'KeyResolutionError'],
+  ])('a resolver KeysUnavailableError with cause %o is reported as %s only', async (cause, name) => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key);
+    const resolver = async () => {
+      throw new KeysUnavailableError({ cause });
+    };
+    const err = await verifyJwt(token, resolver, opts(key)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeysUnavailableError);
+    expect((err as Error).cause).toEqual({ name });
+    expect(inspect(err, { depth: 6 })).not.toContain('secret-detail');
+  });
+
+  it('a token that is bad without its key is a TokenError even when the keys are down', async () => {
+    const key = await keyFor('Ed25519');
+    let calls = 0;
+    const resolver = async () => {
+      calls += 1;
+      throw new Error('down');
+    };
+    const none = `${Buffer.from('{"alg":"none"}').toString('base64url')}.e30.`;
+    for (const token of ['a.b.c', '', none]) {
+      await expect(verifyJwt(token, resolver, opts(key))).rejects.toBeInstanceOf(TokenError);
+    }
+    expect(calls).toBe(0);
   });
 
   it('a resolver TokenError keeps its own cause name', async () => {
     const key = await keyFor('Ed25519');
     const token = await sign(key);
     const resolver = async () => {
-      throw new TokenError({ cause: { name: 'JwksUnavailable' } });
+      throw new TokenError({ cause: { name: 'UnknownKid' } });
     };
     const err = await verifyJwt(token, resolver, opts(key)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TokenError);
-    expect((err as TokenError).cause).toEqual({ name: 'JwksUnavailable' });
+    expect((err as TokenError).cause).toEqual({ name: 'UnknownKid' });
   });
 
   it('keyStoreResolver: sees keys added by MemoryKeyStore.rotate() without rebuilding', async () => {

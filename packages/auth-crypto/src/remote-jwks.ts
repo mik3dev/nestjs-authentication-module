@@ -1,6 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import { isSigningAlgorithm, SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
-import { KeyError, TokenError } from './errors';
+import { KeyError, KeysUnavailableError, TokenError } from './errors';
 import { assertKnownOptions } from './known-options';
 import { PRIVATE_MEMBERS } from './jwk-members';
 import { importKey } from './keys';
@@ -66,8 +66,8 @@ interface CachedKey {
 /** Thrown when a body passes the size limit, so the read loop can tell it from a read error. */
 class SizeLimitError extends Error {}
 
-/** No usable key set and none cached: a token cannot be checked, so it is rejected. */
-const jwksUnavailable = () => new TokenError({ cause: { name: 'JwksUnavailable' } });
+/** No usable key set and none cached: a token cannot be checked, which says nothing about the token. */
+const jwksUnavailable = () => new KeysUnavailableError({ cause: { name: 'JwksUnavailable' } });
 
 /** A fetch failure whose message and cause are fixed strings: no body, no URL. */
 function fetchFailure(message: string, cause?: unknown): Error {

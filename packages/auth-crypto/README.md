@@ -65,7 +65,7 @@ const at = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: '15m
 await verifyJwt(at, resolver, { issuer, audience, algorithms: SIGNING_ALGORITHMS, typ: { values: ['at+jwt'] } });
 ```
 
-`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. An unknown option is a `KeyError` (a mistyped `typ` would otherwise skip that check), and so is an `issuer` or `audience` that is missing or empty (a setting that was never defined would otherwise accept a token from any issuer or for any API), a `typ` that is not a rule, and a `clockToleranceSec` that is not a number of 0 or more (the string `'1y'` would otherwise accept a token that expired months ago). `audience` can be a list, for a route that serves several APIs: one match is enough. Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the resolver itself fails (a key store throws), the cause name is `KeyResolutionError`; a `RemoteJwks` with no usable cached set gives `JwksUnavailable`. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
+`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. An unknown option is a `KeyError` (a mistyped `typ` would otherwise skip that check), and so is an `issuer` or `audience` that is missing or empty (a setting that was never defined would otherwise accept a token from any issuer or for any API), a `typ` that is not a rule, and a `clockToleranceSec` that is not a number of 0 or more (the string `'1y'` would otherwise accept a token that expired months ago). `audience` can be a list, for a route that serves several APIs: one match is enough. Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the keys cannot be read, the token is not checked and the error is `KeysUnavailableError`, which is **not** a `TokenError`: the token may be good, so answer 503 and not 401, and never accept it. Its cause name is `KeyResolutionError` (a key store that throws or returns no keys, or a resolver that throws) or `JwksUnavailable` (a `RemoteJwks` with no usable cached set). In a `KeyResolver` of your own, throw `TokenError` when no key matches; any other error counts as keys that could not be read. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
 
 ## Remote JWKS
 
@@ -85,7 +85,7 @@ await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'
 | `allowInsecureUrl` | `false` | Allow an `http:` URL (local development only). Without it only `https:` is accepted; other schemes are always refused |
 | `cooldownMs` | 30 s | Minimum time between two fetches, whatever kids tokens carry |
 | `maxAgeMs` | 10 min | Age after which the set is refreshed in the background (known kids never wait) |
-| `maxStaleMs` | 1 h | Fail closed: after this long without a successful refresh the set is dropped and tokens are rejected until a refresh works |
+| `maxStaleMs` | 1 h | Fail closed: after this long without a successful refresh the set is dropped and tokens are rejected (`KeysUnavailableError`) until a refresh works |
 | `timeoutMs` | 5 s | Abort a slower fetch |
 | `maxBytes` | 64 KiB | Reject a larger body |
 | `onRefreshError` | none | Called when a fetch fails, also at cold start, at most once per cooldown. The error never contains the URL or response content. Also called once per refresh with `ML-DSA-65 key skipped: requires Node >= 24.7.0` when an allowed ML-DSA-65 key is skipped on a Node without ML-DSA |
@@ -98,4 +98,4 @@ Notes:
 
 ## Versioning
 
-See [Versioning](https://github.com/mik3dev/nestjs-authentication-module#versioning): exported names, options, defaults and types are stable from `1.0.0` on; error texts are not. Rely on `KeyError` / `TokenError`.
+See [Versioning](https://github.com/mik3dev/nestjs-authentication-module#versioning): exported names, options, defaults and types are stable from `1.0.0` on; error texts are not. Rely on `KeyError` / `TokenError` / `KeysUnavailableError`.

@@ -6,6 +6,7 @@ import {
   ImATeapotException,
   Logger,
   Module,
+  ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
   type CanActivate,
@@ -461,7 +462,7 @@ describe('access-token revocation', () => {
     }
   });
 
-  it("revocation store error is 401 and warns 'Revocation check failed' at most once per 30 s", async () => {
+  it("revocation store error is 503 and warns 'Revocation check failed' at most once per 30 s", async () => {
     const store: TokenRevocationStore = {
       revoke: () => Promise.resolve(),
       isRevoked: () => Promise.reject(new Error('redis down: secret-detail')),
@@ -473,13 +474,13 @@ describe('access-token revocation', () => {
     let clock = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     try {
-      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      expect(await run(guard, bearer(token))).toBeInstanceOf(ServiceUnavailableException);
       expect(logs()).toHaveLength(1);
       clock += 29_000;
-      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      expect(await run(guard, bearer(token))).toBeInstanceOf(ServiceUnavailableException);
       expect(logs()).toHaveLength(1);
       clock += 2_000;
-      expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      expect(await run(guard, bearer(token))).toBeInstanceOf(ServiceUnavailableException);
       expect(logs()).toHaveLength(2);
       expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-detail');
     } finally {

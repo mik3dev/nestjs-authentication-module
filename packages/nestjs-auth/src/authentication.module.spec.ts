@@ -1,11 +1,25 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { Controller, Get, Injectable, Logger, Module, type INestApplication } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Injectable,
+  Logger,
+  Module,
+  ServiceUnavailableException,
+  type INestApplication,
+} from '@nestjs/common';
 import request from 'supertest';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { Public } from './decorators';
 import { fromCookie } from './verification/extractors';
-import { KeyError, MemoryKeyStore, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
+import {
+  KeyError,
+  KeysUnavailableError,
+  MemoryKeyStore,
+  type KeyStore,
+  type ManagedKey,
+} from '@mik3dev/auth-crypto';
 import { toPublicJwks } from './index';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
@@ -139,7 +153,7 @@ describe('AuthenticationModule', () => {
       }
     });
 
-    it('a keyStore whose getVerificationKeys rejects at request time: 401 and one throttled Logger.warn', async () => {
+    it('a keyStore whose getVerificationKeys rejects at request time: 503 and one throttled Logger.warn', async () => {
       const inner = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
       let down = false;
       const keyStore: KeyStore = {
@@ -161,15 +175,21 @@ describe('AuthenticationModule', () => {
       vi.spyOn(Date, 'now').mockImplementation(() => clock);
 
       down = true;
-      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow(
+        new ServiceUnavailableException('Service Unavailable'),
+      );
       expect(resolutionLogs()).toEqual([['Key resolution failed']]);
 
       clock += 29_000; // a second failure within 30 s does not log again
-      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow(
+        new ServiceUnavailableException('Service Unavailable'),
+      );
       expect(resolutionLogs()).toHaveLength(1);
 
       clock += 2_000; // past the window: logged again
-      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow('Unauthorized');
+      await expect(guard.canActivate(context(bearer(token)))).rejects.toThrow(
+        new ServiceUnavailableException('Service Unavailable'),
+      );
       expect(resolutionLogs()).toHaveLength(2);
 
       const logged = JSON.stringify(warn.mock.calls);
@@ -180,6 +200,31 @@ describe('AuthenticationModule', () => {
       down = false; // recovery: valid again, nothing more logged
       await expect(guard.canActivate(context(bearer(token)))).resolves.toBe(true);
       expect(resolutionLogs()).toHaveLength(2);
+    });
+
+    it.each<[string, () => Promise<ManagedKey[]>]>([
+      ['returns no list of keys', () => Promise.resolve(undefined as never)],
+      ['returns an empty list', () => Promise.resolve([])],
+      ['throws KeysUnavailableError itself', () => Promise.reject(new KeysUnavailableError())],
+    ])('a keyStore that %s at request time: 503 and a warn', async (_name, outage) => {
+      const inner = await MemoryKeyStore.generate({ gracePeriodMs: 60_000 });
+      let broken = false;
+      const keyStore: KeyStore = {
+        getActiveSigningKey: () => inner.getActiveSigningKey(),
+        getVerificationKeys: () => (broken ? outage() : inner.getVerificationKeys()),
+      };
+      const module = await compile(
+        AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore }),
+      );
+      const { accessToken: token } = await module
+        .get(AuthenticationService)
+        .issueSession('u1', { amr: ['pwd'] });
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      broken = true;
+      await expect(
+        module.get(JwtAuthGuard).canActivate(context(bearer(token))),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(warn.mock.calls).toEqual([['Key resolution failed']]);
     });
 
     it('an invalid token does not log a key resolution failure', async () => {

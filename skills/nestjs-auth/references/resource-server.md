@@ -102,14 +102,14 @@ RFC 7638 thumbprint of the same public key. If the issuer set an explicit `kid`,
   refreshed in the background (stale-while-revalidate).
 - An unknown `kid` triggers a fetch, but fetches happen at most once per 30 s whatever kids tokens
   carry, so random kids cannot flood the issuer or lock out valid users.
-- Fail closed: after 1 hour without a successful refresh the set is dropped and every token is 401
+- Fail closed: after 1 hour without a successful refresh the set is dropped and every token is 503
   until a fetch works. Blocking the endpoint cannot keep a removed key valid forever.
 - Fetches time out after 5 s, the body is capped at 64 KiB, redirects are refused.
 - Keys without `kid` or `alg`, with `alg` outside `algorithms`, with `use` other than `sig`, with
   `key_ops` lacking `verify`, with private members, or with a duplicated `kid` are skipped.
 - A token's header `alg` must be in `algorithms` and equal the key's own `alg`.
 - Every failed fetch (cold start included) logs warn `JWKS refresh failed: <reason>`, at most once per
-  30 s. Reasons are fixed strings, listed in troubleshooting.md. During a cold-start failure tokens get 401.
+  30 s. Reasons are fixed strings, listed in troubleshooting.md. During a cold-start failure tokens get 503.
 
 Consequence for key removal: after the issuer drops a key, a resource server may accept it for up to
 10 minutes, or up to 1 hour if the JWKS endpoint is unreachable.
@@ -154,7 +154,7 @@ supported.
 - Access tokens are valid until `exp`. An issuer's `revokeAccessToken` reaches this service only if
   `revocationStore` here reads the same data the issuer writes (a shared Redis or SQL table). With a
   `MemoryTokenRevocationStore` here, issuer revocations are never seen.
-- The check runs on every request after the claims. A throwing store is 401 plus warn
+- The check runs on every request after the claims. A throwing store is 503 plus warn
   `Revocation check failed` (at most once per 30 s).
 - Give the resource server read-only access to the denylist; it never needs to write. The example
   shows a least-privilege Postgres role:

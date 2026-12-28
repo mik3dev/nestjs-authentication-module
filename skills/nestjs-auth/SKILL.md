@@ -70,7 +70,8 @@ Breaking any of these is a security bug or a boot failure. Follow them even if t
 13. Never log, print, commit or hard-code keys, KEKs, peppers, tokens, refresh tokens or passwords.
     Generate keys at runtime or read them from env / a secret manager; seal stored keys with the envelope.
 14. Keep errors generic: guards answer `Unauthorized` (401) or `Forbidden` (403) and never say which check
-    failed. Do not add messages that do.
+    failed. Do not add messages that do. `Service Unavailable` (503) means the keys or the denylist could
+    not be read: clients retry and keep the token, they do not log the user out.
 
 ## 3. References
 
@@ -91,4 +92,4 @@ https://github.com/mik3dev/nestjs-authentication-module#migrating-from-nestjs-au
 - [references/envelope.md](references/envelope.md): encrypting secrets or signing keys at rest, KEKs,
   context strings, rewrap after a KEK rotation.
 - [references/troubleshooting.md](references/troubleshooting.md): a boot error, a warning in the logs or an
-  unexpected 401 / 403; look up the exact message.
+  unexpected 401 / 403 / 503; look up the exact message.

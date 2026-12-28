@@ -21,6 +21,9 @@ export interface KeyStore {
    * Keys a verifier must accept and the JWKS must publish: next + active + unexpired retiring.
    * Order: active, next, then retiring (newest first).
    *
+   * An error, or an empty list, means that the keys cannot be read: no token can be checked, and the
+   * guards answer 503.
+   *
    * Called on every verification and every JWKS request, so a custom store must make it cheap
    * and cached (for example memoised with a short TTL), not a network or KMS call per request.
    */

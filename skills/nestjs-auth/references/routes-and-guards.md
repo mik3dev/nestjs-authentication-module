@@ -25,7 +25,8 @@ Pipeline, in order (the same for the global and the per-route guards):
 
 Failures: `401 Unauthorized` (no token, bad token, `validateUser` said no) or `403 Forbidden`
 (authenticated but roles / scopes / `amr` / CSRF fail). The response never says which check failed;
-keep it that way.
+keep it that way. `503 Service Unavailable` means that the keys or the `revocationStore` could not be
+read, so the token was not checked: still refused, but the client should retry and keep its token.
 
 Over HTTP the guards' 401 carries `WWW-Authenticate`: `Bearer realm="api"` without a token,
 `Bearer realm="api", error="invalid_token"` with one that was refused. Do not add an exception filter
@@ -291,8 +292,8 @@ export class PublicGateway {
 - Every message is verified from the handshake token. A client can connect without a token (guards do
   not run on `handleConnection`); its guarded messages are refused. To refuse the connection itself,
   check the handshake in `handleConnection` and disconnect.
-- Denials are `WsException('Unauthorized')` / `WsException('Forbidden')` (sent as an `exception`
-  event) when `@nestjs/websockets` is installed, else the HTTP exceptions.
+- Denials are `WsException('Unauthorized')` / `WsException('Forbidden')` /
+  `WsException('Service Unavailable')` (sent as an `exception` event) when `@nestjs/websockets` is installed, else the HTTP exceptions.
 - `@CurrentUser()` is per message: matched by the message payload object, so a message never sees
   another message's user. A non-object payload (a string or number) or a `@Public()` message gets
   `undefined`.

@@ -1,4 +1,8 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 
 /** The `WsException` class of `@nestjs/websockets` (an optional peer, loaded lazily). */
 export type WsExceptionClass = new (error: string | object) => Error;
@@ -30,21 +34,24 @@ export async function resolveWsException(
 
 let cached: Promise<WsExceptionClass | undefined> | undefined;
 
+function denialMessage(error: unknown): string | undefined {
+  if (error instanceof UnauthorizedException) return 'Unauthorized';
+  if (error instanceof ForbiddenException) return 'Forbidden';
+  if (error instanceof ServiceUnavailableException) return 'Service Unavailable';
+  return undefined;
+}
+
 /**
  * socket.io denial: `BaseWsExceptionFilter` reports only a `WsException` (instanceof) to the
- * client, so 401 / 403 become `WsException('Unauthorized' | 'Forbidden')`. Without
- * `@nestjs/websockets` the HTTP exception is kept. Other errors pass through unchanged.
+ * client, so 401 / 403 / 503 become a `WsException` with the message `Unauthorized`, `Forbidden` or
+ * `Service Unavailable`. Without `@nestjs/websockets` the HTTP exception is kept. Other errors pass
+ * through unchanged.
  */
 export async function toWsDenial(
   error: unknown,
   resolve: () => Promise<WsExceptionClass | undefined> = cachedWsException,
 ): Promise<unknown> {
-  const message =
-    error instanceof UnauthorizedException
-      ? 'Unauthorized'
-      : error instanceof ForbiddenException
-        ? 'Forbidden'
-        : undefined;
+  const message = denialMessage(error);
   if (message === undefined) return error;
   const WsException = await resolve();
   return WsException ? new WsException(message) : error;

@@ -4,7 +4,7 @@ import { ed25519Pem, mlDsaPem, rsaPem } from './__fixtures__/keys';
 import { mlDsaSupported } from './ml-dsa';
 import { importKey } from './keys';
 import { signJwt, verifyJwt } from './jwt';
-import { KeyError, TokenError } from './errors';
+import { KeyError, KeysUnavailableError, TokenError } from './errors';
 import { RemoteJwks, type RemoteJwksOptions } from './remote-jwks';
 
 type PublicJwkJson = Record<string, unknown>;
@@ -167,12 +167,31 @@ describe('RemoteJwks', () => {
     await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
   });
 
-  it('cold failure rejects with TokenError cause JwksUnavailable', async () => {
+  it('cold failure rejects with KeysUnavailableError, not a TokenError', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('down SECRET'));
     const remote = new RemoteJwks('https://issuer.example/jwks', { fetch });
     const err = await remote.resolver(header('k1')).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeysUnavailableError);
+    expect(err).not.toBeInstanceOf(TokenError);
+    expect((err as Error).cause).toEqual({ name: 'JwksUnavailable' });
+  });
+
+  it('a header that no key could match is a TokenError during an outage, without a fetch', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('down'));
+    const remote = new RemoteJwks('https://issuer.example/jwks', { fetch });
+    await expect(remote.resolver(header(undefined))).rejects.toBeInstanceOf(TokenError);
+    await expect(remote.resolver(header('k1', 'HS256'))).rejects.toBeInstanceOf(TokenError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('an unknown kid stays a TokenError while cached keys are in use and refreshes fail', async () => {
+    const { remote, fetch, advance } = await setup();
+    await remote.resolver(header('k1'));
+    fetch.mockRejectedValue(new Error('down'));
+    advance(30_000);
+    const err = await remote.resolver(header('other')).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TokenError);
-    expect((err as TokenError).cause).toEqual({ name: 'JwksUnavailable' });
+    expect((err as TokenError).cause).toEqual({ name: 'UnknownKid' });
   });
 
   it('reports "JWKS unavailable" when nothing is cached', async () => {

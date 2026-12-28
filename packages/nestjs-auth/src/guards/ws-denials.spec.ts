@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   ImATeapotException,
+  Logger,
   Module,
+  ServiceUnavailableException,
   UnauthorizedException,
   type ArgumentsHost,
   type ExecutionContext,
@@ -80,7 +82,27 @@ describe('socket.io denials with the real @nestjs/websockets', () => {
     expect(filtered(error)).toEqual({ status: 'error', message: 'Forbidden' });
   });
 
-  it('a validateUser throw that is not a 401/403 propagates unchanged', async () => {
+  it('an outage is a WsException that says Service Unavailable, and drops the socket user', async () => {
+    let down = false;
+    const guard = await issuerGuard({
+      revocationStore: {
+        revoke: () => Promise.resolve(),
+        isRevoked: () => (down ? Promise.reject(new Error('secret-detail')) : Promise.resolve(false)),
+      },
+    });
+    const client = { data: {}, handshake: { auth: { token: await signRaw(claims()) } } };
+    await guard.canActivate(wsContext(client));
+    expect(client.data).toHaveProperty('user');
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    down = true;
+    const error = await denial(guard.canActivate(wsContext(client)));
+    expect(error).toBeInstanceOf(WsException);
+    expect(filtered(error)).toEqual({ status: 'error', message: 'Service Unavailable' });
+    expect(client.data).not.toHaveProperty('user');
+    vi.restoreAllMocks();
+  });
+
+  it('a validateUser throw that is not a 401, 403 or 503 propagates unchanged', async () => {
     const guard = await issuerGuard({
       validateUser: () => {
         throw new ImATeapotException();
@@ -93,8 +115,12 @@ describe('socket.io denials with the real @nestjs/websockets', () => {
 
 describe('toWsDenial / resolveWsException', () => {
   it('keeps the HTTP exception when @nestjs/websockets cannot be loaded', async () => {
-    const error = new UnauthorizedException('Unauthorized');
-    expect(await toWsDenial(error, () => Promise.resolve(undefined))).toBe(error);
+    for (const error of [
+      new UnauthorizedException('Unauthorized'),
+      new ServiceUnavailableException('Service Unavailable'),
+    ]) {
+      expect(await toWsDenial(error, () => Promise.resolve(undefined))).toBe(error);
+    }
   });
 
   it('is undefined when the module cannot be loaded or has no WsException class', async () => {
