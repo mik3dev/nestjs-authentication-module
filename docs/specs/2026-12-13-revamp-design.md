@@ -268,7 +268,7 @@ So no Redis code ships in v1. `examples/auth-server/src/storage` has the referen
 What a Redis implementation has to get right:
 
 - **Atomic `consume`:** mark the token and read its state in one Lua script. A `GET` followed by a `SET` lets two concurrent calls both succeed.
-- **Expiry:** decide against the `now` argument. Use the Redis TTL only to clean up, later than the real expiry.
+- **Expiry:** decide against the `now` argument. Use the Redis TTL only to clean up. A used token has to stay until every token of its family has expired, not only itself (#65): on each rotation, extend the TTL of the family's used tokens to the expiry of the new one, plus a few minutes.
 - **Revoked families:** keep the revoked mark at least as long as any token of the family, plus a few minutes for a refresh in flight.
 - **Cluster:** a script can only touch one hash slot, so its keys need a shared hash tag.
 - **Eviction:** use `maxmemory-policy noeviction`. An evicted revocation makes the token valid again.

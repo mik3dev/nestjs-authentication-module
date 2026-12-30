@@ -137,9 +137,9 @@ export class AuthenticationService {
   }
 
   /**
-   * Logout: revokes the token's family. Malformed, unknown or expired tokens are a silent no-op, and so
-   * is a token of another client when `options` is given. Without `options`, whoever holds the token can
-   * end the session.
+   * Logout: revokes the token's family, also with a used token. Malformed or unknown tokens, and those
+   * that expired without being used, are a silent no-op, and so is a token of another client when
+   * `options` is given. Without `options`, whoever holds the token can end the session.
    */
   async revokeSession(refreshToken: unknown, options?: ClientCheckOptions): Promise<void> {
     const clientId = presentedClient(options);

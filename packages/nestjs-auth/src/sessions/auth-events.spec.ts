@@ -112,6 +112,23 @@ describe('onAuthEvent: what is reported', () => {
     expect(events).toHaveLength(1);
   });
 
+  it('reports a used token that comes back after its own expiry, but not one that was never used', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const service = await setup({ refreshTokenExpiresIn: '60m' });
+    const used = await service.issueSession('u1', { amr: ['pwd'] });
+    const neverUsed = await service.issueSession('u2', { amr: ['pwd'] });
+    const sessionId = familyOf(used.refreshToken);
+    clock = T0 + 30 * 60_000;
+    await service.refreshSession(used.refreshToken);
+    events.length = 0;
+
+    clock = T0 + 61 * 60_000;
+    await expect(service.refreshSession(neverUsed.refreshToken)).rejects.toThrow('Unauthorized');
+    expect(events).toEqual([]);
+    await expect(service.refreshSession(used.refreshToken)).rejects.toThrow('Unauthorized');
+    expect(events).toEqual([{ type: 'refresh.reused', at: clock, sessionId, subject: 'u1' }]);
+  });
+
   it('leaves subject out when a custom store does not return it on reuse', async () => {
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     vi.spyOn(store, 'consume').mockResolvedValue({ status: 'reused', familyId: 'f1' } as never);

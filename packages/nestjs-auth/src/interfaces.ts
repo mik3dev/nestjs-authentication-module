@@ -37,7 +37,8 @@ export interface AuthModuleOptions {
    * Absolute cap on a session (refresh family) from `issueSession`, across rotations: whole
    * seconds or a timespan such as "30d". Default: no cap. It also caps the access token
    * lifetime (`exp` never passes the session deadline), and a refresh with less than 1 s left
-   * to the deadline is 401.
+   * to the deadline is 401. Set it: the store keeps one used token per refresh until the session
+   * ends, so a session without a cap that is always in use grows without limit.
    */
   sessionMaxAge?: ExpiresIn;
   /**
