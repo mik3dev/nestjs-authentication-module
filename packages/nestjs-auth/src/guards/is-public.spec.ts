@@ -130,6 +130,12 @@ describe('isPublic in a guard of the app', () => {
       bearer() {
         return 'reached';
       }
+      @SetMetadata(BEARER, true)
+      @UseIssuerAuth()
+      @Get('marked')
+      marked() {
+        return 'reached';
+      }
       @Public()
       @Get('open')
       open() {
@@ -171,9 +177,9 @@ describe('isPublic in a guard of the app', () => {
     }
   });
 
-  it('leaves a route that takes an access token to the per-route guard', async () => {
+  it.each(['bearer', 'marked'])('leaves the token route /plain/%s to the per-route guard', async name => {
     const own = await boot(false, [{ provide: APP_GUARD, useClass: OwnGuard }]);
-    const get = () => request(own.getHttpServer() as never).get('/plain/bearer');
+    const get = () => request(own.getHttpServer() as never).get(`/plain/${name}`);
     expect((await get()).status).toBe(401);
     const token = await signRaw(claims());
     expect((await get().set('Authorization', `Bearer ${token}`)).status).toBe(200);

@@ -48,13 +48,16 @@ for it. A header already set on the response (for example by `validateUser`, for
 - `globalGuard: false` leaves every unguarded route open, and `@Roles` / `@Scopes` / `@RequireAmr`
   protect nothing on a route no guard runs on. Do not turn it off to fix a 401: mark the route
   `@Public()` or send a token.
-- An app that authenticates its routes in another way (browser sessions) sets `globalGuard: false` and
-  registers its own `APP_GUARD`. `isPublic(reflector, context)` gives it the same answer as the
+- An app that authenticates its routes in another way (browser sessions) sets `globalGuard: false` on
+  every module it registers and adds its own `APP_GUARD`. `isPublic(reflector, context)` gives it the same answer as the
   library's global guard, the JWKS route included: `false` where `@Roles`, `@Scopes`, `@RequireAmr` or a
   marker applies. It does not enforce those decorators.
 - That guard runs before the library's per-route guards, so it must skip routes that take an access
   token, or they get 401 with a valid one. Set the mark and the guard in one decorator (`BearerAuth`
   below), never the mark alone: that leaves the route open.
+- In a resource server, `BearerAuth` uses `JwtClientAuthGuard` (`JwtAuthGuard` fails DI there). Marker
+  routes need the mark too: `applyDecorators(SetMetadata(BEARER, true), UseClientAuth())`. Never put two
+  of these on one route: both guards run.
 
 ```ts
 import {

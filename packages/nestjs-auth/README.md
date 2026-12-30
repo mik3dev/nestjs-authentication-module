@@ -499,7 +499,7 @@ The pipeline, in order: `@UseClientAuth()` / `@UseIssuerAuth()` marker (global g
 
 ### A global guard of your own
 
-An app that authenticates its own routes in another way, for example with browser sessions, sets `globalGuard: false` and registers a guard of its own as `APP_GUARD`. `isPublic(reflector, context)` tells it which routes are open, with the same answer as the library's global guard. That includes the JWKS route.
+An app that authenticates its own routes in another way, for example with browser sessions, sets `globalGuard: false` on every module of this library that it registers, and adds a guard of its own as `APP_GUARD`. `isPublic(reflector, context)` tells it which routes are open, with the same answer as the library's global guard. That includes the JWKS route.
 
 Your guard runs before the library's per-route guards, so it must let the routes through that take an access token, or they answer 401 even with a valid one. Mark them with one decorator that also adds the guard (`BearerAuth` below): the mark without the guard would leave the route open.
 
@@ -533,6 +533,11 @@ export class SessionGuard implements CanActivate {
   }
 }
 ```
+
+`BearerAuth` is for tokens of your own issuer. For the others, change what goes next to the mark, and never combine two of them on one route:
+
+- In a resource server, use `UseGuards(JwtClientAuthGuard)`: `JwtAuthGuard` fails to boot without `AuthenticationModule`.
+- `@UseClientAuth()` and `@UseIssuerAuth()` routes need the mark too: `applyDecorators(SetMetadata(BEARER, true), UseClientAuth())`.
 
 `isPublic` is `false` where `@Roles()`, `@Scopes()`, `@RequireAmr()`, `@UseClientAuth()` or `@UseIssuerAuth()` applies, even with an inherited `@Public()`. It only says whether a route is open: your guard does not enforce `@Roles()`, `@Scopes()` or `@RequireAmr()`; the library's guards do.
 
