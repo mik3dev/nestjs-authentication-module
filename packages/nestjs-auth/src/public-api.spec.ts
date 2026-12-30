@@ -31,6 +31,7 @@ describe('public API', () => {
       'fromCookie',
       'fromSocketIoHandshake',
       'importKey',
+      'isPublic',
       'toPublicJwks',
     ]);
   });

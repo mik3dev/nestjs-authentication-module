@@ -40,7 +40,18 @@ export function readRequirements(
   };
 }
 
+/**
+ * True when the route is open: `@Public()` applies (on the method, the class or a base class) and
+ * nothing on the route demands authentication. For a global guard of the app
+ * (`globalGuard: false`); the library's global guard uses the same function.
+ *
+ * `false` where `@Roles`, `@Scopes`, `@RequireAmr`, `@UseClientAuth` or `@UseIssuerAuth` applies,
+ * even with an inherited `@Public()`.
+ */
 export function isPublic(reflector: Reflector, context: ExecutionContext): boolean {
+  // Fail closed: @Public (possibly inherited from a base class) never lifts explicit requirements.
+  if (authWith(reflector, context) !== undefined) return false;
+  if (Object.keys(readRequirements(reflector, context)).length > 0) return false;
   return (
     reflector.getAllAndOverride<boolean | undefined>(IS_PUBLIC_KEY, [
       context.getHandler(),
