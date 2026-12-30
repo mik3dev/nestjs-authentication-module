@@ -35,11 +35,6 @@ export interface KeyStore {
    * and cached (for example memoised with a short TTL), not a network or KMS call per request.
    */
   getVerificationKeys(): Promise<ManagedKey[]>;
-  /**
-   * Promotes the next key to active and returns it (the default one, if the store has several).
-   * Optional: static stores do not rotate.
-   */
-  rotate?(): Promise<ManagedKey>;
 }
 
 const STATUS_ORDER: Readonly<Record<KeyStatus, number>> = { active: 0, next: 1, retiring: 2 };

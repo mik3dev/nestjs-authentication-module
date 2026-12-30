@@ -179,7 +179,7 @@ The four packages are released together with the same version. From `1.0.0` on t
 **Stable:**
 
 - What the packages and the `/envelope` and `/password` subpaths export: names, options, default values and types.
-- The documented behaviour: HTTP status codes, boot validation, the claims of the access token, and what `KeyStore`, `RefreshTokenStore` and `TokenRevocationStore` must do. A method added to one of these interfaces is optional.
+- The documented behaviour: HTTP status codes, boot validation, the claims of the access token, and what `KeyStore`, `RefreshTokenStore` and `TokenRevocationStore` must do. A method added to one of these interfaces is optional. So is a field added to `SessionData`, which is where new session data goes: a store has to save `session` whole, as one JSON value, or the new field is lost.
 - Stored data: password hashes and sealed values written by one `1.x` version can be read by the later ones.
 - Support for the Node.js and NestJS versions that their own projects still maintain. Dropping one that reached its end of life can be a minor version.
 
@@ -188,7 +188,7 @@ The four packages are released together with the same version. From `1.0.0` on t
 - The text of errors and log lines. Rely on the error class, the HTTP status or the documented codes (such as `problems` in the password check).
 - The constructors of the classes that Nest builds (`AuthenticationService`, `PasswordService`, the guards, the modules, `JwksController`). Get them by injection. `new CsrfGuard(options)` is the exception: it is covered, and so is overriding its `canActivate`.
 - New members of open lists: `AuthEvent` types, password `problems`, access-token claims, signing algorithms. Give a `switch` over them a `default`, and do not rely on having listed them all. `algorithms` defaults to every supported algorithm; set it if you want a fixed list.
-- Anything a package does not export.
+- Anything a package does not export, and `assertDistinctKeys` of `@mik3dev/auth-crypto`, which is exported only for `@mik3dev/nestjs-auth`.
 
 A security fix may, in any version, reject input that was accepted before or raise a security default such as the argon2id cost or the minimum key size. The changelog says so when it happens.
 

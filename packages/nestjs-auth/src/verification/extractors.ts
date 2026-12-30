@@ -47,7 +47,11 @@ const COOKIE_OPTIONS: Record<keyof CookieExtractorOptions, true> = {
   csrf: true,
 };
 
-/** A `TokenExtractor` that reads a cookie; the guard uses `cookie` to know the token is cookie-borne. */
+/**
+ * A `TokenExtractor` that reads a cookie; the guard uses `cookie` to know the token is cookie-borne.
+ * Internal, but a plain property on purpose: a `WeakMap` or a symbol of this module would miss an
+ * extractor made by another copy of it (ESM next to CJS), and the CSRF check would be skipped.
+ */
 export interface CookieExtractor extends TokenExtractor {
   /** Cookie settings the guard reads. */
   readonly cookie: {
@@ -84,7 +88,7 @@ function normalizeOrigin(origin: string): string {
  * Reads a single cookie from `headers.cookie`. `request.cookies` is never used (no cookie-parser
  * dependency, same behaviour on Express and Fastify). Zero or duplicate cookies of that name give no token.
  */
-export function fromCookie(name: string, options: CookieExtractorOptions = {}): CookieExtractor {
+export function fromCookie(name: string, options: CookieExtractorOptions = {}): TokenExtractor {
   if (typeof name !== 'string' || !COOKIE_NAME.test(name)) throw new Error('invalid cookie name');
   const unknown = findUnknownOption(options, COOKIE_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown cookie option${quoteOption(unknown)}`);
@@ -103,7 +107,7 @@ export function fromCookie(name: string, options: CookieExtractorOptions = {}): 
     const [value] = values;
     return values.length === 1 && value !== undefined && TOKEN_VALUE.test(value) ? value : undefined;
   };
-  return Object.assign(extract, { cookie });
+  return Object.assign(extract, { cookie }) satisfies CookieExtractor;
 }
 
 export function isCookieExtractor(extractor: TokenExtractor): extractor is CookieExtractor {

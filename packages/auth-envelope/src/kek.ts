@@ -24,8 +24,8 @@ export type KekInput =
       secretKey?: never;
       /** Not allowed on this entry (`never`). */
       publicKey?: never;
-      /** Marks the KEK that seals new values; exactly one entry sets it. */
-      current?: true;
+      /** `true` marks the KEK that seals new values; exactly one entry has it. */
+      current?: boolean;
     }
   | {
       /** Unique id, `[A-Za-z0-9_-]{1,32}`; stored in every sealed value. */
@@ -38,8 +38,8 @@ export type KekInput =
       publicKey?: never;
       /** Not allowed on this entry (`never`). */
       key?: never;
-      /** Marks the KEK that seals new values; exactly one entry sets it. */
-      current?: true;
+      /** `true` marks the KEK that seals new values; exactly one entry has it. */
+      current?: boolean;
     }
   | {
       /** Unique id, `[A-Za-z0-9_-]{1,32}`; stored in every sealed value. */
@@ -52,8 +52,8 @@ export type KekInput =
       secretKey?: never;
       /** Not allowed on this entry (`never`). */
       key?: never;
-      /** Marks the KEK that seals new values; exactly one entry sets it. */
-      current?: true;
+      /** `true` marks the KEK that seals new values; exactly one entry has it. */
+      current?: boolean;
     };
 
 export type ParsedKek =
@@ -169,7 +169,7 @@ function resolveKek(input: unknown): Resolved {
   const mode = own(o, 'mode');
   const current = own(o, 'current');
   if (typeof id !== 'string' || !ID_RE.test(id)) return fail();
-  if (current !== undefined && current !== true) return fail();
+  if (current !== undefined && typeof current !== 'boolean') return fail();
   const isCurrent = current === true;
 
   if (mode === 'aes-kw') {

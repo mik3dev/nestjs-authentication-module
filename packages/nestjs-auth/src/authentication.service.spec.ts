@@ -81,6 +81,7 @@ const verify = (token: string) =>
     issuer: 'test-issuer',
     audience: 'test-audience',
     algorithms: SIGNING_ALGORITHMS,
+    typ: { values: ['at+jwt'] },
   });
 
 beforeEach(async () => {

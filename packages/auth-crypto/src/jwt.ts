@@ -70,8 +70,12 @@ export interface VerifyOptions {
   algorithms: readonly SigningAlgorithm[];
   /** Clock skew tolerated when checking `exp` and `nbf`, in seconds: a number, 0 or more. */
   clockToleranceSec?: number;
-  /** Undefined means no typ check. */
-  typ?: TypRule;
+  /**
+   * The `typ` header a token must have, such as `{ values: ['at+jwt'] }` for access tokens or
+   * `{ values: ['JWT'] }` for ID tokens. It is what tells one kind of token from another, so leaving it
+   * out is a `KeyError`; `'any'` skips the check.
+   */
+  typ: TypRule | 'any';
 }
 
 const SIGN_OPTIONS: Record<keyof SignOptions, true> = {
@@ -231,7 +235,7 @@ const isNonEmptyString = (value: unknown): value is string =>
 function checkedOptions(options: VerifyOptions): {
   issuer: string;
   audience: string[];
-  typ: TypRule | undefined;
+  typ: TypRule | 'any';
   clockTolerance: number;
 } {
   const { issuer, audience, typ } = options;
@@ -242,8 +246,8 @@ function checkedOptions(options: VerifyOptions): {
   if (audiences.length === 0 || !audiences.every(isNonEmptyString)) {
     throw new KeyError('audience must be a non-empty string or a non-empty list of them');
   }
-  if (typ !== undefined && !Array.isArray(typ?.values)) {
-    throw new KeyError('typ must be a rule with a list of values');
+  if (typ !== 'any' && !Array.isArray(typ?.values)) {
+    throw new KeyError("typ must be a rule with a list of values, or 'any'");
   }
   if (!Number.isFinite(clockTolerance) || clockTolerance < 0) {
     throw new KeyError('clockToleranceSec must be a non-negative number of seconds');
@@ -255,11 +259,11 @@ function checkedOptions(options: VerifyOptions): {
  * Verifies a JWT and returns its claims.
  *
  * Checks the header algorithm against `options.algorithms` (the built-in resolvers also bind it to the
- * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and, when set, `typ`. `sub` and `exp` are always
+ * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and `typ`. `sub` and `exp` are always
  * required. A token that fails throws
  * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors. When the keys
  * cannot be read, the token is not checked and the error is `KeysUnavailableError`. An unknown
- * option, a missing or empty `issuer` or `audience`, or an invalid `typ` or `clockToleranceSec` is a
+ * option, a missing or empty `issuer` or `audience`, or a missing or invalid `typ`, or an invalid `clockToleranceSec`, is a
  * mistake in the code, not in the token: `KeyError`.
  */
 export async function verifyJwt(
@@ -267,7 +271,6 @@ export async function verifyJwt(
   resolver: KeyResolver,
   options: VerifyOptions,
 ): Promise<Record<string, unknown>> {
-  // A mistyped `typ` would otherwise skip that check in silence.
   assertKnownOptions(options, VERIFY_OPTIONS);
   const { issuer, audience, typ, clockTolerance } = checkedOptions(options);
   try {
@@ -290,7 +293,7 @@ export async function verifyJwt(
         clockTolerance,
       },
     );
-    if (typ !== undefined) assertTyp(protectedHeader, typ);
+    if (typ !== 'any') assertTyp(protectedHeader, typ);
     return payload as Record<string, unknown>;
   } catch (cause) {
     if (cause instanceof KeysUnavailableError) throw cause;

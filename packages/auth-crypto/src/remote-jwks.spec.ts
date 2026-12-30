@@ -573,7 +573,8 @@ describe('RemoteJwks', () => {
       const pair = ed25519Pem();
       const signer = await importKey({ privateKey: pair.privateKey });
       const { remote } = await setup([{ ...signer.publicJwk }]);
-      const options = { issuer: 'iss', audience: 'aud', algorithms: ['Ed25519'] as const };
+      const typ = { values: ['JWT'] };
+      const options = { issuer: 'iss', audience: 'aud', algorithms: ['Ed25519'] as const, typ };
       const token = await signJwt(
         signer,
         { sub: 'u1' },
@@ -607,7 +608,7 @@ describe('RemoteJwks', () => {
       const { remote } = await setup([jwk]);
       const token = await signJwt(signer, { sub: 'u1' }, { ...claimsOptions, expiresIn: 60 });
       await expect(
-        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['ML-DSA-65'] }),
+        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['ML-DSA-65'], typ: 'any' }),
       ).resolves.toMatchObject({ sub: 'u1' });
     });
 
@@ -620,7 +621,7 @@ describe('RemoteJwks', () => {
       // Per-entry skip: the valid sibling still resolves, the priv entry's kid is unknown.
       const token = await signJwt(edSigner, { sub: 'u1' }, { ...claimsOptions, expiresIn: 60 });
       await expect(
-        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['Ed25519'] }),
+        verifyJwt(token, remote.resolver, { ...claimsOptions, algorithms: ['Ed25519'], typ: 'any' }),
       ).resolves.toMatchObject({ sub: 'u1' });
       await expect(remote.resolver(header('m1', 'ML-DSA-65'))).rejects.toMatchObject({
         name: 'TokenError',
