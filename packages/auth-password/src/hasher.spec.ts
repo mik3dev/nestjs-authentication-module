@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   inFlight: 0,
   maxInFlight: 0,
   failNext: undefined as Error | undefined,
+  instant: false,
   nodeMissing: false,
 }));
 
@@ -33,6 +34,7 @@ vi.mock('./argon2', async (importOriginal) => {
           state.failNext = undefined;
           throw err;
         }
+        if (state.instant) return Buffer.alloc(p.tagLength);
         return await real.runArgon2(p);
       } finally {
         state.inFlight--;
@@ -98,6 +100,7 @@ beforeEach(() => {
   state.inFlight = 0;
   state.maxInFlight = 0;
   state.failNext = undefined;
+  state.instant = false;
   state.nodeMissing = false;
 });
 
@@ -662,9 +665,11 @@ describe('concurrency and errors', () => {
   });
 
   it('queues without a limit by default', async () => {
+    state.instant = true;
     const hasher = createPasswordHasher({ maxConcurrency: 1 });
-    const all = await Promise.all(Array.from({ length: 30 }, () => hasher.verifyDummy(PW)));
-    expect(all).toHaveLength(30);
+    const all = await Promise.all(Array.from({ length: 10_000 }, () => hasher.verifyDummy(PW)));
+    expect(all).toHaveLength(10_000);
+    expect(state.maxInFlight).toBe(1);
   });
 
   // One of them refusing in another way would tell known users from unknown ones.

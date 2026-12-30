@@ -132,11 +132,14 @@ import { createPasswordHasher, PasswordQueueFullError } from '@mik3dev/auth-pass
 
 const hasher = createPasswordHasher({ maxQueue: 100 });
 
-try {
-  await hasher.verify(hash, password);
-} catch (error) {
-  if (!(error instanceof PasswordQueueFullError)) throw error;
-  // The password was not checked: answer 503, not 401, and do not count a failed login.
+async function passwordStatus(hash: string, password: string): Promise<200 | 401 | 503> {
+  try {
+    return (await hasher.verify(hash, password)) ? 200 : 401;
+  } catch (error) {
+    // The password was not checked: 503, not 401, and do not count a failed login.
+    if (error instanceof PasswordQueueFullError) return 503;
+    throw error;
+  }
 }
 ```
 
