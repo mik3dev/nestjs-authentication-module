@@ -3,6 +3,7 @@ import {
   DEFAULT_PASSWORD_POLICY,
   generatePassphrase,
   generatePassword,
+  PasswordQueueFullError,
   type PassphraseGeneratorOptions,
   type PasswordCheckResult,
   type PasswordGeneratorOptions,
@@ -102,11 +103,20 @@ export class PasswordService {
    * and refuse the login otherwise: a password change that landed meanwhile would be undone, and
    * the old password would work again. Never runs `verifyDummy` (the unknown-user timing path is
    * the app's).
+   *
+   * With `maxQueue` set, a queue that is full before the verify rejects with `PasswordQueueFullError`.
+   * If it is full by the time of the fresh hash, there is no `newHash`: a later login upgrades it.
    */
   async verifyAndRehash(hash: string, password: string): Promise<VerifyAndRehashResult> {
     if (!(await this.#hasher.verify(hash, password))) return { ok: false };
     if (!this.#hasher.needsRehash(hash)) return { ok: true };
-    return { ok: true, newHash: await this.#hasher.hash(password) };
+    try {
+      return { ok: true, newHash: await this.#hasher.hash(password) };
+    } catch (error) {
+      // The password was right and the upgrade can wait.
+      if (error instanceof PasswordQueueFullError) return { ok: true };
+      throw error;
+    }
   }
 
   /** Random password; see `generatePassword` in `@mik3dev/auth-password`. */

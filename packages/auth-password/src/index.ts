@@ -5,6 +5,7 @@
  */
 export { createPasswordHasher } from './hasher';
 export type { PasswordHasher, PasswordHasherOptions, PepperInput } from './hasher';
+export { PasswordQueueFullError } from './semaphore';
 export { checkPassword, DEFAULT_PASSWORD_POLICY } from './policy';
 export type { PasswordCheckResult, PasswordPolicyOptions, PasswordProblem } from './policy';
 export { hibpBreachChecker } from './hibp';

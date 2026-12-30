@@ -42,6 +42,10 @@ describe('public API', () => {
       'EnvelopeModule',
       'InjectEnvelope',
     ]);
-    expect(Object.keys(password).sort()).toEqual(['PasswordModule', 'PasswordService']);
+    expect(Object.keys(password).sort()).toEqual([
+      'PasswordModule',
+      'PasswordQueueFullError',
+      'PasswordService',
+    ]);
   });
 });

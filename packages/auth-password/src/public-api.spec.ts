@@ -6,6 +6,7 @@ describe('public API', () => {
   it('exports exactly these values', () => {
     expect(Object.keys(api).sort()).toEqual([
       'DEFAULT_PASSWORD_POLICY',
+      'PasswordQueueFullError',
       'checkPassword',
       'createPasswordHasher',
       'generatePassphrase',

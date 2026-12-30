@@ -3,6 +3,7 @@ import os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Argon2Params } from './argon2';
 import { createPasswordHasher, defaultConcurrency, type PasswordHasherOptions } from './hasher';
+import { PasswordQueueFullError } from './semaphore';
 
 const state = vi.hoisted(() => ({
   calls: [] as { memory: number; passes: number; parallelism: number }[],
@@ -181,6 +182,10 @@ describe('options', () => {
     ['maxConcurrency 0', { maxConcurrency: 0 }],
     ['maxConcurrency 257', { maxConcurrency: 257 }],
     ['maxConcurrency 1.5', { maxConcurrency: 1.5 }],
+    ['maxQueue -1', { maxQueue: -1 }],
+    ['maxQueue 1.5', { maxQueue: 1.5 }],
+    ['maxQueue Infinity', { maxQueue: Number.POSITIVE_INFINITY }],
+    ['maxQueue string', { maxQueue: '10' }],
     ['pepper secret 31 bytes', { peppers: [{ id: 'p1', secret: new Uint8Array(31).fill(1) }] }],
     ['pepper secret string', { peppers: [{ id: 'p1', secret: 'x'.repeat(40) }] }],
     ['pepper secret all zeros', { peppers: [{ id: 'p1', secret: new Uint8Array(32) }] }],
@@ -264,6 +269,7 @@ describe('options', () => {
         peppers: [{ id: 'p1', secret: secret(1), current: undefined }],
         allowUnpepperedHashes: undefined,
         maxConcurrency: undefined,
+        maxQueue: undefined,
       }),
     ).not.toThrow();
     expect(() => createPasswordHasher({ peppers: undefined })).not.toThrow();
@@ -653,6 +659,37 @@ describe('concurrency and errors', () => {
     const hashes = await Promise.all(Array.from({ length: 5 }, () => hasher.hash(PW)));
     expect(hashes).toHaveLength(5);
     expect(state.maxInFlight).toBe(2);
+  });
+
+  it('queues without a limit by default', async () => {
+    const hasher = createPasswordHasher({ maxConcurrency: 1 });
+    const all = await Promise.all(Array.from({ length: 30 }, () => hasher.verifyDummy(PW)));
+    expect(all).toHaveLength(30);
+  });
+
+  // One of them refusing in another way would tell known users from unknown ones.
+  it('a full queue refuses every kind of call with the same error, and never as a wrong password', async () => {
+    const hasher = createPasswordHasher({ maxConcurrency: 1, maxQueue: 1 });
+    const h = await hasher.hash(PW);
+    const busy = [hasher.verify(h, PW), hasher.verify(h, PW)]; // one runs, one waits
+    const refused = await Promise.allSettled([
+      hasher.hash(PW),
+      hasher.verify(h, PW),
+      hasher.verify(h, 'wrong'),
+      hasher.verify('not a hash', PW),
+      hasher.verifyDummy(PW),
+    ]);
+    for (const r of refused) {
+      expect(r.status).toBe('rejected');
+      const { reason } = r as PromiseRejectedResult;
+      expect(reason).toBeInstanceOf(PasswordQueueFullError);
+      expect(reason).toMatchObject({
+        name: 'PasswordQueueFullError',
+        message: 'password hash queue is full',
+      });
+    }
+    expect(await Promise.all(busy)).toEqual([true, true]);
+    expect(await hasher.verify(h, PW)).toBe(true);
   });
 
   it('propagates argon2 errors from verify and recovers', async () => {

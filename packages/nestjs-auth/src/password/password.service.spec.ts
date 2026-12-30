@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { createPasswordHasher } from '@mik3dev/auth-password';
+import {
+  createPasswordHasher,
+  PasswordQueueFullError,
+  type PasswordHasher,
+} from '@mik3dev/auth-password';
 import { argon2Supported } from '../__fixtures__/argon2';
 import { buildPasswordService } from './options';
 import { PasswordService } from './password.service';
@@ -48,6 +52,26 @@ describe.skipIf(!argon2Supported())('PasswordService', () => {
     expect(newHash).toContain('t=3');
     expect(service.needsRehash(newHash!)).toBe(false);
     expect(await service.verify(newHash!, PASSWORD)).toBe(true);
+  });
+
+  it('verifyAndRehash: a queue that is full by the time of the rehash does not fail the login', async () => {
+    const weak = await createPasswordHasher(FAST).hash(PASSWORD);
+    const strong = createPasswordHasher({ memoryKiB: 19456, passes: 3 });
+    const withHash = (hash: PasswordHasher['hash']) =>
+      new PasswordService({ ...strong, hash }, {}).verifyAndRehash(weak, PASSWORD);
+
+    // No newHash: the stored hash is upgraded in a later login.
+    expect(await withHash(() => Promise.reject(new PasswordQueueFullError()))).toEqual({ ok: true });
+    const other = new Error('Memory allocation failed');
+    await expect(withHash(() => Promise.reject(other))).rejects.toBe(other);
+  });
+
+  it('verifyAndRehash: a queue that is full before the verify is an error, not a wrong password', async () => {
+    const service = await buildPasswordService({ hasher: { ...FAST, maxConcurrency: 1, maxQueue: 0 } });
+    const hash = await service.hash(PASSWORD);
+    const running = service.verify(hash, PASSWORD);
+    await expect(service.verifyAndRehash(hash, PASSWORD)).rejects.toBeInstanceOf(PasswordQueueFullError);
+    expect(await running).toBe(true);
   });
 
   it('check: a short password reports too_short, no breach check configured', async () => {

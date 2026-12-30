@@ -153,6 +153,7 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 | `invalid breach checker options` | Unknown key or wrong type in `breachCheck` | Fix the options |
 | `invalid password generator options` | Bad `length`, `alphabet`, `words` or `separator`; also an `alphabet` with symbols that NFKC changes, alone or next to each other (combining accents) | Use the documented bounds; use composed letters (`é`), not a letter plus an accent |
 | `invalid password service` | `PasswordService` built without the module (listed in a feature module's `providers`) | Remove it from `providers`; inject the one `PasswordModule` provides |
+| `password hash queue is full` (`PasswordQueueFullError`) | `hasher.maxQueue` calls already wait: too many logins at once, or the limit is too low | Answer 503 with an interceptor, not 401; check the throttler (passwords.md section 7) |
 | `invalid password` | `hash()` of an empty, lone-surrogate or > 1024-byte password | Run `check()` first |
 | `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`) | Retry later, or accept fail-open |
 | `invalid envelope options` | Bad KEK list (size, id, mode, no / two `current`, all-zero or zeroed key, both `secretKey` and `publicKey`, invalid X-Wing public key), unknown key, or non-boolean `zeroSecrets` | Fix the KEKs; do not `fill(0)` them in the factory |

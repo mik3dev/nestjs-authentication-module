@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSemaphore } from './semaphore';
+import { createSemaphore, PasswordQueueFullError } from './semaphore';
 
 interface Deferred {
   promise: Promise<void>;
@@ -71,6 +71,33 @@ describe('createSemaphore', () => {
         throw new Error('sync');
       }),
     ).rejects.toThrow('sync');
+    await expect(limit(async () => 1)).resolves.toBe(1);
+  });
+
+  it('refuses a task once maxQueue others wait, without running it, and takes new ones after that', async () => {
+    const limit = createSemaphore(1, 2);
+    const gate = deferred();
+    const running = limit(() => gate.promise);
+    const waiting = [limit(async () => 'a'), limit(async () => 'b')];
+    let ran = false;
+    const refused = limit(async () => {
+      ran = true;
+    });
+    await expect(refused).rejects.toBeInstanceOf(PasswordQueueFullError);
+    gate.resolve();
+    await running;
+    expect(await Promise.all(waiting)).toEqual(['a', 'b']);
+    expect(ran).toBe(false);
+    await expect(limit(async () => 'later')).resolves.toBe('later');
+  });
+
+  it('with maxQueue 0 a task runs in a free slot or is refused', async () => {
+    const limit = createSemaphore(1, 0);
+    const gate = deferred();
+    const running = limit(() => gate.promise);
+    await expect(limit(async () => 1)).rejects.toBeInstanceOf(PasswordQueueFullError);
+    gate.resolve();
+    await running;
     await expect(limit(async () => 1)).resolves.toBe(1);
   });
 });

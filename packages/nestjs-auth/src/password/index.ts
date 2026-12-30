@@ -8,6 +8,7 @@ export type { PasswordModuleAsyncOptions } from './password.module';
 export { PasswordService } from './password.service';
 export type { VerifyAndRehashResult } from './password.service';
 export type { PasswordModuleOptions } from './options';
+export { PasswordQueueFullError } from '@mik3dev/auth-password';
 export type {
   BreachChecker,
   HibpOptions,
