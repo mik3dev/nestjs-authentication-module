@@ -26,7 +26,7 @@ function isSafeRequest(request: unknown): boolean {
 }
 
 /**
- * CSRF check for cookie-borne tokens: safe methods (unless `alwaysCheck`), `Sec-Fetch-Site: same-origin`,
+ * CSRF check for cookie-borne tokens and `CsrfGuard`: safe methods (unless `alwaysCheck`), `Sec-Fetch-Site: same-origin`,
  * or an `Origin` exactly equal to an allowed origin. Everything else, including `Origin: null`, fails.
  */
 export function passesCsrf(

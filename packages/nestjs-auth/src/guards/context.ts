@@ -6,7 +6,7 @@ export interface AuthTarget {
   /** HTTP request, GraphQL `req`, or the socket.io handshake. */
   request: unknown;
   setUser(user: unknown): void;
-  /** socket.io handshakes always get the CSRF origin check. */
+  /** A WebSocket handshake is a GET, so it gets the CSRF origin check whatever its method. */
   csrfAlwaysCheck: boolean;
   /** Sets `WWW-Authenticate` on the response of a 401. Only plain HTTP has one of its own. */
   challenge?(value: string): void;
@@ -92,7 +92,8 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
       return {
         kind: 'graphql',
         request,
-        csrfAlwaysCheck: false,
+        // graphql-ws: `req` is the handshake, and it carries mutations too.
+        csrfAlwaysCheck: ownValue(request.headers, 'upgrade') !== undefined,
         setUser: (user) => {
           request.user = user;
         },

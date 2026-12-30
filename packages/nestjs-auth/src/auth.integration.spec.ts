@@ -14,6 +14,7 @@ import {
   type INestApplication,
 } from '@nestjs/common';
 import { MemoryKeyStore } from '@mik3dev/auth-crypto';
+import { signJwt } from './index';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AuthenticationModule } from './authentication.module';
@@ -536,6 +537,50 @@ describe('key rotation end to end', () => {
     expect(await kids()).not.toContain(kidA);
     const fresh = await accessToken(auth, 'a');
     await get(issuer, '/me', fresh).expect(200);
+  });
+});
+
+describe('one active key per algorithm: access tokens and OpenID Connect ID tokens', () => {
+  let app: INestApplication;
+  let keyStore: MemoryKeyStore;
+  const header = (token: string) =>
+    JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString()) as Record<string, unknown>;
+  const me = (token: string) =>
+    request(app.getHttpServer()).get('/me').auth(token, { type: 'bearer' });
+
+  beforeAll(async () => {
+    keyStore = await MemoryKeyStore.generate({ alg: ['Ed25519', 'ES256'], gracePeriodMs: 60_000 });
+    @Module({
+      imports: [AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore })],
+      controllers: [IssuerController],
+    })
+    class TwoLinesApp {}
+    app = await start(TwoLinesApp);
+  });
+  afterAll(() => app.close());
+
+  it('signs access tokens with the default key only, before and after a rotation', async () => {
+    const auth = app.get(AuthenticationService);
+    const before = await accessToken(auth, 'u1');
+    expect(header(before)).toMatchObject({ alg: 'Ed25519', typ: 'at+jwt' });
+    await keyStore.rotate();
+    const after = await accessToken(auth, 'u1');
+    expect(header(after)).toMatchObject({ alg: 'Ed25519' });
+    expect(header(after).kid).not.toBe(header(before).kid);
+    await me(before).expect(200);
+    await me(after).expect(200);
+  });
+
+  it('publishes the ID token key, and no route accepts an ID token', async () => {
+    const key = await keyStore.getActiveSigningKey('ES256');
+    // The issuer's own audience on purpose: only the header `typ` tells the tokens apart here.
+    const { issuer, audience } = serverOptions;
+    const idToken = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: 300, jwtId: 'x' });
+    expect(header(idToken)).toEqual({ alg: 'ES256', kid: key.kid, typ: 'JWT' });
+    const jwks = await request(app.getHttpServer()).get('/.well-known/jwks.json').expect(200);
+    const published = (jwks.body as { keys: { kid: string; alg: string }[] }).keys;
+    expect(published).toContainEqual(expect.objectContaining({ kid: key.kid, alg: 'ES256' }));
+    await me(idToken).expect(401);
   });
 });
 

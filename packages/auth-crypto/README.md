@@ -9,7 +9,7 @@ Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, 
 ```typescript
 import { importKey, StaticKeyStore, MemoryKeyStore } from '@mik3dev/auth-crypto';
 
-const key = await importKey({ privateKey: pem }); // PEM or JWK JSON; alg inferred
+const key = await importKey({ privateKey: pem }); // PEM or JWK JSON, or the bytes of a PEM; alg inferred
 key.kid; // RFC 7638 SHA-256 thumbprint of the public JWK, always in the JWS header
 
 // A third-party key whose kid is not our thumbprint (for example a provider's JWKS entry):
@@ -24,9 +24,31 @@ const store = await StaticKeyStore.create([
 
 - `kid` precedence: the `kid` option, then a string `kid` in the JWK JSON, then the thumbprint. An empty, non-string or longer than 256 characters `kid` is a `KeyError`.
 - Unknown fields and options are refused with a `KeyError` that names them (`unknown key field "statuss"`, `unknown option "algo"`): `importKey`, `StaticKeyStore.create`, `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` and `verifyJwt`. An instance of a class of yours is not checked for unknown names.
+- `privateKey` also takes the bytes of a PEM (`Uint8Array`, `Buffer`). They are read in place, with no string copy (a string cannot be zeroed), and are not changed: call `bytes.fill(0)` once `importKey` or `StaticKeyStore.create` has settled. A JWK has to be a string.
 - Key states: `next` (published, does not sign yet), `active` (signs and verifies), `retiring` (verifies only). Removing a key revokes it.
 - RSA keys below 2048 bits are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
+- A store has at least one `active` key and at most one per algorithm. See [Several algorithms](#several-algorithms).
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })` creates an `active` and a `next` key; `rotate()` promotes `next`, retires the old key for `gracePeriodMs` and publishes a fresh `next`. A `retiring` key never keeps its `privateKey`. Keys live in memory only: lost on restart, not shared across instances.
+
+### Several algorithms
+
+An OpenID Connect provider usually signs access tokens with Ed25519 and ID tokens with RS256, and publishes both keys in one JWKS:
+
+```typescript
+const store = await StaticKeyStore.create([
+  { privateKey: ed25519Pem }, // the first active key is the default one
+  { privateKey: rsaPem, alg: 'RS256' },
+]);
+
+await store.getActiveSigningKey(); // Ed25519
+const key = await store.getActiveSigningKey('RS256');
+const idToken = await signJwt(key, { sub: 'u1', nonce, token_use: 'id' }, { issuer, audience: clientId, expiresIn: '5m' });
+```
+
+- `getActiveSigningKey(alg)` rejects with a `KeyError` when no key of that algorithm is `active`. It never falls back to another one.
+- `MemoryKeyStore.generate({ alg: ['Ed25519', 'RS256'], gracePeriodMs })` keeps an `active` and a `next` key for each algorithm. `rotate()` rotates them all and returns the new default key.
+- A `KeyStore` of your own that ignores the argument still works for access tokens. Make it reject an algorithm that it does not have.
+- Keep the default `typ` (`'JWT'`) on ID tokens. `at+jwt` is what tells an access token apart, so an ID token that carries it could be used as one. `token_use: 'id'` keeps it out of resource servers that accept `JWT` too (`allowGenericTyp` of `@mik3dev/nestjs-auth`).
 
 ## Post-quantum signing (ML-DSA-65)
 

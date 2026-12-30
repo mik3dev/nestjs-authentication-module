@@ -19,10 +19,12 @@ ever used with the algorithm it was imported for; a token whose header `alg` dif
 Pass exactly one of `keys` or `keyStore` to `AuthenticationModule`.
 
 `KeyInput` = `{ privateKey?, publicKey?, alg?, status?, kid? }`. `privateKey` is a PKCS#8 PEM or a JWK
-JSON string, `publicKey` an SPKI PEM or JWK JSON string. `alg` is inferred from the key when omitted.
+JSON string, or the bytes of a PEM (`Uint8Array`; zero them after `importKey` / `StaticKeyStore.create`
+settles, never while they are still in `keys`). `publicKey` is an SPKI PEM or JWK JSON string. `alg` is inferred from the key when omitted.
 `status` defaults to `'active'`.
 
-- The issuer needs exactly one `active` key with a `privateKey`. `next` and `retiring` keys need only
+- The issuer needs at least one `active` key with a `privateKey`, at most one per algorithm. The first
+  one listed signs the access tokens (section 5, several algorithms). `next` and `retiring` keys need only
   a public key. A `retiring` key never keeps its `privateKey`.
 - A resource server's `keys` take public keys only.
 - PEMs read from env with literal `\n` sequences fail boot: store real newlines (or base64-encode the
@@ -108,7 +110,7 @@ redeployed.
 
 ## 5. Key stores
 
-`KeyStore` = `{ getActiveSigningKey(), getVerificationKeys(), rotate?() }`.
+`KeyStore` = `{ getActiveSigningKey(alg?), getVerificationKeys(), rotate?() }`.
 
 - `StaticKeyStore.create(inputs)`: what `keys` uses. Fixed at boot; rotation is the runbook above.
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })`: generates an `active` and a `next` key at
@@ -119,6 +121,35 @@ redeployed.
   JWKS request. Cache it in memory. A throwing store makes the request 503 and logs warn
   `Key resolution failed` (at most once per 30 s). At boot a custom store is checked: unique kids, the
   active key among the verification keys, and the active key has a `privateKey`.
+
+Several algorithms (an OpenID Connect provider: Ed25519 access tokens, `RS256` ID tokens, one JWKS):
+
+- `StaticKeyStore` takes one `active` key per algorithm and the first one listed is the default;
+  `MemoryKeyStore.generate({ alg: ['Ed25519', 'RS256'], gracePeriodMs })` does the same and rotates them all
+  at once. The module signs access tokens with the default key.
+- `getActiveSigningKey(alg)` rejects when that algorithm has no active key. A custom store must reject
+  too, never return a key of another algorithm.
+- Never set `typ: 'at+jwt'` on an ID token: the default `JWT` is what makes the guards refuse it. A
+  resource server with `allowGenericTyp` accepts `JWT`: there, `token_use: 'id'` and an `audience` of its
+  own keep ID tokens out.
+- Moving to another algorithm: set the old key `retiring` in the same deploy. With both `active`, boot
+  does not fail and the first one listed keeps signing (the issuer logs which one at boot). Keep the
+  order of the list stable.
+
+Sign the ID token yourself, with the store that you gave to the module:
+
+```ts
+import { signJwt, type KeyStore } from '@mik3dev/nestjs-auth';
+
+export async function signIdToken(keyStore: KeyStore, userId: string, clientId: string, nonce: string) {
+  const key = await keyStore.getActiveSigningKey('RS256');
+  return signJwt(key, { sub: userId, nonce, token_use: 'id' }, {
+    issuer: 'https://auth.example.com',
+    audience: clientId,
+    expiresIn: '5m',
+  });
+}
+```
 
 Create the store in an async provider factory, not with a top-level `await` (CommonJS, the Nest 11
 default, has none), and hand it to `registerAsync` through DI so rotation code can inject the same store:
@@ -168,9 +199,15 @@ failing (like `RemoteJwks`, which drops its set after 1 hour):
 
 ```ts
 import { Logger } from '@nestjs/common';
-import { StaticKeyStore, type KeyInput, type KeyStore, type ManagedKey } from '@mik3dev/nestjs-auth';
+import {
+  StaticKeyStore,
+  type KeyInput,
+  type KeyStore,
+  type ManagedKey,
+  type SigningAlgorithm,
+} from '@mik3dev/nestjs-auth';
 
-/** Your secret-manager read: the current key list (one active with a privateKey). Honour `signal`. */
+/** Your secret-manager read: the current key list (one active per algorithm, with a privateKey). Honour `signal`. */
 declare function loadKeyInputs(signal: AbortSignal): Promise<KeyInput[]>;
 
 const RELOAD_MS = 60_000; // at most one reload attempt per minute, also while nothing is loaded
@@ -224,8 +261,8 @@ export class ReloadingKeyStore implements KeyStore {
     return this.store;
   }
 
-  async getActiveSigningKey(): Promise<ManagedKey> {
-    return (await this.current()).getActiveSigningKey();
+  async getActiveSigningKey(alg?: SigningAlgorithm): Promise<ManagedKey> {
+    return (await this.current()).getActiveSigningKey(alg);
   }
 
   async getVerificationKeys(): Promise<ManagedKey[]> {

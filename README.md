@@ -186,7 +186,7 @@ The four packages are released together with the same version. From `1.0.0` on t
 **Not covered, can change in a minor or patch version:**
 
 - The text of errors and log lines. Rely on the error class, the HTTP status or the documented codes (such as `problems` in the password check).
-- The constructors of the classes that Nest builds (`AuthenticationService`, `PasswordService`, the guards, the modules, `JwksController`). Get them by injection.
+- The constructors of the classes that Nest builds (`AuthenticationService`, `PasswordService`, the guards, the modules, `JwksController`). Get them by injection. `new CsrfGuard(options)` is the exception: it is covered, and so is overriding its `canActivate`.
 - New members of open lists: `AuthEvent` types, password `problems`, access-token claims, signing algorithms. Give a `switch` over them a `default`, and do not rely on having listed them all. `algorithms` defaults to every supported algorithm; set it if you want a fixed list.
 - Anything a package does not export.
 

@@ -55,6 +55,39 @@ describe('importKey', () => {
     expect(kid).toBe(await calculateJwkThumbprint(members));
   });
 
+  it('imports a PEM private key from bytes, which the caller can zero afterwards', async () => {
+    const pair = ed25519Pem();
+    const expected = await importKey({ privateKey: pair.privateKey });
+    // An offset into a larger buffer: only the view may be read.
+    const pool = Buffer.from(`xx${pair.privateKey}yy`);
+    const buffer = pool.subarray(2, -2);
+    const key = await importKey({ privateKey: buffer });
+    expect(key.kid).toBe(expected.kid);
+    expect(buffer.toString()).toBe(pair.privateKey); // zeroing is the caller's decision
+    pool.fill(0);
+    expect(key.privateKey?.export({ type: 'pkcs8', format: 'pem' })).toBe(pair.privateKey);
+
+    const plain = new Uint8Array(Buffer.from(pair.privateKey));
+    expect((await importKey({ privateKey: plain, publicKey: pair.publicKey })).kid).toBe(key.kid);
+    await expect(
+      importKey({ privateKey: plain, publicKey: ed25519Pem().publicKey }),
+    ).rejects.toThrow(/does not match publicKey/);
+  });
+
+  it('takes nothing but a PEM as bytes, and never echoes them', async () => {
+    const jwk = toJwkJson(createPrivateKey(ed25519Pem().privateKey));
+    const { publicKey } = ed25519Pem();
+    for (const text of ['', 'garbage-secret', jwk, publicKey]) {
+      await expect(importKey({ privateKey: Buffer.from(text) })).rejects.toThrow(
+        new KeyError('privateKey given as bytes must be a PEM private key'),
+      );
+    }
+    await expect(importKey({ privateKey: [1, 2] as never })).rejects.toBeInstanceOf(KeyError);
+    await expect(importKey({ publicKey: Buffer.from(publicKey) as never })).rejects.toThrow(
+      new KeyError('publicKey must be a non-empty PEM or JWK JSON string'),
+    );
+  });
+
   it('imports a private key alone and derives the public key', async () => {
     const pair = ed25519Pem();
     const key = await importKey({ privateKey: pair.privateKey });
@@ -171,7 +204,7 @@ describe('importKey', () => {
       expect(err, name).toBeInstanceOf(KeyError);
       const msg = err!.message;
       for (const value of [input.privateKey, input.publicKey]) {
-        if (!value) continue;
+        if (typeof value !== 'string') continue;
         for (let i = 0; i + 40 <= value.length; i++) {
           expect(msg.includes(value.slice(i, i + 40)), name).toBe(false);
         }

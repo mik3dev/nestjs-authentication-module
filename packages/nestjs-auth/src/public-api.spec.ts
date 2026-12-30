@@ -10,6 +10,7 @@ describe('public API', () => {
       'AuthenticationClientModule',
       'AuthenticationModule',
       'AuthenticationService',
+      'CsrfGuard',
       'CurrentUser',
       'JwksController',
       'JwtAuthGuard',
@@ -32,6 +33,7 @@ describe('public API', () => {
       'fromSocketIoHandshake',
       'importKey',
       'isPublic',
+      'signJwt',
       'toPublicJwks',
     ]);
   });

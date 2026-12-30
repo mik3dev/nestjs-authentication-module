@@ -14,6 +14,8 @@ import {
   StaticKeyStore,
   type KeyInput,
   type KeyStore,
+  type ManagedKey,
+  type SigningAlgorithm,
   type VerifyOptions,
 } from '@mik3dev/auth-crypto';
 import type { AuthModuleAsyncOptions, AuthModuleOptions } from './interfaces';
@@ -65,6 +67,24 @@ async function assertKeyStore(store: KeyStore): Promise<void> {
   }
 }
 
+/**
+ * Algorithms with an active key that does not sign access tokens. Logs which key does: a key left
+ * `active` after a change of algorithm would otherwise go on signing unnoticed.
+ */
+async function otherActiveAlgs(
+  store: KeyStore,
+  keys: readonly ManagedKey[],
+  logger: Logger,
+): Promise<ReadonlySet<SigningAlgorithm>> {
+  const actives = keys.filter(k => k.status === 'active');
+  if (actives.length < 2) return new Set();
+  const signer = await store.getActiveSigningKey();
+  logger.log(
+    `${actives.length} active keys: access tokens are signed with ${signer.alg} (kid ${signer.kid})`,
+  );
+  return new Set(actives.map(k => k.alg).filter(alg => alg !== signer.alg));
+}
+
 /** Imports the configured keys (rejecting bad ones at boot) and surfaces their warnings. */
 async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
   const store = options.keyStore ?? (await StaticKeyStore.create(options.keys as KeyInput[]));
@@ -72,12 +92,13 @@ async function createKeyStore(options: AuthModuleOptions): Promise<KeyStore> {
   const keys = await store.getVerificationKeys();
   const logger = new Logger(AuthenticationModule.name);
   logKeyWarnings(logger, keys);
+  const others = await otherActiveAlgs(store, keys, logger);
   // next + active + retiring on purpose: warns before a `next` ML-DSA key starts signing, and a
   // retiring ML-DSA key (after a rollback) keeps warning until it is removed.
   warnMlDsaCookie(
     options,
     options.extractors,
-    keys.map(k => k.alg),
+    keys.map(k => k.alg).filter(alg => !others.has(alg)),
     logger,
   );
   return store;

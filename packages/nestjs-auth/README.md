@@ -314,7 +314,7 @@ AuthenticationModule.registerAsync({
 
 Pass either `keys` or `keyStore`, not both.
 
-- `keys`: `KeyInput[]`, each `{ privateKey?, publicKey?, alg?, status?, kid? }` with PEM or JWK JSON. `status` is `'active'` (default), `'next'` or `'retiring'`. Exactly one key must be `active`, and it needs a `privateKey`. `next` and `retiring` keys only need a public key. `alg` is inferred from the key. `kid` defaults to the RFC 7638 thumbprint; set it only to match an existing provider kid. Duplicate keys (same `kid`) fail boot. A `retiring` key never keeps its `privateKey`.
+- `keys`: `KeyInput[]`, each `{ privateKey?, publicKey?, alg?, status?, kid? }` with PEM or JWK JSON. `status` is `'active'` (default), `'next'` or `'retiring'`. At least one key must be `active`, at most one per algorithm, and it needs a `privateKey`. The first `active` key of the list signs the access tokens (see [Several algorithms](#several-algorithms-openid-connect)). `privateKey` can also be the bytes of a PEM. `next` and `retiring` keys only need a public key. `alg` is inferred from the key. `kid` defaults to the RFC 7638 thumbprint; set it only to match an existing provider kid. Duplicate keys (same `kid`) fail boot. A `retiring` key never keeps its `privateKey`.
 - `keyStore`: any `KeyStore` (`getActiveSigningKey`, `getVerificationKeys`, optional `rotate`). Built in: `StaticKeyStore` (what `keys` uses) and `MemoryKeyStore`. `getVerificationKeys()` runs on **every** verified request, so a custom store (KMS, database) must be cheap and cached in memory. If it throws or returns an empty list, the request is refused with a 503 and `Key resolution failed` is logged at warn, at most once every 30 s (no token, key or error details).
 
 The JWKS publishes `next`, `active` and `retiring` keys. The guards accept all of them.
@@ -376,6 +376,29 @@ export class KeyRotationService {
 ```
 
 Keys are generated at boot and live only in memory. They are lost on restart (every issued token becomes invalid) and are not shared between instances, so a multi-instance deployment would serve different JWKS from each. Use it for development, tests and single-instance services where that is acceptable; otherwise use `keys` or a KMS-backed `KeyStore`. Rotations must be at least 15 minutes apart, for the same reason as the static runbook: clients cache the JWKS. Refresh tokens are opaque (not signed), so only access tokens depend on the keys: set `gracePeriodMs` to at least `accessTokenExpiresIn` so tokens signed just before a rotation stay valid; this is not enforced.
+
+#### Several algorithms (OpenID Connect)
+
+A store can have one active key per algorithm. An OpenID Connect provider needs this: access tokens signed with Ed25519, ID tokens with `RS256`, and both keys in the same JWKS. The library signs the access tokens; you sign the ID tokens, with `signJwt` and the same store:
+
+```typescript
+import { MemoryKeyStore, signJwt } from '@mik3dev/nestjs-auth';
+
+// The first algorithm is the default one: it signs the access tokens.
+const keyStore = await MemoryKeyStore.generate({ alg: ['Ed25519', 'RS256'], gracePeriodMs: 7 * 24 * 3_600_000 });
+
+const idKey = await keyStore.getActiveSigningKey('RS256');
+const idToken = await signJwt(idKey, { sub: 'u1', nonce, token_use: 'id' }, {
+  issuer: 'https://auth.example.com',
+  audience: clientId,
+  expiresIn: '5m',
+});
+```
+
+- With static keys, build the store with `StaticKeyStore.create([...])` and pass it as `keyStore`: the first `active` key is the default. When you move to another algorithm, set the old key to `retiring` in the same deploy. If both stay `active`, boot does not fail and the first one of the list keeps signing: with several active keys the issuer logs at boot which one signs. Keep the order of the list stable if it comes from a database.
+- `getActiveSigningKey(alg)` rejects when that algorithm has no active key. A store of your own must do the same, never answer with another algorithm.
+- `MemoryKeyStore.rotate()` rotates every algorithm at once.
+- Do not set `typ: 'at+jwt'` on an ID token: the default `JWT` is what makes the guards refuse it as an access token. A resource server with `allowGenericTyp` accepts `JWT`: there, `token_use: 'id'` and an `audience` of its own keep ID tokens out.
 
 #### JWKS route
 
@@ -617,6 +640,28 @@ AuthenticationModule.register({
 
 **Only an extractor returned by `fromCookie` and passed directly in `extractors` is CSRF-checked.** A wrapped one, or a custom extractor that reads a cookie (for example `req => req.cookies?.at`), gets no CSRF protection.
 
+#### CSRF check for your own forms
+
+The check above only covers access tokens in a cookie. Routes that work with a cookie of your own (a login form, a console with browser sessions) get the same rule from `CsrfGuard`:
+
+```ts
+import { Controller, Post, UseGuards } from '@nestjs/common';
+import { CsrfGuard } from '@mik3dev/nestjs-auth';
+
+@UseGuards(new CsrfGuard({ allowedOrigins: ['https://app.example.com'] }))
+@Controller('login')
+export class LoginController {
+  @Post()
+  login() {}
+}
+```
+
+- For the whole app, register it as `{ provide: APP_GUARD, useValue: new CsrfGuard({ allowedOrigins }) }`. It then also refuses non-browser clients, which send neither header: exempt routes such as a token endpoint in a subclass that returns `true` for them and calls `super.canActivate(context)` for the rest.
+- Without `allowedOrigins`, only `Sec-Fetch-Site: same-origin` passes. List the app's own origin too, for browsers that do not send that header.
+- It covers HTTP and GraphQL queries and mutations. Over a WebSocket (`graphql-ws`) those are checked whatever the method. GraphQL subscriptions and other contexts are refused.
+- **socket.io: it checks each message, not the connection.** A page of another site can still connect with the user's cookie and receive what the server sends, so refuse foreign origins in the [`allowRequest`](https://socket.io/docs/v4/server-options/#allowrequest) option of socket.io. On NestJS 11 an `APP_GUARD` does not reach gateways: put `@UseGuards(new CsrfGuard({ allowedOrigins }))` on each one.
+- It authenticates nobody, and `@Public()` does not turn it off.
+
 Set the cookie yourself; the library only reads it. Use `HttpOnly`, `Secure` and `SameSite`, and prefer a `__Host-` name (for example `__Host-at`: `Secure`, `Path=/`, no `Domain`), which blocks cookie tossing from sibling subdomains and login CSRF. `GET`, `HEAD` and `OPTIONS` are CSRF-exempt, including GraphQL `GET` queries: keep `GET` handlers free of side effects, and make the GraphQL server refuse mutations over `GET`.
 
 ### `validateUser`
@@ -713,7 +758,7 @@ useFactory: async (envelope: Envelope) => {
 
 ```ts
 import { createEnvelope, type Envelope } from '@mik3dev/auth-envelope';
-import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+import { AuthenticationModule, StaticKeyStore } from '@mik3dev/nestjs-auth';
 
 AuthenticationModule.registerAsync({
   useFactory: async () => {
@@ -727,7 +772,8 @@ AuthenticationModule.registerAsync({
     const key = await boot.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
     try {
       return {
-        keys: [{ privateKey: key.toString('utf8') }],
+        // Import it here, not with `keys`: the module would read those after the zeroing below.
+        keyStore: await StaticKeyStore.create([{ privateKey: key }]),
         issuer: 'https://auth.example.com',
         audience: 'api',
         accessTokenExpiresIn: '15m',
@@ -747,7 +793,7 @@ AuthenticationModule.registerAsync({
 Open the sealed key in the issuer's `registerAsync` factory. All modules are global, so `inject: [ENVELOPE]` works without `imports`; a missing `EnvelopeModule` fails boot with Nest's unresolved-dependency error.
 
 ```ts
-import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+import { AuthenticationModule, StaticKeyStore } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 
 AuthenticationModule.registerAsync({
@@ -756,7 +802,8 @@ AuthenticationModule.registerAsync({
     const key = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
     try {
       return {
-        keys: [{ privateKey: key.toString('utf8') }],
+        // Import it here, not with `keys`: the module would read those after the zeroing below.
+        keyStore: await StaticKeyStore.create([{ privateKey: key }]),
         issuer: 'https://auth.example.com',
         audience: 'api',
         accessTokenExpiresIn: '15m',
@@ -769,7 +816,7 @@ AuthenticationModule.registerAsync({
 });
 ```
 
-Sealing protects the key at rest (in env vars, config or a database), not in memory: the issuer keeps its private key in memory (in its options and key store) for as long as it runs, because it signs with it. `key.fill(0)` zeroes the opened buffer, but the PEM string made from it cannot be zeroed (a JS string is immutable and is freed by the garbage collector, not by you).
+Sealing protects the key at rest (in env vars, config or a database), not in memory: the issuer keeps its private key in memory (in its key store) for as long as it runs, because it signs with it. Passing the opened bytes avoids a PEM string, which could not be zeroed, and `key.fill(0)` then clears them. Do not return the buffer in `keys`: the factory zeroes it before the module imports it, and boot fails.
 
 ### `PasswordModule`
 
@@ -944,7 +991,7 @@ At boot (in `register`, or when the `registerAsync` factory resolves) the module
 
 Other throws happen elsewhere, not at module boot:
 
-- `fromCookie(...)` throws when it is called if an option is unknown or an `allowedOrigins` entry is not a canonical origin.
+- `fromCookie(...)` and `new CsrfGuard(...)` throw when called if an option is unknown or an `allowedOrigins` entry is not a canonical origin.
 - `@Public()` combined with `@Roles()`, `@Scopes()` or `@RequireAmr()` throws when the class loads (`@Public() cannot be combined with @Roles, @Scopes, @RequireAmr, @UseClientAuth or @UseIssuerAuth`).
 - A `validateUser` that returns a non-object truthy value (a number, a string, an array) throws at request time (`validateUser must return an object, true, or a falsy value`, a 500).
 
@@ -959,7 +1006,7 @@ Error messages name the offending option and never include key material.
 | `AuthenticationService` | `issueSession`, `issueAccessToken`, `refreshSession`, `revokeSession`, `revokeAllSessions`, `revokeAccessToken` |
 | `MemoryRefreshTokenStore`, `RefreshTokenStore`, `MemoryTokenRevocationStore`, `TokenRevocationStore`, `Session`, `IssueSessionOptions`, `IssuedAccessToken`, `IssueAccessTokenOptions`, `ClientCheckOptions` | Session stores and types |
 | `AuthEvent`, `AuthEventListener` | Types of `onAuthEvent` (see [Audit events](#audit-events)) |
-| `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS`, `toPublicJwks` | Re-exported from `@mik3dev/auth-crypto` |
+| `StaticKeyStore`, `MemoryKeyStore`, `KeyStore`, `KeyInput`, `ManagedKey`, `PublicJwk`, `importKey`, `signJwt`, `SignOptions`, `KeyError`, `TokenError`, `SIGNING_ALGORITHMS`, `toPublicJwks` | Re-exported from `@mik3dev/auth-crypto` |
 | `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
 | `JwtClientAuthGuard` | Per-route guard for resource-server tokens. Ignores `@Public()` |
 | `@Public()` | Opts a route or controller out of the global guard |
@@ -968,6 +1015,7 @@ Error messages name the offending option and never include key material.
 | `@Roles(...)`, `@Scopes(...)`, `@RequireAmr(...)` | Authorization (see [Authorization decorators](#authorization-decorators)) |
 | `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
 | `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
+| `CsrfGuard`, `CsrfGuardOptions` | CSRF origin check for routes with a cookie of your own (see [CSRF check for your own forms](#csrf-check-for-your-own-forms)) |
 | `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300`; off with `jwksRoute: false` (see [JWKS route](#jwks-route)) |
 | `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` (`@mik3dev/nestjs-auth/envelope`) | Envelope encryption as a global provider (see [`EnvelopeModule`](#envelopemodule)) |
 | `PasswordModule`, `PasswordService`, `PasswordQueueFullError` (`@mik3dev/nestjs-auth/password`) | Password hashing, policy, HIBP and generators (see [`PasswordModule`](#passwordmodule)) |
@@ -976,7 +1024,7 @@ Error messages name the offending option and never include key material.
 
 | Option | Type | Notes |
 |---|---|---|
-| `keys` | `KeyInput[]?` | Static keys; one `active` with a `privateKey`. Exactly one of `keys` / `keyStore` |
+| `keys` | `KeyInput[]?` | Static keys; one `active` per algorithm, with a `privateKey`; the first one signs access tokens. Exactly one of `keys` / `keyStore` |
 | `keyStore` | `KeyStore?` | For example `MemoryKeyStore` |
 | `issuer` | `string` | `iss` claim |
 | `audience` | `string` | `aud` claim; use one per service. `issueSession` can set another one per session |

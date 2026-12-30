@@ -66,6 +66,13 @@ describe('SealedKeyStore', () => {
     ]);
   });
 
+  it('answers for its own algorithm only', async () => {
+    const { open } = await setup();
+    const store = await open();
+    expect((await store.getActiveSigningKey('Ed25519')).alg).toBe('Ed25519');
+    await expect(store.getActiveSigningKey('RS256')).rejects.toThrow('no active signing key');
+  });
+
   it('zeroes every opened buffer', async () => {
     const { opened, open } = await setup();
     await open();
