@@ -1,5 +1,9 @@
 # @mik3dev/auth-envelope
 
+## 1.0.0-alpha.6
+
+No changes in this release.
+
 ## 1.0.0-alpha.5
 
 No changes in this release.
