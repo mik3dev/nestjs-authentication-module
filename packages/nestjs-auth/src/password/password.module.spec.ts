@@ -2,14 +2,32 @@ import { randomBytes } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { Injectable, Module, type DynamicModule, type INestApplication } from '@nestjs/common';
-import { ModuleRef, ModulesContainer } from '@nestjs/core';
+import {
+  Controller,
+  Get,
+  Injectable,
+  Module,
+  ServiceUnavailableException,
+  type CallHandler,
+  type DynamicModule,
+  type ExecutionContext,
+  type INestApplication,
+  type NestInterceptor,
+} from '@nestjs/common';
+import { APP_INTERCEPTOR, ModuleRef, ModulesContainer } from '@nestjs/core';
+import { catchError, type Observable } from 'rxjs';
+import request from 'supertest';
 import { createPasswordHasher } from '@mik3dev/auth-password';
 import { generateKek } from '@mik3dev/auth-envelope';
 import { argon2Supported } from '../__fixtures__/argon2';
 import { envelopeSupported } from '../__fixtures__/envelope';
 import { ENVELOPE, EnvelopeModule, type Envelope, type KekInput } from '../envelope';
-import { PasswordModule, PasswordService, type PasswordHasher } from './index';
+import {
+  PasswordModule,
+  PasswordQueueFullError,
+  PasswordService,
+  type PasswordHasher,
+} from './index';
 
 const FAST = { memoryKiB: 19456, passes: 2 } as const;
 const PASSWORD = 'correct horse battery staple';
@@ -66,6 +84,63 @@ describe.skipIf(!argon2Supported())('PasswordModule', () => {
     const app = await boot(make());
     const service = app.get(PasswordService);
     expect((await service.check(PASSWORD)).ok).toBe(true);
+    await app.close();
+  });
+
+  it('a full queue is a 503 with the interceptor of the README, for a known and an unknown user alike', async () => {
+    @Injectable()
+    class PasswordQueueFullInterceptor implements NestInterceptor {
+      intercept(_context: ExecutionContext, next: CallHandler): Observable<unknown> {
+        return next.handle().pipe(
+          catchError((error: unknown) => {
+            throw error instanceof PasswordQueueFullError ? new ServiceUnavailableException() : error;
+          }),
+        );
+      }
+    }
+    const hash = await createPasswordHasher(FAST).hash(PASSWORD);
+    @Controller()
+    class LoginController {
+      constructor(private readonly passwords: PasswordService) {}
+      @Get('known')
+      known() {
+        return this.passwords.verifyAndRehash(hash, PASSWORD);
+      }
+      @Get('unknown')
+      unknown() {
+        return this.passwords.verifyDummy(PASSWORD);
+      }
+    }
+    @Module({
+      controllers: [LoginController],
+      providers: [{ provide: APP_INTERCEPTOR, useClass: PasswordQueueFullInterceptor }],
+    })
+    class LoginModule {}
+    const app = await boot(
+      PasswordModule.register({ hasher: { ...FAST, maxConcurrency: 1, maxQueue: 0 } }),
+      { module: LoginModule },
+    );
+    // Holds the only slot until both requests have been answered: it is taken again in the same
+    // microtask run that frees it, so no request gets in between.
+    let answered = false;
+    const service = app.get(PasswordService);
+    const busy = (async () => {
+      while (!answered) await service.verifyDummy(PASSWORD).catch(() => undefined);
+    })();
+    const get = (path: string) => request(app.getHttpServer() as never).get(path);
+    try {
+      for (const path of ['/known', '/unknown']) {
+        const { status, body } = await get(path);
+        expect({ status, body }).toEqual({
+          status: 503,
+          body: { statusCode: 503, message: 'Service Unavailable' },
+        });
+      }
+    } finally {
+      answered = true;
+      await busy;
+    }
+    expect((await get('/known')).body).toEqual({ ok: true });
     await app.close();
   });
 

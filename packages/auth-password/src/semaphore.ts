@@ -1,7 +1,21 @@
+/**
+ * `hash`, `verify` and `verifyDummy` reject with it when `maxQueue` calls already wait. The password was
+ * not checked: answer 503, not 401.
+ */
+export class PasswordQueueFullError extends Error {
+  constructor() {
+    super('password hash queue is full');
+    this.name = 'PasswordQueueFullError';
+  }
+}
+
 export type Limiter = <T>(fn: () => Promise<T>) => Promise<T>;
 
-/** FIFO counting semaphore: at most `max` tasks run at once; waiters are never rejected. */
-export function createSemaphore(max: number): Limiter {
+/**
+ * FIFO counting semaphore: at most `max` tasks run at once and at most `maxQueue` wait. One more is
+ * refused with `PasswordQueueFullError`, without running it; a waiter never is.
+ */
+export function createSemaphore(max: number, maxQueue = Number.POSITIVE_INFINITY): Limiter {
   let active = 0;
   const waiters: (() => void)[] = [];
 
@@ -10,6 +24,7 @@ export function createSemaphore(max: number): Limiter {
       active++;
       return undefined;
     }
+    if (waiters.length >= maxQueue) throw new PasswordQueueFullError();
     return new Promise<void>((resolve) => waiters.push(resolve));
   };
 

@@ -38,7 +38,7 @@ export class AppModule {}
 
 | Key | Goes to | Notes |
 |---|---|---|
-| `hasher` | `createPasswordHasher` | `memoryKiB` (19456-1048576, default 19456), `passes` (2-64, default 2), `parallelism` (1-16, default 1), `peppers`, `allowUnpepperedHashes`, `maxConcurrency` (1-256), `maxStoredMemoryKiB`, `maxStoredPasses` |
+| `hasher` | `createPasswordHasher` | `memoryKiB` (19456-1048576, default 19456), `passes` (2-64, default 2), `parallelism` (1-16, default 1), `peppers`, `allowUnpepperedHashes`, `maxConcurrency` (1-256), `maxQueue` (from 0, default no limit), `maxStoredMemoryKiB`, `maxStoredPasses` |
 | `policy` | `checkPassword` | `minLength` (default 15), `maxLength` (64-1024, default 64), `forbiddenWords` |
 | `breachCheck` | `hibpBreachChecker` | Default off. `{}` = on with defaults; `{ failClosed: true, timeoutMs, minCount, onError }` |
 
@@ -55,15 +55,16 @@ export class AppModule {}
 | `verify(hash, password)` | `true` / `false`; never throws on a bad hash (malformed, over-limit or unknown pepper cost one dummy argon2 run) |
 | `needsRehash(hash)` | `true` for weaker parameters, a short salt / tag, or a non-current pepper |
 | `verifyDummy(password)` | Always `false`, same cost as a real verify |
-| `verifyAndRehash(hash, password)` | `{ ok: false }`, `{ ok: true }`, or `{ ok: true, newHash }` when `needsRehash` was true. Never calls `verifyDummy` |
+| `verifyAndRehash(hash, password)` | `{ ok: false }`, `{ ok: true }`, or `{ ok: true, newHash }` when `needsRehash` was true (left out if the queue is full by then). Never calls `verifyDummy` |
 | `check(password)` | `{ ok, problems }`; problems are `too_short`, `too_long`, `contains_forbidden_word`, `breached` |
 | `policy` | `{ minLength, maxLength }` in force, defaults included (a property). Use it in messages, never repeat the numbers |
 | `generatePassword(options?)` / `generatePassphrase(options?)` | Random password (default 20 chars A-Z a-z 0-9) / EFF passphrase (default 6 words, `-`). With 7 words or more it can exceed the default `maxLength` of 64 |
 
 ## 3. Login
 
-1. Throttle the route first (per IP and per account). Argon2 runs through one app-wide FIFO queue that
-   never rejects: an unthrottled login starves signup and every other verify.
+1. Throttle the route first (per IP and per account). Argon2 runs through one app-wide FIFO queue
+   without a limit by default: an unthrottled login starves signup and every other verify. Also set
+   `hasher.maxQueue` and answer 503 when it is full (section 7).
 2. Validate the body with bounds (string, max length) and cap the body size.
 3. Look up the user. **Unknown user: `await verifyDummy(password)` then 401**, so timing does not
    reveal which accounts exist.
@@ -224,6 +225,42 @@ export class AppModule {}
 - `maxConcurrency` defaults to `min(availableParallelism, UV_THREADPOOL_SIZE - 1)`, at least 1, so one
   libuv thread stays free for fs / dns. Peak memory is about `maxConcurrency` x `memoryKiB`.
 - Raise `UV_THREADPOOL_SIZE` (before any async I/O) for more login throughput; the default follows.
+- `maxQueue` caps the calls that wait (default: no limit). One more rejects with `PasswordQueueFullError`
+  from `hash`, `verify` and `verifyDummy` alike, and from `verifyAndRehash` when its verify is refused (a
+  refused rehash only drops `newHash`). The longest wait is about `maxQueue` x time of one hash /
+  `maxConcurrency` (100 x 26 ms / 3 = 0.9 s). It does not replace the throttler.
+- Uncaught, that error is a 500. Map it to a 503 with a global interceptor (HTTP routes and GraphQL
+  resolvers; in a guard, catch it yourself). Never turn it into a 401 or count it as a
+  failed login: the password was not checked.
+
+```ts
+import {
+  type CallHandler,
+  type ExecutionContext,
+  Injectable,
+  Module,
+  type NestInterceptor,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { PasswordQueueFullError } from '@mik3dev/nestjs-auth/password';
+import { catchError, type Observable } from 'rxjs';
+
+@Injectable()
+export class PasswordQueueFullInterceptor implements NestInterceptor {
+  intercept(_context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    return next.handle().pipe(
+      catchError((error: unknown) => {
+        throw error instanceof PasswordQueueFullError ? new ServiceUnavailableException() : error;
+      }),
+    );
+  }
+}
+
+@Module({ providers: [{ provide: APP_INTERCEPTOR, useClass: PasswordQueueFullInterceptor }] })
+export class PasswordQueueModule {}
+```
+
 - A stored hash is accepted up to m = 262144 KiB and t = 16 (`maxStoredMemoryKiB`,
   `maxStoredPasses`), so a tampered row cannot force a huge allocation.
 - Hashes from other argon2id libraries verify if they pass the strict PHC parse; non-ASCII passwords

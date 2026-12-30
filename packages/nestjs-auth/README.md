@@ -606,7 +606,7 @@ Two subpath entries wrap the framework-agnostic packages as global Nest modules:
 | Import | Module | Needs |
 |---|---|---|
 | `@mik3dev/nestjs-auth/envelope` | `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` | [`@mik3dev/auth-envelope`](../auth-envelope), Node >= 24.7.0 with OpenSSL >= 3.5 (ML-KEM) |
-| `@mik3dev/nestjs-auth/password` | `PasswordModule`, `PasswordService` | [`@mik3dev/auth-password`](../auth-password), Node >= 24.7.0 (`crypto.argon2`) |
+| `@mik3dev/nestjs-auth/password` | `PasswordModule`, `PasswordService`, `PasswordQueueFullError` | [`@mik3dev/auth-password`](../auth-password), Node >= 24.7.0 (`crypto.argon2`) |
 
 Both packages are **optional peers**: install the one a subpath needs. The root entry (`@mik3dev/nestjs-auth`) imports neither, so apps that do not use the subpaths keep running on Node >= 22.12 without them.
 
@@ -733,16 +733,51 @@ Sealing protects the key at rest (in env vars, config or a database), not in mem
 | Method | |
 |---|---|
 | `hash(password)`, `verify(hash, password)`, `needsRehash(hash)`, `verifyDummy(password)` | The argon2id hasher (see [`@mik3dev/auth-password`](../auth-password)) |
-| `verifyAndRehash(hash, password)` | `{ ok: false }` on a mismatch; `{ ok: true, newHash }` when `needsRehash(hash)` is true (weaker params, short salt / tag, non-current pepper), else `{ ok: true }` |
+| `verifyAndRehash(hash, password)` | `{ ok: false }` on a mismatch; `{ ok: true, newHash }` when `needsRehash(hash)` is true (weaker params, short salt / tag, non-current pepper), else `{ ok: true }`. Also without `newHash` when the queue is full by then (`maxQueue`) |
 | `check(password)` | The policy result (`PasswordCheckResult`), with the HIBP check when `breachCheck` is set |
 | `policy` | `{ minLength, maxLength }` in force, defaults included: use it in messages and hints |
 | `generatePassword(options?)`, `generatePassphrase(options?)` | Random passwords / EFF passphrases. Not checked against `policy`: see [Generators](../auth-password#generators) |
 
 - `hasher` and `policy` go to `createPasswordHasher` and `checkPassword`. Unknown top-level keys fail boot (only `hasher`, `policy`, `breachCheck`), and so do unknown keys next to `useFactory`.
+- `hasher: { maxQueue: 100 }` limits how many hashes may wait; by default there is no limit. See [Full password queue](#full-password-queue).
 - The default policy asks for at least 15 characters. With a second factor, `policy: { minLength: 8 }` is enough.
 - Policy options are snapshotted at boot (arrays copied and frozen), and validated there with one `checkPassword` call that makes no network request, so a bad policy fails boot, not the first signup.
 - `breachCheck` is **off** by default (no network call). `breachCheck: {}` enables the HIBP k-anonymity check with its defaults (fail-open: a HIBP outage lets the password through; set `failClosed: true` to refuse instead). Its options go to `hibpBreachChecker`, built once at boot.
 - The resolved options (with the pepper) are not kept as a DI provider. The hasher keeps its own copy of the pepper, which it needs.
+
+#### Full password queue
+
+Argon2 runs a few at a time and the rest wait. With `maxQueue` set, one call too many rejects with `PasswordQueueFullError` instead of waiting. Nest would answer it with a 500, so map it to a 503 once for the whole app:
+
+```ts
+import {
+  type CallHandler,
+  type ExecutionContext,
+  Injectable,
+  Module,
+  type NestInterceptor,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { PasswordQueueFullError } from '@mik3dev/nestjs-auth/password';
+import { catchError, type Observable } from 'rxjs';
+
+@Injectable()
+export class PasswordQueueFullInterceptor implements NestInterceptor {
+  intercept(_context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    return next.handle().pipe(
+      catchError((error: unknown) => {
+        throw error instanceof PasswordQueueFullError ? new ServiceUnavailableException() : error;
+      }),
+    );
+  }
+}
+
+@Module({ providers: [{ provide: APP_INTERCEPTOR, useClass: PasswordQueueFullInterceptor }] })
+export class PasswordQueueModule {}
+```
+
+It covers HTTP routes and GraphQL resolvers, not a password checked in a guard: catch the error there. The password was not checked, so do not answer 401 or count a failed login. If the queue fills up after `verifyAndRehash` has verified the password, the login goes on without a `newHash`, and a later one upgrades the hash. How to choose the number: [Limiting the queue](../auth-password#limiting-the-queue).
 
 #### Sealed pepper
 
@@ -889,7 +924,7 @@ Error messages name the offending option and never include key material.
 | `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
 | `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300`; off with `jwksRoute: false` (see [JWKS route](#jwks-route)) |
 | `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` (`@mik3dev/nestjs-auth/envelope`) | Envelope encryption as a global provider (see [`EnvelopeModule`](#envelopemodule)) |
-| `PasswordModule`, `PasswordService` (`@mik3dev/nestjs-auth/password`) | Password hashing, policy, HIBP and generators (see [`PasswordModule`](#passwordmodule)) |
+| `PasswordModule`, `PasswordService`, `PasswordQueueFullError` (`@mik3dev/nestjs-auth/password`) | Password hashing, policy, HIBP and generators (see [`PasswordModule`](#passwordmodule)) |
 
 ### `AuthModuleOptions`
 

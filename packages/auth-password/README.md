@@ -42,6 +42,7 @@ Defaults are the OWASP minimum (m = 19456 KiB, t = 2, p = 1; about 26 ms on a la
 | `peppers` | none | see [Peppers](#peppers) |
 | `allowUnpepperedHashes` | `false` | boolean, migration only |
 | `maxConcurrency` | `min(os.availableParallelism(), UV_THREADPOOL_SIZE - 1)`, at least 1 | integer 1 to 256 |
+| `maxQueue` | no limit | integer from 0; see [Limiting the queue](#limiting-the-queue) |
 | `maxStoredMemoryKiB` | 262144 (256 MiB) | 19456 to 1048576 |
 | `maxStoredPasses` | 16 | 2 to 64 |
 
@@ -50,7 +51,7 @@ Behaviour worth knowing:
 - Passwords are NFKC-normalized, must be non-empty and at most 1024 UTF-8 bytes after normalization. Strings with lone surrogates are rejected too. `hash` throws `invalid password` otherwise; `verify` returns `false`.
 - Salt is 16 random bytes, tag 32 bytes, argon2id v=0x13.
 - `verify` never throws on a bad hash: malformed, non-argon2id, out-of-bounds or unknown-pepper hashes return `false` after a dummy argon2 run, so timing does not reveal why. Equal cost holds when the stored hash uses the current params: a legacy hash with weaker params verifies faster until it is rehashed on login (use `needsRehash`). A stored hash may use up to m = 262144 KiB and t = 16 (or your configured values if higher), so a tampered row cannot make a verify allocate gigabytes. The ceilings are `max(memoryKiB, maxStoredMemoryKiB)` and `max(passes, maxStoredPasses)`: lowering `memoryKiB` / `passes` below values already stored above 256 MiB / t=16 needs `maxStoredMemoryKiB` / `maxStoredPasses`, or those users get `false`. Peak memory is about `maxConcurrency` x max(`memoryKiB`, stored m up to the stored ceiling): a planted or legacy row can make one verify use up to 256 MiB (or your ceiling).
-- **Rate limit login attempts before `verify`.** The argon2 queue is FIFO and never rejects, so a flood grows latency without bound.
+- **Rate limit login attempts before `verify`.** The argon2 queue is FIFO and has no limit by default, so a flood grows latency without bound: also set [`maxQueue`](#limiting-the-queue).
 - `needsRehash` is also `true` when a stored salt is under 16 bytes or a tag under 32 bytes.
 - **Unknown option keys are rejected by every factory** (hasher, pepper entries, policy, HIBP, generators), even keys set to `undefined`. A typo such as `memoryKib` fails at boot instead of silently using the default.
 - **Options are read as own properties only**, in every factory and in pepper entries: a value on the prototype or a class getter counts as absent (so a hasher `peppers` set that way means no pepper). A throwing getter or Proxy trap fails with the factory's constant options error.
@@ -117,10 +118,35 @@ Runbook:
 
 ### Sizing `maxConcurrency`
 
-Each argon2 run is one libuv threadpool job holding `memoryKiB` of memory. All hasher calls share one FIFO semaphore of `maxConcurrency` slots; extra calls wait their turn instead of flooding the pool.
+Each argon2 run is one libuv threadpool job holding `memoryKiB` of memory. All hasher calls share one FIFO semaphore of `maxConcurrency` slots; extra calls wait their turn (up to `maxQueue` of them) instead of flooding the pool.
 
 - Peak memory is about `maxConcurrency x memoryKiB` (default: at most 3 x 19 MiB with the default pool of 4).
 - The libuv pool (`UV_THREADPOOL_SIZE`, default 4) is also used by `fs`, `dns` and `zlib`. The default keeps one pool thread free for them (`UV_THREADPOOL_SIZE` is read at hasher creation; invalid values count as 4). For more login throughput raise `UV_THREADPOOL_SIZE` (before any async I/O starts) and the default follows; an explicit `maxConcurrency` above `UV_THREADPOOL_SIZE - 1` can starve fs / dns.
+
+### Limiting the queue
+
+A rate limit per IP or per account does not cap the total, and a queued call runs even if its client has left. `maxQueue` is the most calls that may wait for a slot; one more rejects at once with `PasswordQueueFullError` (`password hash queue is full`):
+
+```ts
+import { createPasswordHasher, PasswordQueueFullError } from '@mik3dev/auth-password';
+
+const hasher = createPasswordHasher({ maxQueue: 100 });
+
+async function passwordStatus(hash: string, password: string): Promise<200 | 401 | 503> {
+  try {
+    return (await hasher.verify(hash, password)) ? 200 : 401;
+  } catch (error) {
+    // The password was not checked: 503, not 401, and do not count a failed login.
+    if (error instanceof PasswordQueueFullError) return 503;
+    throw error;
+  }
+}
+```
+
+- `hash`, `verify` and `verifyDummy` share the queue and reject alike, whatever the stored hash is, so a full queue does not tell known users from unknown ones. Keep it so: give both the same 503.
+- The last call in a full queue waits about `maxQueue x time of one hash / maxConcurrency`: 100 waiting calls of 26 ms with 3 slots are about 0.9 s. Choose the longest wait that you accept and work back from it.
+- It bounds the wait, it does not stop a flood: whoever fills the queue gets everybody else a 503. Keep the rate limit in front.
+- When a login has verified the password and only the rehash is refused, let the user in and upgrade the hash at the next login. `verifyAndRehash` of [`PasswordService`](../nestjs-auth/README.md#passwordmodule) does that.
 
 ### Hashes from other libraries
 

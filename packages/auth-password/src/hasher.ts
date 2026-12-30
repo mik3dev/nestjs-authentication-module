@@ -43,6 +43,11 @@ export interface PasswordHasherOptions {
    */
   maxConcurrency?: number;
   /**
+   * Most calls that may wait for a slot. One more rejects at once with `PasswordQueueFullError`.
+   * Default: no limit. Integer from 0 (never wait).
+   */
+  maxQueue?: number;
+  /**
    * Default 262144 (256 MiB); 19456 to 1048576. Stored hashes up to max(memoryKiB, this) verify;
    * above it they are malformed (false). Raise it before lowering memoryKiB under stored costs.
    */
@@ -51,7 +56,10 @@ export interface PasswordHasherOptions {
   maxStoredPasses?: number;
 }
 
-/** argon2id password hashing over PHC strings. Every call goes through one concurrency limiter. */
+/**
+ * argon2id password hashing over PHC strings. Every call goes through one concurrency limiter: with
+ * `maxQueue` set, `hash`, `verify` and `verifyDummy` reject with `PasswordQueueFullError` when it is full.
+ */
 export interface PasswordHasher {
   /** Hashes the password (NFKC-normalised, non-empty, at most 1024 UTF-8 bytes) into a PHC string. */
   hash(password: string): Promise<string>;
@@ -82,6 +90,7 @@ interface ResolvedOptions {
   readonly current: Pepper | undefined;
   readonly allowUnpepperedHashes: boolean;
   readonly maxConcurrency: number;
+  readonly maxQueue: number;
   readonly limits: PhcLimits;
 }
 
@@ -107,6 +116,7 @@ const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set([
   'peppers',
   'allowUnpepperedHashes',
   'maxConcurrency',
+  'maxQueue',
   'maxStoredMemoryKiB',
   'maxStoredPasses',
 ]);
@@ -247,6 +257,7 @@ function resolveOptions(options: unknown): ResolvedOptions {
     1,
     MAX_CONCURRENCY,
   );
+  const maxQueue = intOption(o.maxQueue, Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER);
   const maxStoredMemoryKiB = intOption(o.maxStoredMemoryKiB, DEFAULT_STORED_MAX_M, 19456, 1048576);
   const maxStoredPasses = intOption(o.maxStoredPasses, DEFAULT_STORED_MAX_T, 2, 64);
   if (o.allowUnpepperedHashes !== undefined && typeof o.allowUnpepperedHashes !== 'boolean') {
@@ -261,6 +272,7 @@ function resolveOptions(options: unknown): ResolvedOptions {
     current,
     allowUnpepperedHashes: o.allowUnpepperedHashes === true,
     maxConcurrency,
+    maxQueue,
     limits: Object.freeze({
       maxM: Math.max(memoryKiB, maxStoredMemoryKiB),
       maxT: Math.max(passes, maxStoredPasses),
@@ -303,7 +315,7 @@ function needsRehash(cfg: ResolvedOptions, hash: unknown): boolean {
 export function createPasswordHasher(options?: PasswordHasherOptions): PasswordHasher {
   assertArgon2Available();
   const cfg = resolveOptions(options);
-  const limit: Limiter = createSemaphore(cfg.maxConcurrency);
+  const limit: Limiter = createSemaphore(cfg.maxConcurrency, cfg.maxQueue);
 
   const argon2 = (message: Buffer, nonce: Buffer, m: number, t: number, p: number, tagLength: number) =>
     limit(() => runArgon2({ message, nonce, memory: m, passes: t, parallelism: p, tagLength }));
