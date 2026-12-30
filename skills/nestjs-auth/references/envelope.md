@@ -117,7 +117,8 @@ export class AppModule {}
   keep the version where an attacker cannot change it.
 - Never pass request-controlled sealed values or contexts to `open()`: that makes the keyring a
   decryption oracle.
-- Zero opened buffers when done (`buf.fill(0)`); a string made from them cannot be zeroed.
+- Zero opened buffers when done (`buf.fill(0)`); a string made from them cannot be zeroed, so pass the
+  bytes on (`importKey` and the key stores take a PEM as bytes).
 
 ## 4. Boot secrets
 
@@ -125,7 +126,7 @@ Sealed issuer signing key (open in the issuer's factory; `ENVELOPE` resolves wit
 the module is global):
 
 ```ts
-import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+import { AuthenticationModule, StaticKeyStore } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 
 export const auth = AuthenticationModule.registerAsync({
@@ -134,14 +135,15 @@ export const auth = AuthenticationModule.registerAsync({
     const key = await envelope.open(process.env.SIGNING_KEY_SEALED ?? '', 'boot:signing-key:main');
     try {
       return {
-        keys: [{ privateKey: key.toString('utf8') }],
+        // Import it here, not with `keys`: the module would read those after the zeroing below.
+        keyStore: await StaticKeyStore.create([{ privateKey: key }]),
         issuer: 'https://auth.example.com',
         audience: 'example-api',
         accessTokenExpiresIn: '15m',
         refreshTokenExpiresIn: '7d',
       };
     } finally {
-      key.fill(0); // the issuer imports the PEM string; this zeroes only the opened bytes
+      key.fill(0); // the store has imported the key
     }
   },
 });

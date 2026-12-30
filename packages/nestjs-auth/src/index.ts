@@ -42,6 +42,7 @@ export {
   KeyError,
   MemoryKeyStore,
   SIGNING_ALGORITHMS,
+  signJwt,
   StaticKeyStore,
   TokenError,
   toPublicJwks,
@@ -51,4 +52,5 @@ export {
   type ManagedKey,
   type PublicJwk,
   type SigningAlgorithm,
+  type SignOptions,
 } from '@mik3dev/auth-crypto';

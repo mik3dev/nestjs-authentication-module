@@ -58,6 +58,12 @@ export interface CookieExtractor extends TokenExtractor {
   };
 }
 
+/** Checks and freezes the own `allowedOrigins` of the options; a missing list is empty. */
+export function parseOrigins(options: { allowedOrigins?: string[] }): readonly string[] {
+  const origins = own(options, 'allowedOrigins') as string[] | undefined;
+  return Object.freeze((origins ?? []).map(normalizeOrigin));
+}
+
 function normalizeOrigin(origin: string): string {
   let parsed: URL;
   try {
@@ -82,8 +88,8 @@ export function fromCookie(name: string, options: CookieExtractorOptions = {}): 
   if (typeof name !== 'string' || !COOKIE_NAME.test(name)) throw new Error('invalid cookie name');
   const unknown = findUnknownOption(options, COOKIE_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown cookie option${quoteOption(unknown)}`);
-  const allowedOrigins = Object.freeze((options.allowedOrigins ?? []).map(normalizeOrigin));
-  const cookie = Object.freeze({ csrf: options.csrf !== false, allowedOrigins });
+  const allowedOrigins = parseOrigins(options);
+  const cookie = Object.freeze({ csrf: own(options, 'csrf') !== false, allowedOrigins });
 
   const extract: TokenExtractor = request => {
     const header = own(container(request, 'headers'), 'cookie');

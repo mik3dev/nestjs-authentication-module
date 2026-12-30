@@ -20,7 +20,7 @@ import {
   type KeyStore,
   type ManagedKey,
 } from '@mik3dev/auth-crypto';
-import { toPublicJwks } from './index';
+import { toPublicJwks, type SigningAlgorithm } from './index';
 import { AuthenticationModule } from './authentication.module';
 import { AuthenticationService } from './authentication.service';
 import { JwtAuthGuard } from './guards';
@@ -606,6 +606,44 @@ describe('AuthenticationModule global guard', () => {
     );
     expect(cookieWarnings()).toHaveLength(0);
   });
+
+  it('with several active keys, logs at boot which one signs the access tokens', async () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const lines = () => log.mock.calls.map(([m]) => String(m)).filter(m => m.includes('active keys'));
+    const boot = async (alg: SigningAlgorithm[]) => {
+      const keyStore = await MemoryKeyStore.generate({ alg, gracePeriodMs: 1000 });
+      const ref = await Test.createTestingModule({
+        imports: [AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore })],
+      }).compile();
+      await ref.close();
+      return (await keyStore.getActiveSigningKey()).kid;
+    };
+    await boot(['Ed25519']);
+    expect(lines()).toEqual([]);
+    const kid = await boot(['ES256', 'Ed25519']);
+    expect(lines()).toEqual([`2 active keys: access tokens are signed with ES256 (kid ${kid})`]);
+  });
+
+  it.runIf(mlDsaSupported())(
+    'does not warn for a second ML-DSA-65 key that never signs access tokens',
+    async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      const boot = async (alg: SigningAlgorithm[]) => {
+        const keyStore = await MemoryKeyStore.generate({ alg, gracePeriodMs: 1000 });
+        const extractors = [fromCookie('at', { allowedOrigins: ['https://app.test'] })];
+        const ref = await Test.createTestingModule({
+          imports: [
+            AuthenticationModule.register({ ...serverOptions, keys: undefined, keyStore, extractors }),
+          ],
+        }).compile();
+        await ref.close();
+        return warn.mock.calls.filter(([m]) => String(m).startsWith('ML-DSA-65 access tokens')).length;
+      };
+      expect(await boot(['Ed25519', 'ML-DSA-65'])).toBe(0);
+      expect(await boot(['ML-DSA-65', 'Ed25519'])).toBe(1);
+    },
+  );
 
   it.runIf(mlDsaSupported())(
     'warns for an ML-DSA-65 issuer key with a cookie extractor, not for Ed25519',

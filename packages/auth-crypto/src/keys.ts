@@ -1,4 +1,5 @@
 import { createPrivateKey, createPublicKey, type JsonWebKey, type KeyObject } from 'node:crypto';
+import { isUint8Array } from 'node:util/types';
 import { calculateJwkThumbprint } from 'jose';
 import {
   ALGORITHM_SPECS,
@@ -19,8 +20,11 @@ import { assertMlDsaSupported } from './ml-dsa';
  * A key as configured: a private and/or public key (PEM or JWK JSON string) plus optional metadata.
  */
 export interface KeyInput {
-  /** PEM (PKCS#8) or JWK JSON string. */
-  privateKey?: string;
+  /**
+   * PEM (PKCS#8) or JWK JSON string, or the bytes of a PEM. Bytes are read in place, without a string
+   * copy, and are not changed: zero them once `importKey` (or the key store's `create`) has settled.
+   */
+  privateKey?: string | Uint8Array;
   /** PEM (SPKI) or JWK JSON string. */
   publicKey?: string;
   /**
@@ -89,8 +93,8 @@ function validateKid(kid: unknown): string {
 }
 
 /** The `kid` member of a JWK JSON string, when it is a string. Never throws. */
-function jwkKid(value: string | undefined): unknown {
-  if (value === undefined || !value.trimStart().startsWith('{')) return undefined;
+function jwkKid(value: string | Uint8Array | undefined): unknown {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return undefined;
   try {
     const jwk = JSON.parse(value) as unknown;
     const kid =
@@ -102,7 +106,7 @@ function jwkKid(value: string | undefined): unknown {
 }
 
 /** The `kty` of a JWK JSON string, when it is a string. Never throws. */
-function jwkKty(value: string | undefined): unknown {
+function jwkKty(value: string | Uint8Array | undefined): unknown {
   if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return undefined;
   try {
     const jwk = JSON.parse(value) as unknown;
@@ -138,7 +142,18 @@ function assertNoPrivateMaterial(field: Field, value: string): void {
   }
 }
 
+/** PEM only: a JWK would have to become a string to be parsed. */
+function parsePrivateBytes(value: Uint8Array): KeyObject {
+  const key = Buffer.from(value.buffer, value.byteOffset, value.byteLength); // a view, not a copy
+  try {
+    return createPrivateKey({ key, format: 'pem' });
+  } catch {
+    throw new KeyError('privateKey given as bytes must be a PEM private key');
+  }
+}
+
 function parseKey(field: Field, value: unknown): KeyObject {
+  if (field === 'privateKey' && isUint8Array(value)) return parsePrivateBytes(value);
   if (typeof value !== 'string' || value.trim() === '') {
     throw new KeyError(`${field} must be a non-empty PEM or JWK JSON string`);
   }

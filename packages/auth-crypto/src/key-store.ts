@@ -15,11 +15,18 @@ import { assertDistinctKeys, importKey, type KeyInput, type ManagedKey } from '.
 
 /** Source of the signing key and of the keys a verifier must accept and a JWKS must publish. */
 export interface KeyStore {
-  /** The key that signs new tokens: status 'active', always has a privateKey. */
-  getActiveSigningKey(): Promise<ManagedKey>;
+  /**
+   * The key that signs new tokens: status 'active', always has a privateKey.
+   *
+   * Without `alg`, the store's default key: the issuer module signs access tokens with it. With `alg`,
+   * the active key of that algorithm, for example `RS256` for OpenID Connect ID tokens. A store that has
+   * none must reject, never answer with a key of another algorithm.
+   */
+  getActiveSigningKey(alg?: SigningAlgorithm): Promise<ManagedKey>;
   /**
    * Keys a verifier must accept and the JWKS must publish: next + active + unexpired retiring.
-   * Order: active, next, then retiring (newest first).
+   * Order: active, next, then retiring (newest first). There may be several active keys, one per
+   * algorithm.
    *
    * An error, or an empty list, means that the keys cannot be read: no token can be checked, and the
    * guards answer 503.
@@ -28,7 +35,10 @@ export interface KeyStore {
    * and cached (for example memoised with a short TTL), not a network or KMS call per request.
    */
   getVerificationKeys(): Promise<ManagedKey[]>;
-  /** Promotes the next key to active and returns it. Optional: static stores do not rotate. */
+  /**
+   * Promotes the next key to active and returns it (the default one, if the store has several).
+   * Optional: static stores do not rotate.
+   */
   rotate?(): Promise<ManagedKey>;
 }
 
@@ -42,16 +52,24 @@ function withStatus(key: ManagedKey, status: KeyStatus): ManagedKey {
   return Object.freeze({ ...key, status, ...(status === 'retiring' && { privateKey: undefined }) });
 }
 
-/** Keys fixed at boot from configuration. Exactly one is active. */
+/** The first active key, or the one of `alg`. Never a key of another algorithm. */
+function pickActive(actives: readonly ManagedKey[], alg?: SigningAlgorithm): ManagedKey {
+  const key = alg === undefined ? actives[0] : actives.find(k => k.alg === alg);
+  if (key === undefined) throw new KeyError('no active signing key for the requested algorithm');
+  return key;
+}
+
+/** Keys fixed at boot from configuration. One is active per algorithm; the first one is the default. */
 export class StaticKeyStore implements KeyStore {
   private constructor(
-    private readonly active: ManagedKey,
+    private readonly actives: readonly ManagedKey[],
     private readonly all: readonly ManagedKey[],
   ) {}
 
   /**
-   * Imports the keys and returns the store. Throws `KeyError` unless there is at least one key,
-   * exactly one is `active` and it has a `privateKey`, and no kid or key material repeats.
+   * Imports the keys and returns the store. The first `active` key of the list is the default one.
+   * Throws `KeyError` unless at least one key is `active`, each algorithm has at most one, every
+   * active key has a `privateKey`, and no kid or key material repeats.
    */
   static async create(inputs: KeyInput[]): Promise<StaticKeyStore> {
     if (!Array.isArray(inputs) || inputs.length === 0) {
@@ -66,20 +84,21 @@ export class StaticKeyStore implements KeyStore {
     assertDistinctKeys(keys);
 
     const actives = keys.filter(k => k.status === 'active');
-    if (actives.length !== 1) {
-      throw new KeyError(`exactly one active key is required, found ${actives.length}`);
+    if (actives.length === 0) throw new KeyError('at least one active key is required');
+    const repeated = actives.find((k, i) => actives.findIndex(o => o.alg === k.alg) !== i);
+    if (repeated !== undefined) {
+      throw new KeyError(`only one active key per algorithm is allowed (${repeated.alg})`);
     }
-    const [active] = actives;
-    if (active.privateKey === undefined) {
+    if (actives.some(k => k.privateKey === undefined)) {
       throw new KeyError('the active key requires a privateKey to sign');
     }
 
     const sorted = [...keys].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
-    return new StaticKeyStore(active, Object.freeze(sorted));
+    return new StaticKeyStore(actives, Object.freeze(sorted));
   }
 
-  async getActiveSigningKey(): Promise<ManagedKey> {
-    return this.active;
+  async getActiveSigningKey(alg?: SigningAlgorithm): Promise<ManagedKey> {
+    return pickActive(this.actives, alg);
   }
 
   async getVerificationKeys(): Promise<ManagedKey[]> {
@@ -89,8 +108,11 @@ export class StaticKeyStore implements KeyStore {
 
 /** Options for `MemoryKeyStore.generate`. */
 export interface MemoryKeyStoreOptions {
-  /** Default Ed25519. */
-  alg?: SigningAlgorithm;
+  /**
+   * Default Ed25519. With a list, the store has one active and one next key for each algorithm, and
+   * the first algorithm is the default.
+   */
+  alg?: SigningAlgorithm | readonly SigningAlgorithm[];
   /** How long a rotated-out key stays verifiable. Must be a finite number > 0. */
   gracePeriodMs: number;
   /** Clock, injectable for tests. Default `Date.now`. */
@@ -150,18 +172,18 @@ export class MemoryKeyStore implements KeyStore {
   private rotationChain: Promise<void> = Promise.resolve();
 
   private constructor(
-    private readonly alg: SigningAlgorithm,
+    private readonly algs: readonly SigningAlgorithm[],
     private readonly gracePeriodMs: number,
     private readonly now: () => number,
-    private active: ManagedKey,
-    private next: ManagedKey,
+    private actives: readonly ManagedKey[],
+    private nexts: readonly ManagedKey[],
     private retiring: readonly RetiringEntry[],
   ) {}
 
   /**
    * Generates the first `active` and `next` keys and returns the store.
-   * Throws `KeyError` when `gracePeriodMs` is not a finite number greater than 0, and for an
-   * unknown option.
+   * Throws `KeyError` when `gracePeriodMs` is not a finite number greater than 0, when `alg` is an
+   * empty list or repeats an algorithm, and for an unknown option.
    */
   static async generate(options: MemoryKeyStoreOptions): Promise<MemoryKeyStore> {
     assertKnownOptions(options, MEMORY_KEY_STORE_OPTIONS);
@@ -174,16 +196,30 @@ export class MemoryKeyStore implements KeyStore {
       throw new KeyError('gracePeriodMs must be a finite number greater than 0');
     }
     const alg = options.alg ?? DEFAULT_ALGORITHM;
-    if (!isSigningAlgorithm(alg)) throw new KeyError('alg is not an allowed signing algorithm');
+    const algs = (Array.isArray(alg) ? [...alg] : [alg]) as SigningAlgorithm[];
+    if (!algs.every(isSigningAlgorithm)) {
+      throw new KeyError('alg is not an allowed signing algorithm');
+    }
+    if (algs.length === 0 || new Set(algs).size !== algs.length) {
+      throw new KeyError('alg must name at least one algorithm, each one once');
+    }
 
-    const active = await MemoryKeyStore.newKey(alg, 'active');
-    const next = await MemoryKeyStore.newKey(alg, 'next');
-    return new MemoryKeyStore(alg, gracePeriodMs, options.now ?? Date.now, active, next, []);
+    const actives = await MemoryKeyStore.newKeys(algs, 'active');
+    const nexts = await MemoryKeyStore.newKeys(algs, 'next');
+    return new MemoryKeyStore(algs, gracePeriodMs, options.now ?? Date.now, actives, nexts, []);
   }
 
-  private static async newKey(alg: SigningAlgorithm, status: KeyStatus): Promise<ManagedKey> {
-    const privateKey = await generatePrivatePem(alg);
-    return Object.freeze(await importKey({ privateKey, alg, status }));
+  /** One key per algorithm, in the same order. */
+  private static newKeys(
+    algs: readonly SigningAlgorithm[],
+    status: KeyStatus,
+  ): Promise<ManagedKey[]> {
+    return Promise.all(
+      algs.map(async alg => {
+        const privateKey = await generatePrivatePem(alg);
+        return Object.freeze(await importKey({ privateKey, alg, status }));
+      }),
+    );
   }
 
   private pruneExpired(): void {
@@ -191,17 +227,20 @@ export class MemoryKeyStore implements KeyStore {
     this.retiring = this.retiring.filter(r => t < r.retiredAt + this.gracePeriodMs);
   }
 
-  async getActiveSigningKey(): Promise<ManagedKey> {
-    return this.active;
+  async getActiveSigningKey(alg?: SigningAlgorithm): Promise<ManagedKey> {
+    return pickActive(this.actives, alg);
   }
 
   async getVerificationKeys(): Promise<ManagedKey[]> {
     this.pruneExpired();
     // retiring is stored newest first
-    return [this.active, this.next, ...this.retiring.map(r => r.key)];
+    return [...this.actives, ...this.nexts, ...this.retiring.map(r => r.key)];
   }
 
-  /** Rotations run one at a time: a key must be published as `next` before it can be promoted. */
+  /**
+   * Rotates every algorithm at once and returns the new default key. Rotations run one at a time: a
+   * key must be published as `next` before it can be promoted.
+   */
   rotate(): Promise<ManagedKey> {
     const run = this.rotationChain.then(() => this.doRotate());
     // Keep the chain alive after a failed rotation.
@@ -214,14 +253,13 @@ export class MemoryKeyStore implements KeyStore {
 
   private async doRotate(): Promise<ManagedKey> {
     // Generate first: if it fails, the store is left untouched.
-    const newNext = await MemoryKeyStore.newKey(this.alg, 'next');
+    const newNexts = await MemoryKeyStore.newKeys(this.algs, 'next');
     const retiredAt = this.now();
-    const promoted = withStatus(this.next, 'active');
-    const retired: RetiringEntry = { key: withStatus(this.active, 'retiring'), retiredAt };
-    this.active = promoted;
-    this.next = newNext;
-    this.retiring = [retired, ...this.retiring];
+    const retired = this.actives.map(key => ({ key: withStatus(key, 'retiring'), retiredAt }));
+    this.actives = this.nexts.map(key => withStatus(key, 'active'));
+    this.nexts = newNexts;
+    this.retiring = [...retired, ...this.retiring];
     this.pruneExpired();
-    return promoted;
+    return pickActive(this.actives);
   }
 }

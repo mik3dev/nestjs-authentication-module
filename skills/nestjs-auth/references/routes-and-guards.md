@@ -266,7 +266,7 @@ CSRF check for a cookie-borne token:
 - `GET`, `HEAD`, `OPTIONS` pass (every present `method` / `originalMethod` must be safe). Any other
   method passes only with `Sec-Fetch-Site: same-origin`, or an `Origin` exactly equal to an
   `allowedOrigins` entry. Everything else is 403 (`Origin: null`, cross-site, both headers missing).
-- socket.io handshakes with a cookie token are always checked, whatever the method.
+- socket.io and `graphql-ws` handshakes with a cookie token are always checked, whatever the method.
 - `allowedOrigins` entries are exact canonical origins (`https://app.example.com`: no path, trailing
   slash, wildcard or default port; http / https only). Anything else throws `invalid allowed origin`
   when `fromCookie` is called. A bad cookie name throws `invalid cookie name`.
@@ -278,6 +278,13 @@ CSRF check for a cookie-borne token:
   The guard recognises it by its `cookie` property. A wrapper (`req => cookieExtractor(req)`), or a
   custom extractor reading `req.cookies`, silently gets no CSRF check.
 - A Bearer token is never CSRF-checked.
+- Routes with a cookie of the app itself (login form, console with sessions) are not covered by the
+  extractor check. Use `@UseGuards(new CsrfGuard({ allowedOrigins: ['https://app.example.com'] }))`: same
+  rule, 403 otherwise. As an `APP_GUARD` it also refuses non-browser clients (they send neither header),
+  so exempt those routes in a subclass. It authenticates nobody and `@Public()` does not turn it off.
+  On socket.io it checks each message, **not the connection**: refuse foreign origins with the
+  `allowRequest` option of socket.io. Nest 11: an `APP_GUARD` does not reach gateways, add
+  `@UseGuards(new CsrfGuard({ allowedOrigins }))` to each.
 
 Set the cookie yourself (the library only reads it): `HttpOnly`, `Secure`, `SameSite=Lax` or
 `Strict`, `Path=/`, no `Domain`, and a `__Host-` name. Keep `GET` handlers free of side effects, and

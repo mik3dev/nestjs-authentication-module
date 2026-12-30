@@ -72,7 +72,10 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `duplicate kid: the same key is configured twice` | Two entries share a `kid` | Remove the duplicate |
 | `duplicate key: the same key is configured under two kids` | One key listed twice with different kids | Remove one entry |
 | `at least one key is required` | `StaticKeyStore.create([])` | Pass keys |
-| `exactly one active key is required, found <n>` | Zero or several `active` keys | Exactly one `active`; others `next` / `retiring` |
+| `at least one active key is required` | No `active` key | Set one `active` |
+| `only one active key per algorithm is allowed (<alg>)` | Two `active` keys of one algorithm | Keep one `active`; the other `next` / `retiring` |
+| `no active signing key for the requested algorithm` | `getActiveSigningKey(alg)` for an algorithm without an `active` key | Add an `active` key of that algorithm |
+| `privateKey given as bytes must be a PEM private key` | Bytes of a JWK or something else, or a buffer zeroed before the import | Pass a JWK as a string; zero only after the store is created (envelope.md) |
 | `the active key requires a privateKey to sign` | Active key given as public key only | Give its `privateKey` |
 | `keyStore has duplicate verification kids` | Custom store returns a kid twice | Deduplicate |
 | `keyStore active key is not among its verification keys` | Custom store's active key not in `getVerificationKeys()` | Include it |
@@ -101,6 +104,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `<Roles/Scopes/RequireAmr> needs at least one non-empty string` | Decorator with no values, an empty value, or a scope with whitespace | Pass values |
 | `invalid allowed origin` | `allowedOrigins` entry not a canonical http(s) origin (path, trailing slash, wildcard, default port) | Use `new URL(o).origin` form, e.g. `https://app.example.com` |
 | `unknown cookie option "<name>"` | Mistyped option of `fromCookie` | Only `allowedOrigins` and `csrf` |
+| `unknown CSRF option "<name>"` | Mistyped option of `CsrfGuard` | Only `allowedOrigins` |
 | `invalid cookie name` | Cookie name outside RFC 6265 token chars | Use a plain name such as `__Host-access_token` |
 
 ## 6. Runtime errors

@@ -9,6 +9,7 @@ import {
 } from './extractors';
 
 const req = (cookie: unknown) => ({ headers: { cookie } });
+import { CsrfGuard } from '../guards/csrf.guard';
 
 describe('fromCookie', () => {
   it('rejects an unknown option instead of ignoring it', () => {
@@ -61,6 +62,21 @@ describe('fromCookie', () => {
     expect(e.cookie.allowedOrigins).toEqual(['https://a.test']);
     expect(fromCookie('at', { csrf: false }).cookie.csrf).toBe(false);
     expect(fromCookie('at').cookie.allowedOrigins).toEqual([]);
+  });
+});
+
+describe('fromCookie and CsrfGuard options', () => {
+  it('never come from a prototype', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.allowedOrigins = ['https://evil.test'];
+    proto.csrf = false;
+    try {
+      expect(fromCookie('at').cookie).toEqual({ csrf: true, allowedOrigins: [] });
+      expect(new CsrfGuard()).toEqual({ rule: { csrf: true, allowedOrigins: [] } });
+    } finally {
+      delete proto.allowedOrigins;
+      delete proto.csrf;
+    }
   });
 });
 

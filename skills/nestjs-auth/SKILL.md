@@ -18,7 +18,8 @@ the references hold the API, step by step. Read the reference for the task befor
 | Sealing secrets / keys at rest as a Nest module | `+ @mik3dev/auth-envelope` | `@mik3dev/nestjs-auth/envelope` |
 | Keys, JWT or JWKS without Nest | `@mik3dev/auth-crypto` | `@mik3dev/auth-crypto` |
 
-- `@mik3dev/auth-crypto` comes with `@mik3dev/nestjs-auth`; its key types are re-exported from the root.
+- `@mik3dev/auth-crypto` comes with `@mik3dev/nestjs-auth`; its key types, `importKey` and `signJwt` are
+  re-exported from the root.
 - `@mik3dev/auth-password` and `@mik3dev/auth-envelope` are optional peers: install them only when you
   import the `/password` or `/envelope` subpath. The root entry never loads them.
 - Node floors: `>= 22.12.0` for `@mik3dev/nestjs-auth` and `@mik3dev/auth-crypto`; `>= 24.7.0` for

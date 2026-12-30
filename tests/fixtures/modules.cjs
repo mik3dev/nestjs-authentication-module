@@ -85,7 +85,7 @@ async function buildModulesApp({ common, core, auth, envelope, password, rawEnve
           const key = await env.open(sealedPem, SIGNING_CONTEXT);
           try {
             return {
-              keys: [{ privateKey: key.toString('utf8') }],
+              keyStore: await auth.StaticKeyStore.create([{ privateKey: key }]),
               issuer: 'compat',
               audience: 'compat',
               accessTokenExpiresIn: '5m',

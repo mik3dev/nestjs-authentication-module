@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { KeyError } from './errors';
 import { MemoryKeyStore, StaticKeyStore } from './key-store';
-import { ed25519Pem } from './__fixtures__/keys';
+import { ecPem, ed25519Pem } from './__fixtures__/keys';
 import { mlDsaSupported } from './ml-dsa';
 
 describe('StaticKeyStore', () => {
@@ -17,15 +17,56 @@ describe('StaticKeyStore', () => {
     await expect(StaticKeyStore.create([])).rejects.toBeInstanceOf(KeyError);
   });
 
-  it('StaticKeyStore: rejects zero or several active keys', async () => {
+  it('StaticKeyStore: rejects zero active keys, or several for one algorithm', async () => {
     const a = ed25519Pem();
     const b = ed25519Pem();
     await expect(
       StaticKeyStore.create([{ privateKey: a.privateKey }, { privateKey: b.privateKey }]),
-    ).rejects.toThrow(/exactly one active/);
+    ).rejects.toThrow(new KeyError('only one active key per algorithm is allowed (Ed25519)'));
     await expect(
       StaticKeyStore.create([{ privateKey: a.privateKey, status: 'next' }]),
-    ).rejects.toThrow(/exactly one active/);
+    ).rejects.toThrow(new KeyError('at least one active key is required'));
+  });
+
+  it('StaticKeyStore: one active key per algorithm, the first one listed is the default', async () => {
+    const [ed, ec, edNext] = [ed25519Pem(), ecPem('P-256'), ed25519Pem()];
+    const store = await StaticKeyStore.create([
+      { privateKey: edNext.privateKey, status: 'next' },
+      { privateKey: ec.privateKey },
+      { privateKey: ed.privateKey },
+    ]);
+    expect((await store.getActiveSigningKey()).alg).toBe('ES256');
+    expect((await store.getActiveSigningKey('ES256')).alg).toBe('ES256');
+    const edKey = await store.getActiveSigningKey('Ed25519');
+    expect([edKey.alg, edKey.status]).toEqual(['Ed25519', 'active']);
+    const keys = await store.getVerificationKeys();
+    expect(keys.map(k => `${k.status} ${k.alg}`)).toEqual([
+      'active ES256',
+      'active Ed25519',
+      'next Ed25519',
+    ]);
+  });
+
+  it('StaticKeyStore: never answers with a key of another algorithm', async () => {
+    const [ed, ec] = [ed25519Pem(), ecPem('P-256')];
+    const store = await StaticKeyStore.create([
+      { privateKey: ed.privateKey },
+      { privateKey: ec.privateKey, status: 'next' },
+    ]);
+    // A `next` key is not a signing key yet.
+    await expect(store.getActiveSigningKey('ES256')).rejects.toThrow(
+      new KeyError('no active signing key for the requested algorithm'),
+    );
+    await expect(store.getActiveSigningKey('none' as never)).rejects.toBeInstanceOf(KeyError);
+  });
+
+  it('StaticKeyStore: every active key needs a privateKey', async () => {
+    await expect(
+      StaticKeyStore.create([
+        { privateKey: ed25519Pem().privateKey },
+        { publicKey: ecPem('P-256').publicKey },
+      ]),
+    ).rejects.toThrow(/requires a privateKey/);
   });
 
   it('StaticKeyStore: active key without privateKey is rejected', async () => {
@@ -194,6 +235,55 @@ describe('MemoryKeyStore', () => {
       MemoryKeyStore.generate({ alg: 'HS256' as never, gracePeriodMs: GRACE }),
     ).rejects.toBeInstanceOf(KeyError);
   });
+
+  it('MemoryKeyStore: a list of algorithms gives one active and one next key for each', async () => {
+    const store = await MemoryKeyStore.generate({ alg: ['Ed25519', 'ES256'], gracePeriodMs: GRACE });
+    expect((await store.getVerificationKeys()).map(k => `${k.status} ${k.alg}`)).toEqual([
+      'active Ed25519',
+      'active ES256',
+      'next Ed25519',
+      'next ES256',
+    ]);
+    expect((await store.getActiveSigningKey()).alg).toBe('Ed25519');
+    expect((await store.getActiveSigningKey('ES256')).alg).toBe('ES256');
+    await expect(store.getActiveSigningKey('RS256')).rejects.toThrow(
+      new KeyError('no active signing key for the requested algorithm'),
+    );
+  });
+
+  it('MemoryKeyStore.rotate: every algorithm rotates together, to keys published before', async () => {
+    let now = 10_000;
+    const store = await MemoryKeyStore.generate({
+      alg: ['Ed25519', 'ES256'],
+      gracePeriodMs: GRACE,
+      now: () => now,
+    });
+    const [edOld, ecOld, edNext, ecNext] = await store.getVerificationKeys();
+    expect((await store.rotate()).kid).toBe(edNext.kid);
+    expect((await store.getActiveSigningKey('ES256')).kid).toBe(ecNext.kid);
+    const keys = await store.getVerificationKeys();
+    expect(keys.map(k => k.status)).toEqual([
+      'active',
+      'active',
+      'next',
+      'next',
+      'retiring',
+      'retiring',
+    ]);
+    expect(keys.slice(4).map(k => k.kid)).toEqual([edOld.kid, ecOld.kid]);
+    expect(keys.slice(4).every(k => k.privateKey === undefined)).toBe(true);
+    now += GRACE;
+    expect(await store.getVerificationKeys()).toHaveLength(4);
+  });
+
+  it.each([[[]], [['Ed25519', 'Ed25519']], [['Ed25519', 'HS256']], [5], [{}]])(
+    'MemoryKeyStore.generate: rejects alg %j',
+    async alg => {
+      await expect(
+        MemoryKeyStore.generate({ alg: alg as never, gracePeriodMs: GRACE }),
+      ).rejects.toBeInstanceOf(KeyError);
+    },
+  );
 
   it.each(['ES384', 'RS256'] as const)('MemoryKeyStore.generate: honours alg %s', async alg => {
     const store = await MemoryKeyStore.generate({ alg, gracePeriodMs: GRACE });

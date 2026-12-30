@@ -16,7 +16,8 @@ import type { AuthEventListener } from './sessions/auth-events';
  */
 export interface AuthModuleOptions {
   /**
-   * Static keys (PEM or JWK JSON). Exactly one must be `active` and carry a `privateKey`;
+   * Static keys (PEM or JWK JSON). At least one must be `active`, at most one per algorithm, with a
+   * `privateKey`; the first active key signs access tokens.
    * `next` / `retiring` keys are published and accepted. Exactly one of `keys` / `keyStore`.
    */
   keys?: KeyInput[];

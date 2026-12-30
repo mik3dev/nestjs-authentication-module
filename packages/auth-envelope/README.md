@@ -46,7 +46,7 @@ With `@mik3dev/nestjs-auth`, `EnvelopeModule` (`@mik3dev/nestjs-auth/envelope`) 
 import { Module } from '@nestjs/common';
 import { createEnvelope } from '@mik3dev/auth-envelope';
 import { createPasswordHasher } from '@mik3dev/auth-password';
-import { AuthenticationModule } from '@mik3dev/nestjs-auth';
+import { AuthenticationModule, StaticKeyStore } from '@mik3dev/nestjs-auth';
 
 const envelope = createEnvelope({
   keks: [{ id: 'k2', mode: 'aes-kw', key: process.env.KEK_K2!, current: true }],
@@ -61,7 +61,8 @@ export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
         const signingKey = await envelope.open(process.env.SIGNING_KEY_SEALED!, 'boot:signing-key:main');
         try {
           return {
-            keys: [{ privateKey: signingKey.toString('utf8') }],
+            // The store imports the key here, so the bytes can be zeroed below.
+            keyStore: await StaticKeyStore.create([{ privateKey: signingKey }]),
             issuer: 'https://auth.example.com',
             audience: 'api',
             accessTokenExpiresIn: '15m',
@@ -90,7 +91,7 @@ export const PASSWORD_HASHER = Symbol('PASSWORD_HASHER');
 export class AppModule {}
 ```
 
-(`Buffer` is a `Uint8Array`; zero the buffers once the consumers have copied what they need. The PEM string made by `toString` cannot be zeroed.)
+(`Buffer` is a `Uint8Array`; zero the buffers once the consumers have copied what they need. A string made with `toString` cannot be zeroed, so pass the bytes.)
 
 ### API
 

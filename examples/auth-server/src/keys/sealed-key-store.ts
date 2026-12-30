@@ -1,6 +1,11 @@
 import { generateKeyPairSync } from 'node:crypto';
 import type { Envelope } from '@mik3dev/nestjs-auth/envelope';
-import { importKey, type KeyStore, type ManagedKey } from '@mik3dev/nestjs-auth';
+import {
+  importKey,
+  type KeyStore,
+  type ManagedKey,
+  type SigningAlgorithm,
+} from '@mik3dev/nestjs-auth';
 import type { AuthServerConfig } from '../config.js';
 
 type SealedKey = { kid: string; sealed: string };
@@ -31,9 +36,9 @@ async function openKey(
 ): Promise<ManagedKey> {
   const opened = await envelope.open(sealed, `boot:signing-key:${kid}`);
   try {
-    // The kid-bound context `boot:signing-key:<kid>` ties the sealed value to its kid; the PEM
-    // string copy below cannot be zeroed (only the opened bytes are).
-    const key = await importKey({ privateKey: opened.toString('utf8'), kid, alg: 'Ed25519', status });
+    // The kid-bound context `boot:signing-key:<kid>` ties the sealed value to its kid. The PEM goes
+    // in as bytes, so no string copy of it is left behind.
+    const key = await importKey({ privateKey: opened, kid, alg: 'Ed25519', status });
     return Object.freeze(key);
   } catch {
     // Constant message: the library error could echo parser detail about the key.
@@ -88,7 +93,9 @@ export class SealedKeyStore implements KeyStore {
     return new SealedKeyStore(retireAfterMs, minRotateIntervalMs, options.now ?? Date.now, active, next);
   }
 
-  async getActiveSigningKey(): Promise<ManagedKey> {
+  async getActiveSigningKey(alg?: SigningAlgorithm): Promise<ManagedKey> {
+    // This store has Ed25519 keys only: refuse, never answer with a key of another algorithm.
+    if (alg !== undefined && alg !== this.active.alg) throw new Error('no active signing key');
     return this.active;
   }
 

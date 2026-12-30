@@ -90,7 +90,7 @@ export const auth = AuthenticationModule.registerAsync({
 
 | Option | Required | Default | Notes |
 |---|---|---|---|
-| `keys` | one of `keys` / `keyStore` | | `KeyInput[]`; exactly one `active` key with a `privateKey` (keys-and-rotation.md) |
+| `keys` | one of `keys` / `keyStore` | | `KeyInput[]`; at least one `active` key with a `privateKey`, at most one per algorithm (keys-and-rotation.md) |
 | `keyStore` | one of `keys` / `keyStore` | | A `KeyStore` such as `MemoryKeyStore` or your KMS adapter |
 | `issuer` | yes | | `iss` claim; non-empty string |
 | `audience` | yes | | `aud` claim; every resource server must expect this exact value |
