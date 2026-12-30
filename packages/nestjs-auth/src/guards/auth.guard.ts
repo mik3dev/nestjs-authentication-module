@@ -106,10 +106,8 @@ async function authenticate(
   const marker = authWith(reflector, context);
   // The other module's per-route guard (added by the marker) authenticates this route.
   if (cfg.honorPublic && marker !== undefined && marker !== cfg.module) return true;
+  if (cfg.honorPublic && isPublic(reflector, context)) return true;
   const requirements = readRequirements(reflector, context);
-  // Fail closed: @Public (possibly inherited from a base class) never lifts explicit requirements.
-  const requiresAuth = marker !== undefined || Object.keys(requirements).length > 0;
-  if (cfg.honorPublic && !requiresAuth && isPublic(reflector, context)) return true;
   const target = resolveTarget(context);
   if (!target) throw unauthorized();
   const found = extractToken(

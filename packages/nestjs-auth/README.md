@@ -52,7 +52,7 @@ Breaking changes since `1.0.0-alpha.3`:
 - **The password policy asks for 15 characters by default**, not 8 (`PasswordModule`, `checkPassword`). NIST SP 800-63B-4 requires 15 when the password is the only factor. With a second factor, set `minLength: 8`. Existing hashes keep verifying.
 - `sid`, `client_id` and `cnf` are now reserved claims: `issueSession` drops them from `claims`, and a session that already carries them loses them at its next refresh. Rename yours.
 - `JwtPayload.sub` and `JwtPayload.exp` are no longer optional in the types: every accepted token has them. Checks such as `if (!user.sub)` can go; code that builds a `JwtPayload` by hand must set both.
-- `IS_PUBLIC_KEY`, `ROLES_KEY`, `SCOPES_KEY`, `AMR_KEY` and the type `AuthModuleKind` are no longer exported. They were internal and undocumented.
+- `IS_PUBLIC_KEY`, `ROLES_KEY`, `SCOPES_KEY`, `AMR_KEY` and the type `AuthModuleKind` are no longer exported. They were internal and undocumented. A guard of your own can ask [`isPublic`](#a-global-guard-of-your-own) instead of reading `IS_PUBLIC_KEY`.
 
 Breaking changes since phase 3 (phase 4, Nest DX):
 
@@ -493,8 +493,53 @@ The pipeline, in order: `@UseClientAuth()` / `@UseIssuerAuth()` marker (global g
 - These decorators go on classes and methods only: on a getter, setter, property or parameter they throw `<decorator> can only decorate methods or classes` (for example `@Roles() can only decorate methods or classes`) when the class loads.
 - GraphQL subscriptions are always denied (401), even where the global guard is on, unless the resolver is `@Public()`.
 - `globalGuard: false` (an option of either module) turns the global guard into a no-op. Then protect routes yourself with `@UseGuards(JwtAuthGuard)` (issuer tokens) or `@UseGuards(JwtClientAuthGuard)` (resource-server tokens).
+- With a global guard of your own, ask `isPublic(reflector, context)` which routes are open (see [A global guard of your own](#a-global-guard-of-your-own)).
 - **Per-route guards ignore `@Public()`.** They always run the full pipeline.
 - Do not stack `@UseGuards(JwtAuthGuard)` on a route that the same module's global guard already protects: the pipeline would run twice (two verifications, two revocation checks, two `validateUser` calls). The global guard does not reach NestJS 11 gateways or (by default) microservice handlers; see [Contexts](#contexts).
+
+### A global guard of your own
+
+An app that authenticates its own routes in another way, for example with browser sessions, sets `globalGuard: false` on every module of this library that it registers, and adds a guard of its own as `APP_GUARD`. `isPublic(reflector, context)` tells it which routes are open, with the same answer as the library's global guard. That includes the JWKS route.
+
+Your guard runs before the library's per-route guards, so it must let the routes through that take an access token, or they answer 401 even with a valid one. Mark them with one decorator that also adds the guard (`BearerAuth` below): the mark without the guard would leave the route open.
+
+```ts
+import {
+  applyDecorators,
+  type CanActivate,
+  type ExecutionContext,
+  Injectable,
+  SetMetadata,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { isPublic, JwtAuthGuard } from '@mik3dev/nestjs-auth';
+
+const BEARER = 'app:bearer';
+/** For routes that take an access token: the library's guard checks them, not SessionGuard. */
+export const BearerAuth = () => applyDecorators(SetMetadata(BEARER, true), UseGuards(JwtAuthGuard));
+
+@Injectable()
+export class SessionGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    if (isPublic(this.reflector, context)) return true;
+    const targets = [context.getHandler(), context.getClass()];
+    if (this.reflector.getAllAndOverride<boolean>(BEARER, targets)) return true;
+    // Your own check goes here.
+    throw new UnauthorizedException();
+  }
+}
+```
+
+`BearerAuth` is for tokens of your own issuer. For the others, change what goes next to the mark, and never combine two of them on one route:
+
+- In a resource server, use `UseGuards(JwtClientAuthGuard)`: `JwtAuthGuard` fails to boot without `AuthenticationModule`.
+- `@UseClientAuth()` and `@UseIssuerAuth()` routes need the mark too: `applyDecorators(SetMetadata(BEARER, true), UseClientAuth())`.
+
+`isPublic` is `false` where `@Roles()`, `@Scopes()`, `@RequireAmr()`, `@UseClientAuth()` or `@UseIssuerAuth()` applies, even with an inherited `@Public()`. It only says whether a route is open: your guard does not enforce `@Roles()`, `@Scopes()` or `@RequireAmr()`; the library's guards do.
 
 ### Issuer and resource server in one app
 
@@ -918,6 +963,7 @@ Error messages name the offending option and never include key material.
 | `JwtAuthGuard` | Per-route guard for issuer tokens. Ignores `@Public()` |
 | `JwtClientAuthGuard` | Per-route guard for resource-server tokens. Ignores `@Public()` |
 | `@Public()` | Opts a route or controller out of the global guard |
+| `isPublic(reflector, context)` | Whether a route is open, for a global guard of your own (see [A global guard of your own](#a-global-guard-of-your-own)) |
 | `@UseClientAuth()`, `@UseIssuerAuth()` | Authenticate a route with the named module's guard; the other module's global guard skips it (see [Issuer and resource server in one app](#issuer-and-resource-server-in-one-app)) |
 | `@Roles(...)`, `@Scopes(...)`, `@RequireAmr(...)` | Authorization (see [Authorization decorators](#authorization-decorators)) |
 | `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
