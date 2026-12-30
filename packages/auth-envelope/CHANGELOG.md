@@ -1,5 +1,11 @@
 # @mik3dev/auth-envelope
 
+## 1.0.0-alpha.8
+
+### Patch Changes
+
+- 5046f2c: - `createEnvelope` accepts `current: false` on a KEK, with the same meaning as leaving it out. Before, it was `invalid envelope options`.
+
 ## 1.0.0-alpha.7
 
 No changes in this release.
