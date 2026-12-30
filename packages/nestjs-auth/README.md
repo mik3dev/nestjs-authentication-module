@@ -264,7 +264,7 @@ Both are ports. The library ships in-memory implementations; in production your 
 
 - `RefreshTokenStore`: `save`, `find`, `consume`, `revokeFamily`, `revokeSubject`. Only SHA-256 hashes of tokens are stored.
   - `consume` **must be atomic per hash**: of concurrent calls for one token, exactly one gets `ok` and the others `reused`.
-  - `find` answers what `consume` would, and changes nothing, not even the time of last use. It must see what `consume` sees, so read the primary and include used tokens. With a token that `find` misses, the client is compared only after `consume`: another client still gets a 401, but it has used the token up.
+  - `find` answers what `consume` would, and changes nothing, not even the time of last use. Only for a used token whose whole family has expired may the two differ (`reused` or `invalid`). It must see what `consume` sees, so read the primary and include used tokens. With a token that `find` misses, the client is compared only after `consume`: another client still gets a 401, but it has used the token up.
   - Store `session` whole, as one JSON value: a later minor version may add fields. Columns next to it, for your queries, are fine. If a store loses `session.audience`, a refresh turns a token for another API into one for the module's `audience`.
   - Keep the client of a used token and return it: `{ status: 'reused', familyId, subject, clientId }`.
   - A used token is `reused` while **any** token of its family has not expired, whatever its own expiry: a thief may hold that one. So keep used tokens until the whole family has expired, and prune a family only as a whole. Only a token that expired without being used is `invalid`. That is one small row per refresh for the life of the session: set `sessionMaxAge`, or a session that is always in use grows without limit.
@@ -307,7 +307,7 @@ AuthenticationModule.registerAsync({
 - Concurrent requests can repeat an event (two replays of one token) or deliver a `session.refreshed` after the session ended. Once a `sessionId` was revoked or reused, treat it as ended.
 - Delivery is best effort: a process that dies right after a login may lose the event. If you need a guaranteed trail, write it in your own transaction.
 - It runs in the async context of the request, so an `AsyncLocalStorage` (or `nestjs-cls`) gives it the IP or user agent.
-- Failed logins, malformed or expired refresh tokens and guard 401 / 403 are not reported: your app already sees them.
+- Failed logins, malformed refresh tokens, those that expired without being used, and guard 401 / 403 are not reported: your app already sees them. A used token is reported as `refresh.reused` also after its own expiry, while its session is alive.
 - New types may appear in a minor version: give a `switch` over `type` a `default`.
 
 ### Keys, `keyStore` and rotation

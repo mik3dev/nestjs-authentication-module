@@ -86,6 +86,8 @@ export interface RefreshTokenStore {
    * how `refreshSession` checks the client before it uses the token up. It must see
    * what `consume` sees (the primary, used tokens included): a token that it misses is compared only
    * after `consume`, when another client has already used it up.
+   *
+   * Only for a used token whose whole family has expired may the two differ (`reused` or `invalid`).
    */
   find(tokenHash: string, now: number): Promise<ConsumeResult>;
   /**

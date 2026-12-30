@@ -328,7 +328,7 @@ Run its contract tests (`../store.contract.ts`) against yours.
 | Method | Contract |
 |---|---|
 | `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }` (`familyId` is the `sessionId` of `onAuthEvent`). A record saved into an already revoked family must consume as `invalid` |
-| `find(tokenHash, now)` | What `consume` would answer, changing nothing, not even the time of last use. Read the primary, not a replica, and include used tokens: the client of a token that `find` misses is compared only after `consume` has used it up |
+| `find(tokenHash, now)` | What `consume` would answer, changing nothing, not even the time of last use (for a used token whose whole family has expired, the two may differ: `reused` or `invalid`). Read the primary, not a replica, and include used tokens: the client of a token that `find` misses is compared only after `consume` has used it up |
 | `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject?, clientId }` (`subject` only feeds `onAuthEvent`; `clientId` is `session.clientId`, `undefined` without one). A used token stays `reused` while any token of its family has not expired, whatever its own expiry. Unknown or revoked-family tokens, and those that expired (`now >= expiresAt`) without being used, return `{ status: 'invalid' }` |
 | `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |
 | `revokeSubject(subject)` | Revoke the families of `subject` that exist at call time, not later logins |
