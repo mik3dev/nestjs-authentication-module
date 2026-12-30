@@ -237,6 +237,23 @@ describe('AuthenticationService.refreshSession', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain(first.refreshToken);
   });
 
+  it('a used token that comes back after its own expiry still revokes the family', async () => {
+    const service = await setup({ refreshTokenExpiresIn: '60m' });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const stolen = await service.issueSession('u1', { amr: ['pwd'] });
+    clock = T0 + 30 * 60 * SEC;
+    const thief = await service.refreshSession(stolen.refreshToken);
+
+    clock = T0 + 61 * 60 * SEC; // the stolen token was good for 60 min; the thief's is alive
+    await expect(service.refreshSession(stolen.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(warn.mock.calls).toEqual([['Refresh token reuse detected']]);
+    await expect(service.refreshSession(thief.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
   it('refresh token expires after refreshTokenExpiresIn (fake clock)', async () => {
     const service = await setup();
     const a = await service.issueSession('u1', { amr: ['pwd'] });
@@ -559,6 +576,18 @@ describe('AuthenticationService.revokeSession and revokeAllSessions', () => {
     const service = await setup();
     const first = await service.issueSession('u1', { amr: ['pwd'] });
     const second = await service.refreshSession(first.refreshToken);
+    await service.revokeSession(first.refreshToken);
+    await expect(service.refreshSession(second.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('revokeSession with a used token past its own expiry revokes the family too', async () => {
+    const service = await setup({ refreshTokenExpiresIn: '60m' });
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+    clock = T0 + 30 * 60 * SEC;
+    const second = await service.refreshSession(first.refreshToken);
+    clock = T0 + 61 * 60 * SEC;
     await service.revokeSession(first.refreshToken);
     await expect(service.refreshSession(second.refreshToken)).rejects.toBeInstanceOf(
       UnauthorizedException,

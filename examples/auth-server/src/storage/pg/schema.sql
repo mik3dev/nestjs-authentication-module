@@ -40,8 +40,13 @@ CREATE TABLE IF NOT EXISTS revoked_jtis (
 -- Pruning (not automated in this example). Run periodically, e.g. from cron / pg_cron, with
 -- now_ms = extract(epoch from now()) * 1000:
 --   DELETE FROM revoked_jtis WHERE expires_at <= now_ms;
---   -- keep consumed markers 5 min past consume so revokeSubject still finds an in-flight family:
---   DELETE FROM refresh_tokens WHERE expires_at <= now_ms AND coalesce(consumed_at, 0) + 300000 <= now_ms;
+--   -- A family goes as a whole, 5 min after its last token has expired: its used tokens are how a
+--   -- replay is noticed while a thief may hold a live one. The 5 min are for a refresh under way: the
+--   -- last token was used just before it expired, and the next one is not saved yet:
+--   DELETE FROM refresh_tokens t
+--    WHERE t.expires_at <= now_ms - 300000
+--      AND NOT EXISTS (SELECT 1 FROM refresh_tokens r
+--                       WHERE r.family_id = t.family_id AND r.expires_at > now_ms - 300000);
 -- Caveat: do NOT delete revoked_families rows while any of their tokens may still be saved or
 -- consumed; delete a tombstone only once no refresh_tokens row of that family remains and the
 -- family's longest possible lifetime (sessionMaxAge / refresh TTL) has passed.

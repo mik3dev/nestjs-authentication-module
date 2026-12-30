@@ -238,7 +238,7 @@ export class TokenService {
 - Single use and sliding: each `refreshSession` burns the token and returns a successor that lives
   `refreshTokenExpiresIn`, capped by `sessionMaxAge`. A refresh with less than 1 s left to the session
   deadline is 401.
-- Reuse detection is strict: presenting an already-used token revokes the whole family and logs warn
+- Reuse detection is strict: presenting an already-used token, however old, revokes the whole family and logs warn
   `Refresh token reuse detected`. Two concurrent refreshes with one token therefore log the user out.
   Make clients serialize refreshes (one in flight, others wait for its result).
 - Every token failure (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`, another client)
@@ -329,7 +329,7 @@ Run its contract tests (`../store.contract.ts`) against yours.
 |---|---|
 | `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }` (`familyId` is the `sessionId` of `onAuthEvent`). A record saved into an already revoked family must consume as `invalid` |
 | `find(tokenHash, now)` | What `consume` would answer, changing nothing, not even the time of last use. Read the primary, not a replica, and include used tokens: the client of a token that `find` misses is compared only after `consume` has used it up |
-| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject?, clientId }` (`subject` only feeds `onAuthEvent`; `clientId` is `session.clientId`, `undefined` without one). Unknown, expired (`now >= expiresAt`) or revoked-family tokens return `{ status: 'invalid' }` |
+| `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject?, clientId }` (`subject` only feeds `onAuthEvent`; `clientId` is `session.clientId`, `undefined` without one). A used token stays `reused` while any token of its family has not expired, whatever its own expiry. Unknown or revoked-family tokens, and those that expired (`now >= expiresAt`) without being used, return `{ status: 'invalid' }` |
 | `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |
 | `revokeSubject(subject)` | Revoke the families of `subject` that exist at call time, not later logins |
 
@@ -338,8 +338,11 @@ Run its contract tests (`../store.contract.ts`) against yours.
   that lets a stolen token be refreshed twice.
 - Store `session` whole, as one JSON value: later minor versions may add fields. Losing `session.audience`
   gives no error and turns a token for another API into one for the module's `audience`.
-- Keep a consumed token as a marker (family, subject, client, expiry) until it would have expired, so a replay
-  is reported as `reused` (family revoked) instead of `invalid`.
+- Keep a consumed token as a marker (family, subject, client, expiry) until **every** token of its family has
+  expired, not only until its own expiry: a thief may hold a later one, and the replay is the only sign of it.
+  Prune a family only as a whole (statement in the example's `schema.sql`), and do not
+  let a key expire with its own token (Redis TTL): the contract tests see neither. That is one small row
+  per refresh, so set `sessionMaxAge` to bound it.
 
 `TokenRevocationStore`: `revoke(jti, expiresAt)` (finite epoch ms; the entry may be forgotten after it)
 and `isRevoked(jti, now)` (true while revoked and `now < expiresAt`).

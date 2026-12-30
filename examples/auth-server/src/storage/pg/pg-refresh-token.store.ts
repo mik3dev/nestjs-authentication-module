@@ -57,7 +57,8 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     if (!Number.isFinite(now)) return { status: 'invalid' };
     const { rows } = await this.pool.query<LiveRow & UsedRow & { consumed_at: number | null }>(
       `SELECT t.family_id, t.subject, t.client_id, t.expires_at, t.family_expires_at, t.session, t.consumed_at
-         FROM refresh_tokens t WHERE t.token_hash = $1 AND t.expires_at > $2 AND ${NOT_REVOKED}`,
+         FROM refresh_tokens t
+        WHERE t.token_hash = $1 AND (t.consumed_at IS NOT NULL OR t.expires_at > $2) AND ${NOT_REVOKED}`,
       [tokenHash, now],
     );
     const row = rows[0];
@@ -79,10 +80,11 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     );
     const row = consumed.rows[0];
     if (row) return ok(tokenHash, row);
-    // Already consumed (and still live, family not revoked) = a replay; anything else is invalid.
+    // Already consumed (family not revoked) = a replay, also past its own expiry: the thief may hold a
+    // later token of the family. Anything else is invalid.
     const used = await this.pool.query<UsedRow>(
       `UPDATE refresh_tokens t SET consumed_at = GREATEST(consumed_at, $2)
-        WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND t.expires_at > $2 AND ${NOT_REVOKED}
+        WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND ${NOT_REVOKED}
         RETURNING t.family_id, t.subject, t.client_id`,
       [tokenHash, now],
     );

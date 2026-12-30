@@ -365,21 +365,58 @@ describe('MemoryRefreshTokenStore', () => {
     expect(storedEntries(dropped).has('a')).toBe(false);
   });
 
-  it('memory per family is bounded by rotations within TTL', async () => {
+  it('a used token stays reused past its own expiry while its family has a live token', async () => {
+    const store = new MemoryRefreshTokenStore();
+    const day = 24 * 60 * PRUNE_MS;
+    await store.save(record({ tokenHash: 'used', expiresAt: 5000 }));
+    await store.consume('used', 1000);
+    await store.save(record({ tokenHash: 'live', expiresAt: day }));
+    await store.consume('x', day - 2); // a prune pass long after the used token expired
+    const reused = { status: 'reused', familyId: 'f1', subject: 'u1', clientId: 'app-1' };
+    expect(await store.find('used', day - 1)).toEqual(reused);
+    expect(await store.consume('used', day - 1)).toEqual(reused);
+  });
+
+  it('the successor of an expired token keeps the whole chain of used ones', async () => {
     const store = new MemoryRefreshTokenStore();
     const ttl = 10 * 60_000;
-    const step = 1000;
     await store.save(record({ tokenHash: 't0', expiresAt: ttl }));
-    for (let i = 1; i <= 1000; i += 1) {
-      const now = i * step;
-      expect((await store.consume(`t${i - 1}`, now)).status).toBe('ok');
-      await store.save(record({ tokenHash: `t${i}`, expiresAt: now + ttl }));
+    for (let i = 1; i <= 100; i += 1) {
+      const now = i * (ttl - 1);
+      expect((await store.consume(`t${i - 1}`, now - i + 1)).status).toBe('ok');
+      await store.save(record({ tokenHash: `t${i}`, expiresAt: now - i + 1 + ttl }));
     }
-    const entries = storedEntries(store);
-    // markers live max(ttl, grace) after their consume, plus at most one prune interval of lag
-    expect(entries.size).toBeLessThanOrEqual((Math.max(ttl, GRACE_MS) + PRUNE_MS) / step + 1);
-    const withSession = [...entries].filter(([, entry]) => 'session' in entry).map(([h]) => h);
-    expect(withSession).toEqual(['t1000']); // only the live tail carries session data
+    expect(storedCount(store)).toBe(101);
+    const withSession = [...storedEntries(store)].filter(([, e]) => 'session' in e).map(([h]) => h);
+    expect(withSession).toEqual(['t100']); // only the live tail carries session data
+    expect(await store.consume('t0', 100 * ttl)).toMatchObject({ status: 'reused' });
+  });
+
+  it('a family is dropped as a whole once its last token has expired', async () => {
+    const store = new MemoryRefreshTokenStore();
+    const last = 10 * 60_000;
+    await store.save(record({ tokenHash: 'a', expiresAt: 5000 }));
+    await store.consume('a', 1000);
+    await store.save(record({ tokenHash: 'b', expiresAt: last }));
+    await store.save(record({ tokenHash: 'other', familyId: 'f2', expiresAt: 10 * last }));
+    await store.consume('x', last - 1);
+    expect(storedCount(store)).toBe(3);
+    await store.consume('x', last - 1 + PRUNE_MS);
+    expect([...storedEntries(store).keys()]).toEqual(['other']);
+  });
+
+  it('a used token of a revoked family never turns back into reused', async () => {
+    const store = new MemoryRefreshTokenStore();
+    // The used token is kept for the in-flight grace, which ends after everything has expired.
+    await store.save(record({ tokenHash: 'used', expiresAt: 5000 }));
+    await store.consume('used', 1000);
+    await store.save(record({ tokenHash: 'live', expiresAt: 6000 }));
+    await store.revokeFamily('f1');
+    await store.consume('x', 1000 + PRUNE_MS); // a prune pass past both expiries
+    expect(await store.consume('used', 1001 + PRUNE_MS)).toEqual({ status: 'invalid' });
+    await store.consume('x', 1000 + GRACE_MS + PRUNE_MS);
+    expect(storedCount(store)).toBe(0);
+    expect(tombstoneCount(store)).toBe(0);
   });
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(

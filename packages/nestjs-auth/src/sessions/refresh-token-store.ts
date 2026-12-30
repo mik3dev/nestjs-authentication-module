@@ -33,7 +33,7 @@ export interface RefreshTokenRecord {
   tokenHash: string;
   /** Rotation family: every successor of a login shares it. The same value is `sessionId` in `AuthEvent`. */
   familyId: string;
-  /** Epoch ms; the token is invalid at and after this instant. */
+  /** Epoch ms; the token cannot be used at and after this instant. */
   expiresAt: number;
   /**
    * Absolute deadline of the whole family (epoch ms, from `sessionMaxAge`); undefined = no cap.
@@ -52,7 +52,10 @@ export type ConsumeResult =
       /** The token's record. */
       record: RefreshTokenRecord;
     }
-  /** The token was already consumed: a replay. The caller should revoke `familyId`. */
+  /**
+   * The token was already consumed: a replay, also after its own expiry. The caller should revoke
+   * `familyId`.
+   */
   | {
       /** The token was consumed before. */
       status: 'reused';
@@ -68,7 +71,7 @@ export type ConsumeResult =
       clientId: string | undefined;
     }
   | {
-      /** Unknown, expired or revoked-family token. */
+      /** Unknown or revoked-family token, or one that expired without being used. */
       status: 'invalid';
     };
 
@@ -88,7 +91,12 @@ export interface RefreshTokenStore {
   /**
    * Marks `tokenHash` consumed and returns it. MUST be atomic per `tokenHash`: of any number of
    * concurrent calls for one hash, exactly one gets `ok` and the others get `reused`.
-   * Unknown, expired (`now >= expiresAt`) and revoked-family tokens are `invalid`.
+   * Unknown and revoked-family tokens are `invalid`, and so is a token that expired
+   * (`now >= expiresAt`) without being used.
+   *
+   * A used token is `reused` whatever its own expiry, as long as any token of its family has not
+   * expired: whoever used it may hold that one. So keep used tokens until the whole family has
+   * expired. After that, either `reused` or `invalid` will do.
    */
   consume(tokenHash: string, now: number): Promise<ConsumeResult>;
   /** Revokes every token of the family, consumed ones included, and any saved into it later. */
@@ -135,8 +143,8 @@ const IN_FLIGHT_GRACE_MS = 5 * 60_000;
 const PRUNE_INTERVAL_MS = 60_000;
 
 /**
- * A live record can be dropped once expired. A marker is kept for the in-flight grace after its
- * latest consume too, so revokeSubject still finds the family of a successor in flight.
+ * How long an entry keeps its family. A marker does so for the in-flight grace after its latest
+ * consume too, so revokeSubject still finds the family of a successor in flight.
  */
 function keptUntil(entry: Entry): number {
   return isMarker(entry)
@@ -217,10 +225,15 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
     if (!Number.isFinite(now)) return { status: 'invalid' };
     const entry = this.tokens.get(tokenHash);
-    // Expiry is checked per entry: a prune may not have run since the token expired.
-    if (entry === undefined || now >= entry.expiresAt) return { status: 'invalid' };
-    if (this.revokedFamilies.has(entry.familyId)) return { status: 'invalid' };
-    if (!isMarker(entry)) return { status: 'ok', record: structuredClone(entry) };
+    if (entry === undefined || this.revokedFamilies.has(entry.familyId)) {
+      return { status: 'invalid' };
+    }
+    if (!isMarker(entry)) {
+      // Checked here too: a prune may not have run since the token expired.
+      if (now >= entry.expiresAt) return { status: 'invalid' };
+      return { status: 'ok', record: structuredClone(entry) };
+    }
+    // A used token is a replay however old it is: the thief may hold a later one of the family.
     const { familyId, subject, clientId } = entry;
     return { status: 'reused', familyId, subject, clientId };
   }
@@ -276,11 +289,17 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     this.pruneRuns += 1;
     // ponytail: amortized full scan, O(tokens + tombstones) at most once per PRUNE_INTERVAL_MS;
     // switch to an expiry heap if it shows up in profiles.
-    for (const [hash, entry] of this.tokens) {
-      if (keptUntil(entry) <= now) this.tokens.delete(hash);
+    // A family goes as a whole: its used tokens are how a replay is noticed while any other lives.
+    const keptFamilies = new Set<string>();
+    for (const entry of this.tokens.values()) {
+      if (keptUntil(entry) > now) keptFamilies.add(entry.familyId);
     }
+    for (const [hash, entry] of this.tokens) {
+      if (!keptFamilies.has(entry.familyId)) this.tokens.delete(hash);
+    }
+    // A tombstone outlives the used tokens of its family, or they would be `reused` again.
     for (const [familyId, until] of this.revokedFamilies) {
-      if (until <= now) this.revokedFamilies.delete(familyId);
+      if (until <= now && !keptFamilies.has(familyId)) this.revokedFamilies.delete(familyId);
     }
   }
 }

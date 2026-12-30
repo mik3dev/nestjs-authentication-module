@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import { refreshTokenStoreContract, tokenRevocationStoreContract, usersRepositoryContract } from '../store.contract.js';
@@ -35,6 +36,41 @@ describe.skipIf(!process.env.DATABASE_URL)('Postgres stores', () => {
   it('migrate is idempotent and safe to run concurrently', async () => {
     const pool = await freshPool();
     await Promise.all([migrate(pool), migrate(pool), migrate(pool)]);
+  });
+
+  it('the pruning statement of schema.sql drops a family only as a whole', async () => {
+    const pool = await freshPool();
+    const now = 10_000_000;
+    // [token, family, expires_at, consumed_at]
+    const rows: Array<[string, string, number, number | null]> = [
+      ['used-long-ago', 'live', 1_000, 500],
+      ['live', 'live', now + 1, null],
+      ['chain-of-in-flight', 'in-flight', 1_000, 500],
+      ['in-flight', 'in-flight', now - 1, now - 2], // its successor may not be saved yet
+      ['chain-of-racing', 'racing', 1_000, 500],
+      ['racing', 'racing', now - 1, null], // its use may not be committed yet
+      ['dead-used', 'dead', 1_000, 500],
+      ['dead', 'dead', now - 300_000, null],
+    ];
+    for (const row of rows) {
+      await pool.query(
+        `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at, consumed_at)
+         VALUES ($1, $2, 's', $3, $4)`,
+        row,
+      );
+    }
+    const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+    const statement = /DELETE FROM refresh_tokens[^;]*;/.exec(schema.replace(/^-- */gm, ''))?.[0];
+    await pool.query((statement as string).replaceAll('now_ms', String(now)));
+    const left = await pool.query('SELECT token_hash FROM refresh_tokens ORDER BY token_hash');
+    expect(left.rows.map((r) => r.token_hash)).toEqual([
+      'chain-of-in-flight',
+      'chain-of-racing',
+      'in-flight',
+      'live',
+      'racing',
+      'used-long-ago',
+    ]);
   });
 
   it('clears the session of a consumed token (slim marker)', async () => {
