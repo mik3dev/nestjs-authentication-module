@@ -26,7 +26,7 @@ async function keyFor(alg: SigningAlgorithm): Promise<ManagedKey> {
 }
 
 function opts(key: ManagedKey, extra: Partial<VerifyOptions> = {}): VerifyOptions {
-  return { issuer: ISS, audience: AUD, algorithms: [key.alg], ...extra };
+  return { issuer: ISS, audience: AUD, algorithms: [key.alg], typ: 'any', ...extra };
 }
 
 const sign = (
@@ -266,7 +266,7 @@ describe('verifyJwt expected claims', () => {
     'refuses a typ rule of %j instead of skipping the check',
     async typ => {
       await expect(verifyWith({ typ })).rejects.toThrow(
-        new KeyError('typ must be a rule with a list of values'),
+        new KeyError("typ must be a rule with a list of values, or 'any'"),
       );
     },
   );
@@ -487,7 +487,7 @@ describe('resolvers', () => {
     await expect(resolver({ alg: next.alg, kid: next.kid })).resolves.toBe(next.publicKey);
     const token = await sign(await store.getActiveSigningKey());
     await expect(
-      verifyJwt(token, resolver, { issuer: ISS, audience: AUD, algorithms: ['Ed25519'] }),
+      verifyJwt(token, resolver, { issuer: ISS, audience: AUD, algorithms: ['Ed25519'], typ: 'any' }),
     ).resolves.toBeDefined();
   });
 });
@@ -503,7 +503,7 @@ describe('typ', () => {
       .setExpirationTime('60s')
       .sign(key.privateKey!);
   };
-  const verifyTyp = (key: ManagedKey, token: string, typ?: VerifyOptions['typ']) =>
+  const verifyTyp = (key: ManagedKey, token: string, typ: VerifyOptions['typ']) =>
     verifyJwt(token, localKeyResolver([key]), opts(key, { typ }));
 
   it('signJwt: typ and jwtId options set the header typ and the jti claim', async () => {
@@ -554,6 +554,17 @@ describe('typ', () => {
     }
   });
 
+  it('verifyJwt: a missing typ option is a KeyError, not a skipped check', async () => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key, { sub: 'u1', token_use: 'id' });
+    const rest = { issuer: ISS, audience: AUD, algorithms: [key.alg] };
+    for (const options of [rest, { ...rest, typ: undefined }, { ...rest, typ: 'ANY' }]) {
+      await expect(verifyJwt(token, localKeyResolver([key]), options as VerifyOptions)).rejects.toThrow(
+        new KeyError("typ must be a rule with a list of values, or 'any'"),
+      );
+    }
+  });
+
   it('verifyJwt: typ is checked only after the signature', async () => {
     const key = await keyFor('Ed25519');
     const [h, p, sig] = (await typToken(key, 'JWT')).split('.');
@@ -565,9 +576,9 @@ describe('typ', () => {
     expect((err as TokenError).cause).not.toEqual({ name: 'TypMismatch' });
   });
 
-  it('verifyJwt: no typ option means no typ check', async () => {
+  it("verifyJwt: typ 'any' skips the typ check", async () => {
     const key = await keyFor('Ed25519');
-    const out = await verifyTyp(key, await typToken(key, 'whatever'));
+    const out = await verifyTyp(key, await typToken(key, 'whatever'), 'any');
     expect(out.sub).toBe('u1');
   });
 });

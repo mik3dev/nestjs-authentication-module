@@ -10,7 +10,6 @@ export {
   fromBearerHeader,
   fromCookie,
   fromSocketIoHandshake,
-  type CookieExtractor,
   type CookieExtractorOptions,
   type TokenExtractor,
 } from './verification/extractors';

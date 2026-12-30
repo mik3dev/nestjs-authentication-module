@@ -179,11 +179,14 @@ describe('parseKeyring', () => {
     rejects([aes('a')]);
   });
 
-  it('rejects current set to anything but true', () => {
-    for (const current of [false, 1, 'true', null, {}]) {
+  it('rejects a current that is not a boolean', () => {
+    for (const current of [1, 0, 'true', 'false', null, {}]) {
       rejects([aes('a', { current }), aes('b', { current: true })]);
     }
+    // `false` is the same as leaving it out: a ring still needs one current KEK.
     rejects([aes('a', { current: false })]);
+    const ring = parseKeyring([aes('a', { current: false }), aes('b', { current: true })]);
+    expect(ring.current.id).toBe('b');
   });
 
   it('rejects duplicate ids and bad ids', () => {

@@ -304,6 +304,8 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
 /**
  * Rejects a key set with two entries under one kid, or one key under two kids (custom kids
  * hide the thumbprint collision). Messages never contain key material.
+ *
+ * @internal Exported for `@mik3dev/nestjs-auth` only: not covered by semver.
  */
 export function assertDistinctKeys(keys: readonly ManagedKey[]): void {
   const kids = new Set<string>();

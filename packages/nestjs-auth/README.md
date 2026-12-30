@@ -34,6 +34,12 @@ Change the import path, then check the breaking changes:
 + import { AuthenticationModule } from '@mik3dev/nestjs-auth';
 ```
 
+Breaking changes since `1.0.0-alpha.7`:
+
+- **`verifyJwt` of `@mik3dev/auth-crypto` needs `typ`**: `{ values: ['at+jwt'] }` for access tokens, `{ values: ['JWT'] }` for ID tokens, `'any'` for no check, which is what leaving it out did. Without it, an ID token passed for an access token when both had the same issuer and audience. TypeScript points at each call. The guards always checked it.
+- `KeyStore` has no `rotate` any more: the library never called it. `MemoryKeyStore.rotate()` stays, and so can the one of a store of your own; type the variable as your class, not as `KeyStore`.
+- The type `CookieExtractor` is not exported: `fromCookie` returns a `TokenExtractor`.
+
 Breaking changes since `1.0.0-alpha.5`:
 
 - **A `RefreshTokenStore` of your own has to change, and TypeScript does not point at it.** A used token must stay `reused` while any token of its family is alive, also after its own expiry. Before, it became `invalid`, so a stolen session went unnoticed when the real app came back late. Drop the expiry check for used tokens in `find` and `consume`, and prune a family only as a whole (see [Stores](#stores)). Run the updated contract tests against your store. They cannot see a TTL or a pruning job (a Redis key that expires with its token, a cron `DELETE`), so check those by hand.
@@ -315,7 +321,7 @@ AuthenticationModule.registerAsync({
 Pass either `keys` or `keyStore`, not both.
 
 - `keys`: `KeyInput[]`, each `{ privateKey?, publicKey?, alg?, status?, kid? }` with PEM or JWK JSON. `status` is `'active'` (default), `'next'` or `'retiring'`. At least one key must be `active`, at most one per algorithm, and it needs a `privateKey`. The first `active` key of the list signs the access tokens (see [Several algorithms](#several-algorithms-openid-connect)). `privateKey` can also be the bytes of a PEM. `next` and `retiring` keys only need a public key. `alg` is inferred from the key. `kid` defaults to the RFC 7638 thumbprint; set it only to match an existing provider kid. Duplicate keys (same `kid`) fail boot. A `retiring` key never keeps its `privateKey`.
-- `keyStore`: any `KeyStore` (`getActiveSigningKey`, `getVerificationKeys`, optional `rotate`). Built in: `StaticKeyStore` (what `keys` uses) and `MemoryKeyStore`. `getVerificationKeys()` runs on **every** verified request, so a custom store (KMS, database) must be cheap and cached in memory. If it throws or returns an empty list, the request is refused with a 503 and `Key resolution failed` is logged at warn, at most once every 30 s (no token, key or error details).
+- `keyStore`: any `KeyStore` (`getActiveSigningKey`, `getVerificationKeys`). Built in: `StaticKeyStore` (what `keys` uses) and `MemoryKeyStore`. `getVerificationKeys()` runs on **every** verified request, so a custom store (KMS, database) must be cheap and cached in memory. If it throws or returns an empty list, the request is refused with a 503 and `Key resolution failed` is logged at warn, at most once every 30 s (no token, key or error details).
 
 The JWKS publishes `next`, `active` and `retiring` keys. The guards accept all of them.
 
@@ -1014,7 +1020,7 @@ Error messages name the offending option and never include key material.
 | `@UseClientAuth()`, `@UseIssuerAuth()` | Authenticate a route with the named module's guard; the other module's global guard skips it (see [Issuer and resource server in one app](#issuer-and-resource-server-in-one-app)) |
 | `@Roles(...)`, `@Scopes(...)`, `@RequireAmr(...)` | Authorization (see [Authorization decorators](#authorization-decorators)) |
 | `@CurrentUser(property?)` | The stored user, or one of its properties; `undefined` without a guard. HTTP, GraphQL, socket.io |
-| `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractor`, `CookieExtractorOptions` | Token sources |
+| `fromBearerHeader`, `fromCookie(name, options?)`, `fromSocketIoHandshake`, `TokenExtractor`, `CookieExtractorOptions` | Token sources |
 | `CsrfGuard`, `CsrfGuardOptions` | CSRF origin check for routes with a cookie of your own (see [CSRF check for your own forms](#csrf-check-for-your-own-forms)) |
 | `JwksController` | `GET /.well-known/jwks.json`, `Cache-Control: public, max-age=300`; off with `jwksRoute: false` (see [JWKS route](#jwks-route)) |
 | `EnvelopeModule`, `ENVELOPE`, `@InjectEnvelope()` (`@mik3dev/nestjs-auth/envelope`) | Envelope encryption as a global provider (see [`EnvelopeModule`](#envelopemodule)) |

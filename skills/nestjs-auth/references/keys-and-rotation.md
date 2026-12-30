@@ -110,7 +110,7 @@ redeployed.
 
 ## 5. Key stores
 
-`KeyStore` = `{ getActiveSigningKey(alg?), getVerificationKeys(), rotate?() }`.
+`KeyStore` = `{ getActiveSigningKey(alg?), getVerificationKeys() }`.
 
 - `StaticKeyStore.create(inputs)`: what `keys` uses. Fixed at boot; rotation is the runbook above.
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })`: generates an `active` and a `next` key at

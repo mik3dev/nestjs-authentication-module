@@ -71,23 +71,26 @@ const token = await signJwt(await store.getActiveSigningKey(), { sub: 'u1' }, {
   issuer: 'https://auth.example.com',
   audience: 'orders-api',
   expiresIn: '15m',
+  typ: 'at+jwt',
 });
 
 const claims = await verifyJwt(token, keyStoreResolver(store), {
   issuer: 'https://auth.example.com',
   audience: 'orders-api',
   algorithms: SIGNING_ALGORITHMS,
+  typ: { values: ['at+jwt'] },
 });
 ```
 
-`signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative safe integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing; `expiresIn` must then be whole seconds, a positive safe integer, not a timespan string). `verifyJwt` takes an optional `typ: TypRule` (`{ values, allowMissing? }`): the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. Without `typ` there is no check.
+`signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative safe integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing; `expiresIn` must then be whole seconds, a positive safe integer, not a timespan string). `verifyJwt` needs a `typ` rule (`{ values, allowMissing? }`), since `typ` is what tells an access token (`at+jwt`) from an ID token (`JWT`) of the same issuer: the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. `typ: 'any'` skips the check. Leaving `typ` out is a `KeyError`.
 
 ```typescript
 const at = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: '15m', typ: 'at+jwt', jwtId: crypto.randomUUID() });
 await verifyJwt(at, resolver, { issuer, audience, algorithms: SIGNING_ALGORITHMS, typ: { values: ['at+jwt'] } });
+await verifyJwt(idToken, resolver, { issuer, audience: clientId, algorithms: ['RS256'], typ: { values: ['JWT'], allowMissing: true } });
 ```
 
-`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. An unknown option is a `KeyError` (a mistyped `typ` would otherwise skip that check), and so is an `issuer` or `audience` that is missing or empty (a setting that was never defined would otherwise accept a token from any issuer or for any API), a `typ` that is not a rule, and a `clockToleranceSec` that is not a number of 0 or more (the string `'1y'` would otherwise accept a token that expired months ago). `audience` can be a list, for a route that serves several APIs: one match is enough. Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the keys cannot be read, the token is not checked and the error is `KeysUnavailableError`, which is **not** a `TokenError`: the token may be good, so answer 503 and not 401, and never accept it. Its cause name is `KeyResolutionError` (a key store that throws or returns no keys, or a resolver that throws) or `JwksUnavailable` (a `RemoteJwks` with no usable cached set). In a `KeyResolver` of your own, throw `TokenError` when no key matches; any other error counts as keys that could not be read. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
+`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. An unknown option is a `KeyError`, and so is an `issuer` or `audience` that is missing or empty (a setting that was never defined would otherwise accept a token from any issuer or for any API), a `typ` that is missing or not a rule, and a `clockToleranceSec` that is not a number of 0 or more (the string `'1y'` would otherwise accept a token that expired months ago). `audience` can be a list, for a route that serves several APIs: one match is enough. Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the keys cannot be read, the token is not checked and the error is `KeysUnavailableError`, which is **not** a `TokenError`: the token may be good, so answer 503 and not 401, and never accept it. Its cause name is `KeyResolutionError` (a key store that throws or returns no keys, or a resolver that throws) or `JwksUnavailable` (a `RemoteJwks` with no usable cached set). In a `KeyResolver` of your own, throw `TokenError` when no key matches; any other error counts as keys that could not be read. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
 
 ## Remote JWKS
 
@@ -98,7 +101,7 @@ const jwks = new RemoteJwks('https://auth.example.com/.well-known/jwks.json', {
   algorithms: ['Ed25519'],
   onRefreshError: error => logger.warn(error),
 });
-await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'] });
+await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'], typ: { values: ['at+jwt'] } });
 ```
 
 | Option | Default | Meaning |

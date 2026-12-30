@@ -5,11 +5,20 @@ import {
   fromCookie,
   fromSocketIoHandshake,
   isCookieExtractor,
+  type CookieExtractor,
   type CookieExtractorOptions,
 } from './extractors';
 
-const req = (cookie: unknown) => ({ headers: { cookie } });
 import { CsrfGuard } from '../guards/csrf.guard';
+
+const req = (cookie: unknown) => ({ headers: { cookie } });
+
+/** The settings on the function: not in its public type, so narrowed the way the guard does it. */
+function settings(name: string, options?: CookieExtractorOptions): CookieExtractor['cookie'] {
+  const extractor = fromCookie(name, options);
+  if (!isCookieExtractor(extractor)) throw new Error('no cookie settings');
+  return extractor.cookie;
+}
 
 describe('fromCookie', () => {
   it('rejects an unknown option instead of ignoring it', () => {
@@ -54,14 +63,14 @@ describe('fromCookie', () => {
 
   it('carries a frozen cookie marker', () => {
     const origins = ['https://a.test'];
-    const e = fromCookie('at', { allowedOrigins: origins });
-    expect(e.cookie).toEqual({ csrf: true, allowedOrigins: ['https://a.test'] });
-    expect(Object.isFrozen(e.cookie)).toBe(true);
-    expect(Object.isFrozen(e.cookie.allowedOrigins)).toBe(true);
+    const cookie = settings('at', { allowedOrigins: origins });
+    expect(cookie).toEqual({ csrf: true, allowedOrigins: ['https://a.test'] });
+    expect(Object.isFrozen(cookie)).toBe(true);
+    expect(Object.isFrozen(cookie.allowedOrigins)).toBe(true);
     origins.push('https://b.test');
-    expect(e.cookie.allowedOrigins).toEqual(['https://a.test']);
-    expect(fromCookie('at', { csrf: false }).cookie.csrf).toBe(false);
-    expect(fromCookie('at').cookie.allowedOrigins).toEqual([]);
+    expect(cookie.allowedOrigins).toEqual(['https://a.test']);
+    expect(settings('at', { csrf: false }).csrf).toBe(false);
+    expect(settings('at').allowedOrigins).toEqual([]);
   });
 });
 
@@ -71,7 +80,7 @@ describe('fromCookie and CsrfGuard options', () => {
     proto.allowedOrigins = ['https://evil.test'];
     proto.csrf = false;
     try {
-      expect(fromCookie('at').cookie).toEqual({ csrf: true, allowedOrigins: [] });
+      expect(settings('at')).toEqual({ csrf: true, allowedOrigins: [] });
       expect(new CsrfGuard()).toEqual({ rule: { csrf: true, allowedOrigins: [] } });
     } finally {
       delete proto.allowedOrigins;
@@ -84,6 +93,14 @@ describe('isCookieExtractor', () => {
   it('detects the marker', () => {
     expect(isCookieExtractor(fromCookie('at'))).toBe(true);
     expect(isCookieExtractor(fromBearerHeader)).toBe(false);
+  });
+
+  it('keeps the settings out of the public type, but on the function itself', () => {
+    const extractor = fromCookie('at', { allowedOrigins: ['https://app.test'] });
+    // @ts-expect-error -- internal: not part of `TokenExtractor`
+    const { cookie } = extractor;
+    // A plain property, so that another copy of the module (ESM next to CJS) still finds it.
+    expect(cookie).toEqual({ csrf: true, allowedOrigins: ['https://app.test'] });
   });
 });
 
