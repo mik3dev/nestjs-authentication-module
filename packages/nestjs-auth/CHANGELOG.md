@@ -1,5 +1,21 @@
 # @mik3dev/nestjs-auth
 
+## 1.0.0-alpha.7
+
+### Patch Changes
+
+- ea89551: - New `CsrfGuard`: the CSRF origin check of the cookie extractor, for routes that work with a cookie of your own, such as a login form or a console with browser sessions.
+  - **Security:** an access token in a cookie on a GraphQL-over-WebSocket request (`graphql-ws`) now always gets the CSRF origin check. The handshake is a `GET`, so mutations passed without it before. List the origin of your front end in `allowedOrigins`.
+  - `fromCookie` reads `allowedOrigins` and `csrf` only from the options object itself, never from its prototype.
+- ec69ad0: - New export `isPublic(reflector, context)`: tells a global guard of your own (`globalGuard: false`) which routes are open, with the same answer as the library's global guard. It replaces reading `IS_PUBLIC_KEY`, which is no longer exported.
+- ea89551: - `StaticKeyStore` and `MemoryKeyStore` can hold one active key per algorithm, for example Ed25519 for access tokens and RS256 for OpenID Connect ID tokens, in one JWKS. `getActiveSigningKey(alg)` returns the key of one algorithm; without an argument it returns the default key, the first active one listed, which signs the access tokens. `MemoryKeyStore.generate` takes a list in `alg` and rotates every algorithm together.
+  - **Changed:** two active keys of different algorithms no longer fail boot. When you move to another algorithm, set the old key to `retiring`, or the first one listed keeps signing. With several active keys, the issuer logs at boot which one signs the access tokens.
+  - `KeyStore.getActiveSigningKey` has an optional `alg` parameter. A store of your own still compiles and works. Make it reject an algorithm that it does not have.
+  - `@mik3dev/nestjs-auth` re-exports `signJwt` and `SignOptions`, for ID tokens.
+  - `importKey` and the key stores take a PEM private key as bytes (`Uint8Array`), so a key opened with `auth-envelope` can be zeroed after the import. The type of `KeyInput.privateKey` is now `string | Uint8Array`: code that reads it as a string needs a check.
+- Updated dependencies [ea89551]
+  - @mik3dev/auth-crypto@1.0.0-alpha.7
+
 ## 1.0.0-alpha.6
 
 ### Patch Changes
