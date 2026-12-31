@@ -1,5 +1,51 @@
 # @mik3dev/nestjs-auth
 
+## 1.0.0-alpha.9
+
+### Patch Changes
+
+- 4086903: - **Security:** **Breaking:** `importKey` reads what a JWK says about itself. A JWK with a `use` other than `sig`, with `key_ops` that lack `sign` (private key) or `verify` (public key), or with an `alg` other than the one it is imported for is now a `KeyError`. Before, an encryption key became a signing key without a word. A `null` `use`, `key_ops` or `alg` is refused too. An RSA key is `RS256` by default, so a JWK with `"alg": "PS256"` and no `alg` option signed RS256 until now and is refused from now on. To keep signing RS256, remove `alg` from the JWK. To move to PS256, allow it in the clients first and use a new key, published as `next` before it signs: the same key with another algorithm keeps its `kid`, and clients that have it cached refuse the new tokens. `EdDSA` on an Ed25519 JWK still works, and PEM keys are not affected.
+  - **Security:** **Breaking:** an RSA key whose public exponent is even or below 65537 is refused by `importKey` and skipped by `RemoteJwks`. Replace such a key: make a new one with the usual exponent, 65537.
+  - **Security:** **Breaking:** `verifyJwt` rejects a token whose `sub` is not a non-empty string. Before, an empty string, `null`, a number, a list or an object passed.
+  - **Security:** `verifyJwt` rejects a token whose `exp` is not a finite number. Before, a signed token with `"exp": 1e999` never expired.
+  - **Security:** `verifyJwt` rejects a token whose `kid` is not a string before it calls your `KeyResolver`, which now only gets a string or `undefined`.
+  - **Security:** `RemoteJwks` no longer keeps an old key set past `maxStaleMs`, or waits longer than one `cooldownMs` for the next fetch, when the system clock is set back.
+  - **Security:** `RemoteJwks` and `verifyJwt` copy the lists they check (`algorithms`, `typ.values`), so changing your list later does not change what is accepted.
+  - **Breaking:** `verifyJwt` throws a `KeyError` when `algorithms` is missing, empty or has an unknown algorithm, or when `typ.values` has something that is not a string. Before, every token was refused as if the token were bad.
+  - **Breaking:** `signJwt` throws a `KeyError` for an `expiresIn` that gives a token that is already expired: `0`, a negative number, `'-5m'`, `'5m ago'`, `NaN`. If a test needs an expired token, set `issuedAt` in the past with a positive `expiresIn`.
+  - **Breaking:** `RemoteJwks` refuses a `timeoutMs` that is not an integer or is over 2147483647 (Node turns a longer one into 1 ms, so every fetch timed out), and `algorithms: null` (it allowed every algorithm).
+  - **Breaking:** a list, a string or `null` in place of an options object is a `KeyError`. Before, `new RemoteJwks(url, ['Ed25519'])` accepted every algorithm.
+  - A token with an unknown `kid` is reported as an outage (`KeysUnavailableError`, 503), not as a bad token, when the key set of `RemoteJwks` gets too old while a refresh fails.
+  - A public JWK with the private RSA member `oth` is refused, like the other private members.
+- d230740: - **Security:** two `@Scopes`, `@Roles` or `@RequireAmr` of the same kind on one method, or on one class, now throw when the class loads, also through `applyDecorators`. Before, only the upper one counted and the requirement of the other was lost in silence. **Breaking:** put every value in one decorator: `@Scopes('a', 'b')` needs all of them, `@Roles('a', 'b')` and `@RequireAmr('a', 'b')` need any one. A method that overrides its class, and a subclass that overrides its base, work as before.
+  - **Security:** over `graphql-ws`, `@CurrentUser()` returns only the user verified for the same operation. Before, a `@Public()` operation still saw the user of an earlier one on the same connection, even after a later operation was refused. This holds for every `context` setup: `req` may be the upgrade request or the connection context that Nest passes by default. `req.user` is still the last verified user of the connection, and is dropped after a refused operation. **Breaking:** a user your app sets on `req` itself (in a connect hook or the context function) is no longer returned there; read `req.user` from the GraphQL context. GraphQL over plain HTTP does not change, as long as `req` is the request. If your `context` builds `req` itself for HTTP, copy `method` too: without it `req` is treated as a `graphql-ws` connection.
+  - **Security:** a GraphQL mutation sent as a `GET` now gets the CSRF origin check, for cookie tokens and in `CsrfGuard`. `GET` queries do not change.
+  - **Security:** when `isRevoked` of a `TokenRevocationStore` answers anything but `true` or `false`, the request is refused with a 503 and the warning `Revocation check failed` is logged. Before, `undefined`, `null` or `0` let the token in. **Breaking:** a store that returns a count or a row has to return a boolean, for example `count > 0`.
+  - **Security:** a token whose `exp` or `iat` is not a finite number is refused (`1e999` in the JSON was read as "never expires").
+  - **Breaking:** `fromCookie` and `CsrfGuard` refuse an origin with a `*` (it never matched anything), an `allowedOrigins` that is not a complete array (`null` too: leave it out instead), and options that are not an object, such as `new CsrfGuard(['https://app.example'])`. Write `{ allowedOrigins: ['https://app.example'] }` and list each origin.
+  - **Security:** `AuthenticationClientModule` copies `algorithms`, so changing your list later does not change what is accepted. A list with a hole fails boot; before, every token was refused without a word.
+  - **Breaking:** `issueSession`, `issueAccessToken`, `refreshSession` and `revokeSession` throw when their options are a list, a string or `null`. Before, they were ignored: `revokeSession(token, 'web')` did not end the session of a token bound to a client. Pass `{ clientId: 'web' }`.
+  - A list with a hole in `keys`, `roles` or `amr` is refused with the usual message.
+  - The warnings `Key resolution failed`, `Revocation check failed`, `Refresh refused: client mismatch` and `Auth event listener failed` no longer stop for a while when the system clock is set back.
+- 01b21f7: - **Security:** with `moduleIdGeneratorAlgorithm: 'deep-hash'`, a second registration of `AuthenticationModule`, `AuthenticationClientModule`, `EnvelopeModule` or `PasswordModule` that looked like the first one was dropped in silence, and only one configuration was used. It now fails boot, as with the default algorithm.
+  - **Breaking:** an app that used `deep-hash` and called `register` / `registerAsync` of one of these modules twice now fails to start. Register each module once (they are global), or import the same returned object in both places.
+  - **Security:** when the key store returns no verification keys, `/.well-known/jwks.json` answers 500 with `no-store` instead of a cacheable empty set.
+  - **Security:** the JWKS route sends `Cache-Control: public, max-age=300` only once it has the keys, so an error or timeout of a global interceptor before that is no longer sent as cacheable. A response that an interceptor answers without running the handler no longer has this header. If an interceptor sets its own `Cache-Control` on this route, set it after `next.handle()`; the route now overwrites one set before.
+  - **Breaking:** the JWKS route ignores API versioning: with URI versioning and a `defaultVersion` it stays at `/.well-known/jwks.json` instead of moving to `/v1/.well-known/jwks.json`. Point verifiers at the unversioned path. If your app serves `/.well-known/jwks.json` itself, in any version, set `jwksRoute: false`: the two routes would collide.
+- 0dc34d0: - `refreshSession` with less than 1 s left to the `sessionMaxAge` deadline is still a 401, but no longer uses the token up. Before, a client that retried got a false `refresh.reused` event. This needs a `RefreshTokenStore` whose `find` returns `familyExpiresAt`.
+  - `MemoryRefreshTokenStore`: revoking a session that had already expired no longer leaves an entry in memory until the process ends, and revoking many sessions of a subject takes linear time.
+  - **Security:** `MemoryRefreshTokenStore.save` throws `expiresAt must be a finite number`. A `NaN`, `Infinity` or missing `expiresAt` was a token that never expired.
+  - A refresh token store may return `null` for `claims`, `scope` and `roles` that were not given. Before, `claims: null` failed the refresh after the token was used up, and the other two put `null` in the access token. `familyExpiresAt` is different: leave it out when the session has no `sessionMaxAge`, since `null` is refused.
+  - **Security:** `generatePassword()` and `generatePassphrase()` without options ignore a polluted `Object.prototype` (it could shorten the password and its alphabet), and so do a password hasher without peppers, the default `maxConcurrency` and the check of a generator `alphabet`.
+  - **Security:** a hole in the `peppers` or `keks` list always fails, also when `Object.prototype` has a value at that index.
+  - **Security:** `hibpBreachChecker` treats a 200 response with an empty body as a failure: `onError` and `false`, or a rejection with `failClosed`. Before, it counted as "not breached".
+  - **Security:** `checkPassword` rejects with `breach check failed` when a `breachChecker` answers anything but `true` or `false`. Before, `undefined`, `null` or `0` let the password pass. **Breaking:** a checker of your own that returns a count has to return a boolean, for example `count > 0`.
+  - **Breaking:** `hibpBreachChecker` rejects a `timeoutMs` over 2147483647 (about 24 days). Node turns a longer one into 1 ms, so every check timed out and, failing open, let any password pass. Use a real timeout, such as the default of 2000.
+  - `needsRewrap` is no longer true for a value of a seal-only X-Wing key when `Object.prototype.decap` is polluted.
+  - `createEnvelope` throws its constant `invalid envelope options` when a Proxy entry fails while `secretKey` is looked up, instead of the error of the Proxy.
+- Updated dependencies [4086903]
+  - @mik3dev/auth-crypto@1.0.0-alpha.9
+
 ## 1.0.0-alpha.8
 
 ### Patch Changes
