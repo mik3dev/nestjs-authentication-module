@@ -1,7 +1,5 @@
 # @mik3dev/auth-envelope
 
-> **Status: alpha.** The API will change before 1.0.
-
 Framework-agnostic envelope encryption. Each value is encrypted with AES-256-GCM under a fresh random data key (DEK); the DEK is wrapped by a key-encryption key (KEK): AES-KW (RFC 3394) or the hybrid post-quantum X-Wing KEM (ML-KEM-768 + X25519). Zero runtime dependencies. It does not depend on NestJS or on the other `@mik3dev` packages.
 
 Typical use: keep secrets (a JWT signing key, a password pepper, API credentials) encrypted at rest or in config, and `open` them once at boot.

@@ -1,6 +1,6 @@
 # Releasing
 
-Owner runbook for `@mik3dev/auth-crypto`, `@mik3dev/auth-password`, `@mik3dev/auth-envelope` and `@mik3dev/nestjs-auth`. The four packages are one Changesets `fixed` group (`1.0.0-alpha.N`, pre mode tag `alpha`) and always move together.
+Owner runbook for `@mik3dev/auth-crypto`, `@mik3dev/auth-password`, `@mik3dev/auth-envelope` and `@mik3dev/nestjs-auth`. The four packages are one Changesets `fixed` group and always move together.
 
 **Nothing publishes on merge, push, tag, schedule or bot.** The only publish path is `.github/workflows/publish.yml`, started by hand (`workflow_dispatch`) from `main` and approved in the `npm-publish` environment. No npm token exists anywhere: npm trusted publishing (OIDC) only.
 

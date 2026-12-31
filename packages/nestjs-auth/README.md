@@ -1,7 +1,5 @@
 # @mik3dev/nestjs-auth
 
-> **Status: alpha.** The API will change before 1.0. See the [revamp design](../../docs/specs/2026-12-13-revamp-design.md).
-
 JWT authentication for NestJS services: an **issuer** module that signs and validates tokens and publishes a JWKS, and a **resource-server** module that only validates them.
 
 - Ed25519 by default (also ES256, ES384, PS256, RS256, and opt-in ML-DSA-65), built on [jose](https://github.com/panva/jose) through [`@mik3dev/auth-crypto`](../auth-crypto)
@@ -25,75 +23,18 @@ npm install @mik3dev/nestjs-auth
 
 Requires Node.js >= 22.12 and NestJS 11 or 12 (the optional `/envelope` and `/password` subpaths need Node >= 24.7.0 and their peer; see [Sealed secrets and passwords](#sealed-secrets-and-passwords-envelope-password)). Passport, `@nestjs/jwt` and `jwks-rsa` are not needed. `@nestjs/websockets` is an **optional peer**: apps with socket.io gateways already have it, and the guards use it to report denials as `WsException`; without it nothing changes for HTTP and GraphQL.
 
-### Migrating from `nestjs-authentication-module`
+### Upgrading
 
-Change the import path, then check the breaking changes:
+**From an alpha:** the [changelog](https://github.com/mik3dev/nestjs-authentication-module/blob/main/packages/nestjs-auth/CHANGELOG.md) lists what changed in each one, with what to do about every breaking change.
 
-```diff
-- import { AuthenticationModule } from 'nestjs-authentication-module';
-+ import { AuthenticationModule } from '@mik3dev/nestjs-auth';
-```
+**From `nestjs-authentication-module` (`0.x`):** this is a rewrite, so start from the sections below instead of porting call by call. What to expect:
 
-Breaking changes since `1.0.0-alpha.7`:
-
-- **`verifyJwt` of `@mik3dev/auth-crypto` needs `typ`**: `{ values: ['at+jwt'] }` for access tokens, `{ values: ['JWT'] }` for ID tokens, `'any'` for no check, which is what leaving it out did. Without it, an ID token passed for an access token when both had the same issuer and audience. TypeScript points at each call. The guards always checked it.
-- `KeyStore` has no `rotate` any more: the library never called it. `MemoryKeyStore.rotate()` stays, and so can the one of a store of your own; type the variable as your class, not as `KeyStore`.
-- The type `CookieExtractor` is not exported: `fromCookie` returns a `TokenExtractor`.
-
-Breaking changes since `1.0.0-alpha.5`:
-
-- **A `RefreshTokenStore` of your own has to change, and TypeScript does not point at it.** A used token must stay `reused` while any token of its family is alive, also after its own expiry. Before, it became `invalid`, so a stolen session went unnoticed when the real app came back late. Drop the expiry check for used tokens in `find` and `consume`, and prune a family only as a whole (see [Stores](#stores)). Run the updated contract tests against your store. They cannot see a TTL or a pruning job (a Redis key that expires with its token, a cron `DELETE`), so check those by hand.
-- `revokeSession` with a used token that has expired ends the session, instead of doing nothing.
-
-Breaking changes since `1.0.0-alpha.4`:
-
-- **An outage is a 503, not a 401.** When a guard cannot read the keys (the key store throws, the JWKS was never fetched) or the `revocationStore`, it cannot tell whether the token is good. It still refuses the request, now with `503 Service Unavailable` and no `WWW-Authenticate`, so that clients keep the token and retry instead of sending the user to log in. A client or proxy that expected 401 there should treat 503 as temporary.
-- **A `RefreshTokenStore` of your own has to change** (see [Stores](#stores)): add `find`, return `clientId` with `status: 'reused'`, and keep the whole `session`, which has three new fields. TypeScript points at each place; a store without `find` fails boot. Sessions already stored keep working, as long as the app does not start to pass `clientId` for them. With several instances, upgrade all of them before you use `clientId`, `audience` or `loginId`: an older one that refreshes such a session ignores all three.
-- **A reserved name in `claims` throws** (`claim "sid" is reserved: use the loginId option`) instead of being dropped. An app that spreads a whole user object there (`claims: { ...user }`) has to pick the fields it wants.
-- `client_id` and `sid`, reserved without a way to set them since `1.0.0-alpha.4`, now have one: the `clientId` and `loginId` options. Sessions that still carry them inside `claims` are not migrated: once you pass `clientId`, those users log in again.
-
-Breaking changes since `1.0.0-alpha.3`:
-
-- **Unknown options fail boot.** A mistyped option used to be ignored: `sessionMaxAgee: '30d'` left sessions without a cap. Now both modules, their `registerAsync` wrappers, `fromCookie`, the entries of `keys` and `MemoryKeyStore.generate` reject it by name (see [Validation](#validation)). `issueSession` does the same when it is called.
-- **The password policy asks for 15 characters by default**, not 8 (`PasswordModule`, `checkPassword`). NIST SP 800-63B-4 requires 15 when the password is the only factor. With a second factor, set `minLength: 8`. Existing hashes keep verifying.
-- `sid`, `client_id` and `cnf` are now reserved claims: `issueSession` drops them from `claims`, and a session that already carries them loses them at its next refresh. Rename yours.
-- `JwtPayload.sub` and `JwtPayload.exp` are no longer optional in the types: every accepted token has them. Checks such as `if (!user.sub)` can go; code that builds a `JwtPayload` by hand must set both.
-- `IS_PUBLIC_KEY`, `ROLES_KEY`, `SCOPES_KEY`, `AMR_KEY` and the type `AuthModuleKind` are no longer exported. They were internal and undocumented. A guard of your own can ask [`isPublic`](#a-global-guard-of-your-own) instead of reading `IS_PUBLIC_KEY`.
-
-Breaking changes since phase 3 (phase 4, Nest DX):
-
-- **Routes are closed by default.** Each module installs a global guard, so every route needs a valid token unless it carries `@Public()`. Add `@Public()` to login, refresh, health and any other open route, or set `globalGuard: false` to keep the old per-route behaviour (see [Protecting routes](#protecting-routes)).
-- `Public()`, `Roles()`, `Scopes()` and `RequireAmr()` now return `ClassDecorator & MethodDecorator` (no `.KEY` property on the result).
-- `@GetUser()` is removed. Use `@CurrentUser()` (same arguments; it also works in GraphQL and socket.io).
-- With the global guard on, drop `@UseGuards(JwtAuthGuard)` from the same module's HTTP and GraphQL routes (and gateways on NestJS 12): the pipeline would run twice. **On NestJS 11 keep it on every gateway**: global guards never run on gateways there (see [Contexts](#contexts)).
-- Registering both modules with the global guard on in one app fails at init; set `globalGuard: false` on one (see [Protecting routes](#protecting-routes)).
-
-Breaking changes since `1.0.0-alpha.0`:
-
-- `privateKey` / `publicKey` options are gone. Use `keys: [{ privateKey }]` (issuer) or `keys: [{ publicKey }]` (client), or `keyStore` on the issuer.
-- The default algorithm is `Ed25519`, not RS256. RS256 keys keep working; pass them in `keys` (the algorithm is inferred).
-- The `kid` is now the RFC 7638 thumbprint of the public key, not `auth-key-1`. Keys are matched by `kid`, so a resource server still on the old release cannot validate tokens from the new issuer. Upgrade resource servers first.
-- Passport strategies are removed (`JwtStrategy`, `RefreshStrategy`, `JwtClientStrategy`). Use the guards (`JwtAuthGuard`, `JwtClientAuthGuard`). `@nestjs/jwt`, `@nestjs/passport`, `passport`, `passport-jwt` and `jwks-rsa` are no longer dependencies. Remove them unless your app uses them.
-- A remote JWKS requires a `kid` in the token header.
-- The issuer and client modules can now be imported in the same app.
-- An issuer key passed as a JWK that already carries a `kid` now uses that `kid`, not the thumbprint. Remove the `kid` member (or set `kid` explicitly) to keep thumbprint kids.
-- Both modules are global, and each can be registered only once per application: a second registration fails boot.
-
-Breaking changes since `0.x`:
-
-- `accessTokenExpiresIn` and `refreshTokenExpiresIn` are required.
-- Options are validated at boot (see [Validation](#validation)).
-- Tokens must carry `sub` and `exp`. Tokens issued by 0.x (no `typ`, no `jti`) are rejected by default (re-login needed); see the phase 2 notes below for `allowGenericTyp`.
-- `jwksUrl` must be `https` (or set `allowInsecureJwksUrl` for local development).
-
-Breaking changes since phase 2 (sessions and tokens):
-
-- `token_use` is removed. Access tokens are told apart by the JOSE header `typ: at+jwt`, and `token_use` is a reserved claim callers cannot set.
-- `signAccessToken` and `signRefreshToken` are removed. Use `issueSession` / `refreshSession` (see [Sessions](#sessions)).
-- `JwtRefreshGuard` is removed. Refresh tokens are opaque strings handled by `refreshSession`, not JWTs.
-- `allowMissingTokenUse` is replaced by `allowGenericTyp` (see [Resource server](#resource-server)). The removed option now fails boot with `allowMissingTokenUse was removed; use allowGenericTyp`, and `allowGenericTyp` on the issuer fails boot with `allowGenericTyp is an AuthenticationClientModule option`. Both fail even when the key is present with value `undefined`.
-- Refresh tokens are stored (as SHA-256 hashes): the issuer now needs a `refreshTokenStore` outside single-process setups.
-- Tokens issued by earlier alphas (no `typ`, no `jti`) are rejected by default: re-login needed. A client with `allowGenericTyp: true` still accepts typ-less tokens (`typ` `JWT` or missing), unless they carry a `token_use` other than `access`.
+- Upgrade the issuer and its resource servers together, and expect users to log in again: a service on the old package cannot validate the new tokens, and the new package rejects the old ones.
+- Keys go in `keys: [{ privateKey }]` (issuer) or `keys: [{ publicKey }]` (client). RS256 keys keep working; the default for new ones is Ed25519.
+- Refresh tokens are opaque and stored: `issueSession` / `refreshSession` replace `signAccessToken` / `signRefreshToken` and the refresh guard (see [Sessions](#sessions)). More than one process needs a `refreshTokenStore`.
+- Routes are closed by default. Add `@Public()` to login, refresh and health, or set `globalGuard: false` (see [Protecting routes](#protecting-routes)).
+- `@CurrentUser()` replaces `@GetUser()`, and the Passport strategies are gone. Remove `@nestjs/jwt`, `@nestjs/passport`, `passport`, `passport-jwt` and `jwks-rsa` unless your app uses them.
+- `accessTokenExpiresIn` and `refreshTokenExpiresIn` are required, `jwksUrl` must be `https`, and a wrong or unknown option fails boot (see [Validation](#validation)).
 
 ## Issuer (auth service)
 
