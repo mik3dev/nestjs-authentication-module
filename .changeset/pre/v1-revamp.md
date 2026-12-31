@@ -12,4 +12,4 @@ First stable release. From now on the four packages follow semver: see [Versioni
 - `@mik3dev/auth-password`: argon2id hashing with optional peppers, a password policy, breach checks and generators.
 - `@mik3dev/auth-envelope`: envelope encryption with AES-KW or X-Wing key-encryption keys.
 
-Coming from an alpha: the API is the one of `1.0.0-alpha.9`. The sections below list what changed between alphas, with what to do about each breaking change.
+Coming from `1.0.0-alpha.9`: a few checks got stricter. The next entry has them; `@mik3dev/auth-envelope` has none. Coming from an older alpha: the sections below list what changed between alphas as well, with what to do about each breaking change.
