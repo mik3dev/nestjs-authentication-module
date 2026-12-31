@@ -68,7 +68,10 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `unknown key field "<name>"` | Mistyped field in an entry of `keys` | Only `privateKey`, `publicKey`, `kid`, `alg`, `status` |
 | `unknown option "<name>"` | Mistyped option of `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` or `verifyJwt` | Fix the name |
 | `issuer must be a non-empty string` or `audience must be a non-empty string or a non-empty list of them` | `verifyJwt` called with a missing or empty value, often an environment variable that is not set | Set it: nothing was verified |
-| `typ must be a rule with a list of values, or 'any'` | `verifyJwt` called without `typ`, or with one that is not `{ values: [...] }` | Pass `{ values: ['at+jwt'] }` for access tokens, `{ values: ['JWT'] }` for ID tokens |
+| `<issuer, audience, typ or jwtId> must be a non-empty string` | `signJwt` called with an empty value or another type. From `refreshSession`: the store changed `session.audience` | Set it, or leave `typ` / `jwtId` out. Store `session` whole |
+| `claims must be an object` | `signJwt` called with a list, a string or `null` as claims | Pass an object |
+| `typ must be a rule with a list of values, or 'any'` | `verifyJwt` called without `typ`, or with one that is not `{ values: [...] }` with at least one value and no empty one | Pass `{ values: ['at+jwt'] }` for access tokens, `{ values: ['JWT'] }` for ID tokens |
+| `unknown typ rule field "<name>"` or `allowMissing of the typ rule must be a boolean` | Mistake in the `typ` rule of `verifyJwt` | Only `values` and `allowMissing: true` or `false` |
 | `algorithms must be a non-empty list of allowed signing algorithms` | `algorithms` missing, empty or with an unknown value in `verifyJwt` or `RemoteJwks` | List allowed algorithms |
 | `options must be an object` or `key fields must be an object` | A list, a string or `null` in place of the options of an auth-crypto call | Pass an object |
 | `expiresIn must be a positive number of seconds or timespan` | `signJwt` with a lifetime that is zero, negative or in the past | Use a positive value |

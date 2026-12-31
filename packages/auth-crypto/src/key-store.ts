@@ -72,8 +72,7 @@ export class StaticKeyStore implements KeyStore {
     }
     const keys: ManagedKey[] = [];
     for (const input of inputs) {
-      const key = await importKey(input);
-      keys.push(key.status === 'retiring' ? withStatus(key, 'retiring') : Object.freeze(key));
+      keys.push(await importKey(input));
     }
 
     assertDistinctKeys(keys);
@@ -212,7 +211,7 @@ export class MemoryKeyStore implements KeyStore {
     return Promise.all(
       algs.map(async alg => {
         const privateKey = await generatePrivatePem(alg);
-        return Object.freeze(await importKey({ privateKey, alg, status }));
+        return importKey({ privateKey, alg, status });
       }),
     );
   }

@@ -481,8 +481,9 @@ describe('the client of a refresh token', () => {
     live.record.session.audience = '';
     vi.spyOn(store, 'find').mockResolvedValue(live);
     vi.spyOn(store, 'consume').mockResolvedValue(live);
-    const { accessToken } = await service.refreshSession(refreshToken);
-    await expect(verify(accessToken)).rejects.toThrow();
+    await expect(service.refreshSession(refreshToken)).rejects.toThrow(
+      'audience must be a non-empty string',
+    );
   });
 
   it('two refreshes at once by the right client: one wins, the other is a replay', async () => {

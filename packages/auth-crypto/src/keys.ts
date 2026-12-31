@@ -78,10 +78,10 @@ export interface ManagedKey {
   readonly status: KeyStatus;
   /** Key used to verify signatures. */
   readonly publicKey: KeyObject;
-  /** Key used to sign. Absent for a verify-only key. A key store drops it when a key becomes `retiring`. */
+  /** Key used to sign. Absent for a verify-only key and for a `retiring` one. */
   readonly privateKey?: KeyObject;
   /** Public JWK of this key, as published in the JWKS. */
-  readonly publicJwk: PublicJwk;
+  readonly publicJwk: Readonly<PublicJwk>;
   /** Non-fatal findings about the key, for example an RSA modulus below the recommended size. */
   readonly warnings: readonly string[];
 }
@@ -275,7 +275,8 @@ const KEY_FIELDS: Record<keyof KeyInput, true> = {
 };
 
 /**
- * Parses and validates a PEM or JWK key and returns it as a `ManagedKey`.
+ * Parses and validates a PEM or JWK key and returns it as a frozen `ManagedKey`. A `retiring` key only
+ * verifies, so its `privateKey` is checked and then dropped.
  *
  * The algorithm is inferred from the key unless `alg` is set, and the `kid` defaults to the RFC 7638
  * thumbprint. Throws `KeyError` for an unsupported, mismatched or too weak key, for a JWK whose own
@@ -325,9 +326,17 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
   }
   const explicit = input.kid !== undefined ? input.kid : (privateKid ?? publicKid);
   const kid = explicit !== undefined ? validateKid(explicit) : await thumbprint(members);
-  const publicJwk = { ...members, kid, alg, use: 'sig' } as unknown as PublicJwk;
+  const publicJwk = Object.freeze({ ...members, kid, alg, use: 'sig' } as unknown as PublicJwk);
 
-  return { kid, alg, status, publicKey, privateKey, publicJwk, warnings };
+  return Object.freeze({
+    kid,
+    alg,
+    status,
+    publicKey,
+    privateKey: status === 'retiring' ? undefined : privateKey,
+    publicJwk,
+    warnings: Object.freeze(warnings),
+  });
 }
 
 /**

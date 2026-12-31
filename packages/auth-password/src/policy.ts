@@ -137,7 +137,7 @@ export async function checkPassword(
   if (policy.words.some((w) => lower.includes(w))) problems.push('contains_forbidden_word');
 
   if (problems.length === 0 && policy.isBreached !== undefined) {
-    const breached: unknown = await policy.isBreached(password);
+    const breached: unknown = await policy.isBreached(normalized);
     // A broken checker (no answer, a count) must not pass as "not breached".
     if (typeof breached !== 'boolean') throw new Error('breach check failed');
     if (breached) problems.push('breached');
