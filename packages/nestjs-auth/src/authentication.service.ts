@@ -16,6 +16,7 @@ import type {
 } from './sessions/refresh-token-store';
 import {
   accessTokenClaims,
+  assertStoredSession,
   assertSubject,
   hashRefreshToken,
   isClientMismatch,
@@ -198,8 +199,9 @@ export class AuthenticationService {
     const hash = hashRefreshToken(refreshToken);
     const found = await this.refreshTokens.find(hash, now);
     if (isClientMismatch(found, clientId)) return undefined;
-    if (refreshing && found.status === 'ok' && isPastDeadline(found.record, now)) {
-      return { status: 'invalid' };
+    if (refreshing && found.status === 'ok') {
+      if (isPastDeadline(found.record, now)) return { status: 'invalid' };
+      assertStoredSession(found.record.session);
     }
     // Only this answer decides. It is compared again in case the store's `find` missed the token.
     const result = await this.refreshTokens.consume(hash, now);

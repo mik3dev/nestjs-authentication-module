@@ -183,6 +183,14 @@ describe('checkPassword breachChecker', () => {
     expect(isBreached).toHaveBeenCalledTimes(1);
   });
 
+  it('gives the checker the NFKC form, which is what gets hashed', async () => {
+    const isBreached = vi.fn(async (value: string) => value === 'password-password');
+    // U+FF50, a full-width p: another string, but the same password once hashed.
+    const r = await checkPassword('\uff50assword-\uff50assword', { breachChecker: { isBreached } });
+    expect(isBreached).toHaveBeenCalledWith('password-password');
+    expect(r).toEqual({ ok: false, problems: ['breached'] });
+  });
+
   it('is ok when not breached', async () => {
     const r = await checkPassword('password12345678', {
       breachChecker: { isBreached: async () => false },

@@ -114,6 +114,24 @@ describe('importKey', () => {
     expect(key.privateKey).toBeDefined();
   });
 
+  it('drops the privateKey of a retiring key, after checking it', async () => {
+    const { privateKey } = ed25519Pem();
+    const key = await importKey({ privateKey, status: 'retiring' });
+    expect(key.privateKey).toBeUndefined();
+    expect(key.publicKey.equals(createPublicKey(privateKey))).toBe(true);
+    await expect(
+      importKey({ privateKey, publicKey: ed25519Pem().publicKey, status: 'retiring' }),
+    ).rejects.toThrow('privateKey does not match publicKey');
+  });
+
+  it('returns a frozen key: what the JWKS publishes cannot be changed by accident', async () => {
+    const key = await importKey(rsa2048);
+    expect(Object.isFrozen(key)).toBe(true);
+    expect(Object.isFrozen(key.publicJwk)).toBe(true);
+    expect(key.warnings).toHaveLength(1);
+    expect(Object.isFrozen(key.warnings)).toBe(true);
+  });
+
   it('imports a public key alone (verification-only key, no privateKey)', async () => {
     const key = await importKey({ publicKey: ed25519Pem().publicKey, status: 'retiring' });
     expect(key.privateKey).toBeUndefined();

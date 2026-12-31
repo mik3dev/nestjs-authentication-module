@@ -332,6 +332,17 @@ export function isClientMismatch(result: ConsumeResult, presented: unknown): boo
   return stored !== presented || (presented !== undefined && !isNonEmptyString(presented));
 }
 
+/**
+ * Throws when a store gives back a session that no token can be signed from. Checked on the answer of
+ * `find`: after `consume` the error would use the token up, and a retry would look like a replay.
+ */
+export function assertStoredSession(session: SessionData | undefined): void {
+  const audience: unknown = session?.audience ?? undefined;
+  if (!isNonEmptyString(session?.subject) || (audience !== undefined && !isNonEmptyString(audience))) {
+    throw new Error('the refresh token store returned an invalid session');
+  }
+}
+
 /** A new opaque refresh token: 32 random bytes, base64url. */
 export function newRefreshToken(): string {
   return randomBytes(32).toString('base64url');
