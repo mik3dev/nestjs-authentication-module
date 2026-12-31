@@ -470,19 +470,32 @@ describe('the client of a refresh token', () => {
     expect(revokeFamily).toHaveBeenCalledWith(sessionId);
   });
 
-  it('a store that turns the audience into an empty string does not get the default one', async () => {
+  it.each([
+    ['an empty audience', { audience: '' }],
+    ['a list as audience', { audience: ['https://api-2'] }],
+    ['a number as subject', { subject: 7 }],
+    ['no subject', { subject: undefined }],
+  ])('a store that gives back %s fails the refresh and leaves the token unused', async (_, broken) => {
     const service = await setup();
     const { refreshToken } = await service.issueSession('u1', {
       amr: ['pwd'],
       audience: 'https://api-2',
     });
-    const live = await store.consume(hashRefreshToken(refreshToken), T0);
-    if (live.status !== 'ok') throw new Error('expected a live token');
-    live.record.session.audience = '';
-    vi.spyOn(store, 'find').mockResolvedValue(live);
-    vi.spyOn(store, 'consume').mockResolvedValue(live);
-    const { accessToken } = await service.refreshSession(refreshToken);
-    await expect(verify(accessToken)).rejects.toThrow();
+    const find = store.find.bind(store);
+    vi.spyOn(store, 'find').mockImplementationOnce(async (hash, now) => {
+      const result = await find(hash, now);
+      if (result.status !== 'ok') throw new Error('expected a live token');
+      const session = { ...result.record.session, ...broken } as never;
+      return { status: 'ok', record: { ...result.record, session } };
+    });
+    const consume = vi.spyOn(store, 'consume');
+    await expect(service.refreshSession(refreshToken)).rejects.toThrow(
+      'the refresh token store returned an invalid session',
+    );
+    expect(consume).not.toHaveBeenCalled();
+    // A client that retries is not taken for a thief.
+    expect(await outcome(service.refreshSession(refreshToken))).toBe('ok');
+    expect(events.filter(e => e.type === 'refresh.reused')).toEqual([]);
   });
 
   it('two refreshes at once by the right client: one wins, the other is a replay', async () => {

@@ -11,9 +11,9 @@ export type ExpiresIn = number | string; // seconds, or jose timespan ("15m", "7
 
 /** Options for `signJwt`. */
 export interface SignOptions {
-  /** Sets the `iss` claim. */
+  /** Sets the `iss` claim. A value that is not a non-empty string is a `KeyError`. */
   issuer: string;
-  /** Sets the `aud` claim. */
+  /** Sets the `aud` claim. A value that is not a non-empty string is a `KeyError`. */
   audience: string;
   /** Lifetime of the token; `exp` is set from it. Less than a second, or in the past, is a `KeyError`. */
   expiresIn: ExpiresIn;
@@ -31,7 +31,10 @@ export interface SignOptions {
 
 /** Rule for the JOSE `typ` header of a token being verified. */
 export interface TypRule {
-  /** Accepted `typ` values, compared case-insensitively; a leading `application/` is ignored. */
+  /**
+   * Accepted `typ` values, compared case-insensitively; a leading `application/` is ignored. At least
+   * one, and none of them empty.
+   */
   values: readonly string[];
   /** Accept a token without a `typ` header. Default false. */
   allowMissing?: boolean;
@@ -90,6 +93,8 @@ const SIGN_OPTIONS: Record<keyof SignOptions, true> = {
   issuedAt: true,
 };
 
+const TYP_RULE_FIELDS: Record<keyof TypRule, true> = { values: true, allowMissing: true };
+
 const VERIFY_OPTIONS: Record<keyof VerifyOptions, true> = {
   issuer: true,
   audience: true,
@@ -98,16 +103,20 @@ const VERIFY_OPTIONS: Record<keyof VerifyOptions, true> = {
   typ: true,
 };
 
-/** `iat`/`exp` from `issuedAt`; both inputs must be safe integers (no timespan parsing here). */
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '';
+
+/** `iat`/`exp` from `issuedAt`; all of them must be safe integers (no timespan parsing here). */
 function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
   const { issuedAt, expiresIn } = options;
   if (!(typeof issuedAt === 'number' && Number.isSafeInteger(issuedAt) && issuedAt >= 0)) {
-    throw new Error('issuedAt must be a non-negative integer');
+    throw new KeyError('issuedAt must be a non-negative integer');
   }
-  if (!(typeof expiresIn === 'number' && Number.isSafeInteger(expiresIn) && expiresIn > 0)) {
+  const exp = typeof expiresIn === 'number' && expiresIn > 0 ? issuedAt + expiresIn : Number.NaN;
+  if (!Number.isSafeInteger(expiresIn) || !Number.isSafeInteger(exp)) {
     throw new KeyError('expiresIn must be whole seconds when issuedAt is set');
   }
-  return { iat: issuedAt, exp: issuedAt + expiresIn };
+  return { iat: issuedAt, exp };
 }
 
 /** Seconds in the units of a jose timespan, by first letter. */
@@ -119,16 +128,38 @@ const UNIT_SECONDS: Record<string, number> = {
   w: 604_800,
   y: 31_557_600,
 };
-/** The jose timespans that go forward: no `-` and no `ago`. jose still checks the unit's name. */
-const FORWARD_TIMESPAN = /^\+? ?(\d+(?:\.\d+)?) ?([smhdwy])[a-z]*(?: from now)?$/i;
+/** The jose timespans that go forward: the same units, but no `-` and no `ago`. Not `+` with `from now`. */
+const FORWARD_TIMESPAN =
+  /^(?!\+.*from now$)\+? ?(\d+(?:\.\d+)?) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: from now)?$/i;
 
 /** jose signs a token that is already expired for `0`, `'-5m'`, `'5m ago'` or `'0.4s'` (it rounds). */
 function assertLifetime(expiresIn: unknown): void {
   let seconds = typeof expiresIn === 'number' ? expiresIn : 0;
   const timespan = typeof expiresIn === 'string' ? FORWARD_TIMESPAN.exec(expiresIn) : null;
-  if (timespan) seconds = Number(timespan[1]) * UNIT_SECONDS[timespan[2].toLowerCase()];
-  if (!Number.isFinite(seconds) || Math.round(seconds) < 1) {
+  if (timespan) seconds = Number(timespan[1]) * UNIT_SECONDS[timespan[2][0].toLowerCase()];
+  const rounded = Math.round(seconds);
+  if (!Number.isSafeInteger(rounded) || rounded < 1) {
     throw new KeyError('expiresIn must be a positive number of seconds or timespan');
+  }
+}
+
+/** TypeScript refuses these values, but they arrive from JavaScript, or as a setting that is missing. */
+function assertSignInput(claims: unknown, options: SignOptions): void {
+  if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) {
+    throw new KeyError('claims must be an object');
+  }
+  // `verifyJwt` always refuses these: a database id that is a number is an easy mistake.
+  const { sub, nbf } = claims as Record<string, unknown>;
+  if (sub !== undefined && !isNonEmptyString(sub)) {
+    throw new KeyError('sub in claims must be a non-empty string');
+  }
+  if (nbf !== undefined && !Number.isFinite(nbf)) {
+    throw new KeyError('nbf in claims must be a number');
+  }
+  for (const name of ['issuer', 'audience', 'typ', 'jwtId'] as const) {
+    const value: unknown = options[name];
+    if (value === undefined && (name === 'typ' || name === 'jwtId')) continue;
+    if (!isNonEmptyString(value)) throw new KeyError(`${name} must be a non-empty string`);
   }
 }
 
@@ -137,8 +168,9 @@ function assertLifetime(expiresIn: unknown): void {
  *
  * `iss`, `aud`, `exp` and `iat` are set from `options` and always win over the same names in
  * `claims`; `jti` does too, but only when `options.jwtId` is set (otherwise a `jti` in `claims`
- * is kept). Throws `KeyError` when the key has no private key, when an option is unknown and when
- * `expiresIn` would give a token that is already expired.
+ * is kept). Throws `KeyError` when the key has no private key, when `claims` is not an object or has a
+ * `sub` or `nbf` of the wrong type, when an option is unknown or invalid and when `expiresIn` would give a
+ * token that is already expired.
  */
 export async function signJwt(
   key: ManagedKey,
@@ -146,6 +178,7 @@ export async function signJwt(
   options: SignOptions,
 ): Promise<string> {
   assertKnownOptions(options, SIGN_OPTIONS);
+  assertSignInput(claims, options);
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
   const anchored = options.issuedAt === undefined ? undefined : anchoredTimes(options);
   if (anchored === undefined) assertLifetime(options.expiresIn);
@@ -250,17 +283,19 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
   if (!ok) throw new TokenError({ cause: { name: 'TypMismatch' } });
 }
 
-const isNonEmptyString = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '';
-
 /** A copy, so that a later change of the caller's list does not change what is accepted. */
 function checkedTypRule(typ: TypRule): TypRule {
   const values: unknown = typ?.values;
-  const copy: unknown[] | undefined = Array.isArray(values) ? [...values] : undefined;
-  if (!copy?.every(value => typeof value === 'string')) {
+  const copy: unknown[] = Array.isArray(values) ? [...values] : [];
+  if (copy.length === 0 || !copy.every(isNonEmptyString)) {
     throw new KeyError("typ must be a rule with a list of values, or 'any'");
   }
-  return { values: copy, allowMissing: typ.allowMissing };
+  assertKnownOptions(typ, TYP_RULE_FIELDS, 'typ rule field');
+  const { allowMissing } = typ;
+  if (allowMissing !== undefined && typeof allowMissing !== 'boolean') {
+    throw new KeyError('allowMissing of the typ rule must be a boolean');
+  }
+  return { values: copy, allowMissing };
 }
 
 /**
