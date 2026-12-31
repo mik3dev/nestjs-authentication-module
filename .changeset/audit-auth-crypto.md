@@ -12,6 +12,7 @@
 - **Security:** `RemoteJwks` and `verifyJwt` copy the lists they check (`algorithms`, `typ.values`), so changing your list later does not change what is accepted.
 - **Breaking:** `verifyJwt` throws a `KeyError` when `algorithms` is missing, empty or has an unknown algorithm, or when `typ.values` has something that is not a string. Before, every token was refused as if the token were bad.
 - **Breaking:** `signJwt` throws a `KeyError` for an `expiresIn` that gives a token that is already expired: `0`, a negative number, `'-5m'`, `'5m ago'`, `NaN`. If a test needs an expired token, set `issuedAt` in the past with a positive `expiresIn`.
+- **Breaking:** `RemoteJwks` refuses a `timeoutMs` that is not an integer or is over 2147483647 (Node turns a longer one into 1 ms, so every fetch timed out), and `algorithms: null` (it allowed every algorithm).
 - **Breaking:** a list, a string or `null` in place of an options object is a `KeyError`. Before, `new RemoteJwks(url, ['Ed25519'])` accepted every algorithm.
 - A token with an unknown `kid` is reported as an outage (`KeysUnavailableError`, 503), not as a bad token, when the key set of `RemoteJwks` gets too old while a refresh fails.
 - A public JWK with the private RSA member `oth` is refused, like the other private members.

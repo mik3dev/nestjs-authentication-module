@@ -122,6 +122,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | Message | Cause | Fix |
 |---|---|---|
 | `unknown session option "<name>"` | Mistyped option of `issueSession` (`role` for `roles`), or an object spread into it | Only `amr`, `authTimeSec`, `scope`, `roles`, `clientId`, `audience`, `loginId`, `claims`; anything else goes inside `claims` |
+| `session options must be an object` / `client options must be an object` | A list, a string or `null` as the options of `issueSession`, `issueAccessToken`, `refreshSession` or `revokeSession` | Pass an object, such as `{ clientId }` |
 | `unknown client option "<name>"` | Mistyped option of `refreshSession` / `revokeSession` | Only `{ clientId }` |
 | `invalid clientId`, `invalid audience`, `invalid loginId` | Not a non-empty string (`audience` takes one value, not a list) | Pass a string, or leave the option out |
 | `claim "<name>" is reserved` (`: use the <option> option`) | A name that only the service sets is in `claims`, often from spreading a user object | Use the option it names, or pick the fields for `claims` one by one |
@@ -135,7 +136,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `payload must have jti and exp` | `revokeAccessToken` got an object without `jti` / finite `exp`: not the verified payload, or a `validateUser` result that dropped them | Pass the verified payload; a mapping `validateUser` must return `{ ...payload, ... }` |
 | `validateUser must return an object, true, or a falsy value` | `validateUser` returned something else (a number, string, array, `0`, `''`): 500 | Return an object, `true` (keep payload), or `null` / `undefined` / `false` (401) |
 | `expiresAt must be a finite number` | `MemoryTokenRevocationStore.revoke` or `MemoryRefreshTokenStore.save` with a bad time | Pass epoch ms |
-| `Error generating JWKS: <error>` (error log, 500) | The key store threw while serving the JWKS | Fix the key store |
+| `Error generating JWKS: <error>` (error log, 500) | The key store threw, or returned no keys, while serving the JWKS | Fix the key store |
 
 ## 7. Runtime warnings
 
@@ -144,7 +145,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
 | `Refresh refused: client mismatch` | `refreshSession` was called with a client that is not the one of the session, or without it. 401; the session stays alive | Pass the `clientId` given to `issueSession`. If it already is, someone presents tokens of another client |
 | `Auth event listener failed` | `onAuthEvent` threw or rejected; the login or refresh was not affected, that event is lost | Catch and log inside the listener to see the error |
-| `Revocation check failed` | `revocationStore.isRevoked` threw, or did not answer `true` or `false`; requests are 503 | Fix the store's availability |
+| `Revocation check failed` | `revocationStore.isRevoked` threw, or did not answer `true` or `false`; requests are 503 | Fix the store's availability, and make `isRevoked` return a boolean |
 | `Key resolution failed` | The key store threw during verification; requests are 503 | Fix / cache the custom `KeyStore` |
 | `JWKS refresh failed: <reason>` | A resource server's JWKS fetch failed (cold start too); cached keys stay in use, else 503 | See reasons below |
 
@@ -152,7 +153,8 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 `JWKS request returned HTTP <status>` (wrong URL or path, global prefix), `JWKS response has no body`,
 `JWKS response exceeds the size limit` (> 64 KiB), `JWKS response could not be read`,
 `JWKS response is not JSON`, `JWKS response has no keys array`, `JWKS has no usable keys` (keys
-without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for such providers),
+without `alg` / `kid`, wrong `use`, outside `algorithms`, or a weak RSA exponent: use local `keys` for
+such providers; a weak RSA key is refused there too),
 `ML-DSA-65 key skipped: requires Node >= 24.7.0` (upgrade Node).
 
 ## 8. Password and envelope errors
@@ -169,7 +171,7 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 | `invalid password service` | `PasswordService` built without the module (listed in a feature module's `providers`) | Remove it from `providers`; inject the one `PasswordModule` provides |
 | `password hash queue is full` (`PasswordQueueFullError`) | `hasher.maxQueue` calls already wait: too many logins at once, or the limit is too low | Answer 503 with an interceptor, not 401; check the throttler (passwords.md section 7) |
 | `invalid password` | `hash()` of an empty, lone-surrogate or > 1024-byte password | Run `check()` first |
-| `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`) | Retry later, or accept fail-open |
+| `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`), or a `breachChecker` of your own that did not answer `true` or `false` | HIBP: retry later, or accept fail-open. Your own: return a boolean |
 | `invalid envelope options` | Bad KEK list (size, id, mode, no / two `current`, all-zero or zeroed key, both `secretKey` and `publicKey`, invalid X-Wing public key), unknown key, or non-boolean `zeroSecrets` | Fix the KEKs; do not `fill(0)` them in the factory |
 | `envelope open failed` | Wrong context, tampered or truncated value, unknown / seal-only kid, removed KEK | Check the context string and that the value's KEK is still in `keks` |
 | `envelope context must be 1-256 printable ASCII characters` | Bad `seal` context | Use ASCII like `data:users.totp:42` |
@@ -194,7 +196,7 @@ was refused; without it no token was found, so start at 1 and 2):
 9. Refresh: every refresh failure is 401; look for `Refresh token reuse detected`.
 
 403: a `@Roles` / `@Scopes` / `@RequireAmr` requirement failed (claims are frozen at login: re-login
-after a role change), or the CSRF check refused a cookie-borne token on an unsafe method (check
+after a role change), or the CSRF check refused a cookie-borne token on an unsafe method or a GraphQL mutation (check
 `Origin` against `allowedOrigins`).
 
 503 from a guard: the token was not checked, because the keys or the denylist could not be read. The log

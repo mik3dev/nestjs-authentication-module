@@ -47,9 +47,15 @@ function operationType(context: ExecutionContext): unknown {
   return ownValue(ownValue(context.getArgByIndex(3), 'operation'), 'operation');
 }
 
-/** graphql-ws: `req` is the handshake, one object for every operation of the connection. */
-function isHandshake(request: Bag): boolean {
-  return ownValue(request.headers, 'upgrade') !== undefined;
+/**
+ * graphql-ws: `req` is one object for every operation of the connection. It is the upgrade request, or
+ * the graphql-ws context (what Nest passes unless the app maps it), which has no HTTP method.
+ */
+function isConnection(request: Bag): boolean {
+  // Read normally: Fastify exposes `method` as a prototype getter.
+  if (typeof request.method !== 'string') return true;
+  const upgrade = ownValue(request.headers, 'upgrade');
+  return typeof upgrade === 'string' && upgrade.toLowerCase() === 'websocket';
 }
 
 /** Where a WebSocket connection keeps its last verified user: `client.data`, or the graphql-ws `req`. */
@@ -59,7 +65,7 @@ function connectionStore(context: ExecutionContext): unknown {
       return ownValue(context.switchToWs().getClient<unknown>(), 'data');
     case 'graphql': {
       const request = graphqlRequest(context);
-      return request && isHandshake(request) ? request : undefined;
+      return request && isConnection(request) ? request : undefined;
     }
     default:
       return undefined;
@@ -118,14 +124,15 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
       if (operation === 'subscription') return undefined;
       const request = graphqlRequest(context);
       if (!request) return undefined;
-      const handshake = isHandshake(request);
+      const shared = isConnection(request);
+      const upgrade = ownValue(request.headers, 'upgrade') !== undefined;
       return {
         kind: 'graphql',
         request,
-        csrfAlwaysCheck: handshake || operation === 'mutation',
+        csrfAlwaysCheck: shared || upgrade || operation === 'mutation',
         setUser: (user) => {
           request.user = user;
-          if (!handshake) return;
+          if (!shared) return;
           // Connection level: the last verified user, not proof for an operation.
           if (isObject(user)) storedUsers.add(user);
           const variables = ownValue(context.getArgByIndex(3), 'variableValues');
@@ -165,7 +172,7 @@ export function readUser(context: ExecutionContext): unknown {
       return ownValue(context.switchToHttp().getRequest<unknown>(), 'user');
     case 'graphql': {
       const request = graphqlRequest(context);
-      if (!request || !isHandshake(request)) return ownValue(request, 'user');
+      if (!request || !isConnection(request)) return ownValue(request, 'user');
       const variables = ownValue(context.getArgByIndex(3), 'variableValues');
       return isObject(variables) ? operationUsers.get(variables) : undefined;
     }

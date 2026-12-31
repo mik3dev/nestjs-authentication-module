@@ -257,6 +257,9 @@ describe('AuthenticationService.issueAccessToken', () => {
     ['u1', { amr: [] }, 'invalid amr'],
     ['u1', { role: 'admin' }, 'unknown session option "role"'],
     ['u1', { authTimeSec: -1 }, 'invalid authTimeSec'],
+    ['u1', ['admin'], 'session options must be an object'],
+    ['u1', 'admin', 'session options must be an object'],
+    ['u1', null, 'session options must be an object'],
   ])('rejects %j with %j', async (subject, options, message) => {
     const service = await setup();
     await expect(service.issueAccessToken(subject, options as never)).rejects.toThrow(
@@ -558,6 +561,11 @@ describe('the client of a refresh token', () => {
     const error = new Error('unknown client option "client_id"');
     await expect(service.refreshSession(refreshToken, options)).rejects.toThrow(error);
     await expect(service.revokeSession(refreshToken, options)).rejects.toThrow(error);
+    for (const wrong of ['app-1', ['app-1'], null] as never[]) {
+      const message = new Error('client options must be an object');
+      await expect(service.refreshSession(refreshToken, wrong)).rejects.toThrow(message);
+      await expect(service.revokeSession(refreshToken, wrong)).rejects.toThrow(message);
+    }
     await expect(
       service.refreshSession(refreshToken, { clientId: 'app-1' }),
     ).resolves.toBeDefined();

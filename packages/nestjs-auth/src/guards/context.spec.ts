@@ -39,7 +39,7 @@ describe('resolveTarget', () => {
   });
 
   it('graphql reads args[2].req and stores there', () => {
-    const req: Record<string, unknown> = {};
+    const req: Record<string, unknown> = { method: 'GET' };
     const t = resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, {}] }))!;
     expect(t.kind).toBe('graphql');
     expect(t.request).toBe(req);
@@ -112,11 +112,14 @@ describe('resolveTarget', () => {
 
   it('graphql always gets the CSRF check for a mutation or a WebSocket handshake', () => {
     const check = (headers: object, info: unknown) =>
-      resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req: { headers } }, info] }))!.csrfAlwaysCheck;
+      resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req: { method: 'GET', headers } }, info] }))!
+        .csrfAlwaysCheck;
     expect(check({}, { operation: { operation: 'mutation' } })).toBe(true);
     expect(check({ upgrade: 'websocket' }, { operation: { operation: 'query' } })).toBe(true);
     expect(check({}, { operation: { operation: 'query' } })).toBe(false);
     expect(check({}, undefined)).toBe(false);
+    // Any upgrade offer is checked: stricter than needed, never looser.
+    expect(check({ upgrade: 'h2c' }, undefined)).toBe(true);
     expect(check({}, Object.create({ operation: { operation: 'mutation' } }))).toBe(false);
   });
 
@@ -143,7 +146,7 @@ describe('resolveTarget', () => {
 describe('readUser', () => {
   it('reads http, graphql and ws; rpc (unsupported by the guards) is undefined', () => {
     expect(readUser(ctx({ type: 'http', request: { user: 1 } }))).toBe(1);
-    expect(readUser(ctx({ type: 'graphql', args: [0, 0, { req: { user: 2 } }] }))).toBe(2);
+    expect(readUser(ctx({ type: 'graphql', args: [0, 0, { req: { method: 'POST', user: 2 } }] }))).toBe(2);
     const payload = {};
     const client: Record<string, unknown> = { handshake: {} };
     resolveTarget(ctx({ type: 'ws', client, data: payload }))!.setUser(3);

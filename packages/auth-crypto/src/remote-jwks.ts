@@ -81,6 +81,9 @@ const ML_DSA_UNSUPPORTED = Symbol('ML_DSA_UNSUPPORTED');
 /** Fixed message: no kid, no key data. */
 const mlDsaSkippedError = () => new Error('ML-DSA-65 key skipped: requires Node >= 24.7.0');
 
+/** Longest delay of a Node timer; a longer one fires after 1 ms. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 /** NaN and non-positive values would silently disable the limit they configure. */
 function positive(name: string, value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
@@ -132,7 +135,8 @@ export class RemoteJwks {
     if (protocol !== 'https:' && !(protocol === 'http:' && options.allowInsecureUrl === true)) {
       throw new KeyError('url must use https: (http: only with allowInsecureUrl)');
     }
-    const listed: unknown = options.algorithms ?? SIGNING_ALGORITHMS;
+    const listed: unknown =
+      options.algorithms === undefined ? SIGNING_ALGORITHMS : options.algorithms;
     // A copy: the caller's list may change later. Spreading also fills holes, which `every` skips.
     const algorithms: unknown[] = Array.isArray(listed) ? [...listed] : [];
     if (algorithms.length === 0 || !algorithms.every(isSigningAlgorithm)) {
@@ -143,6 +147,9 @@ export class RemoteJwks {
     this.maxAgeMs = positive('maxAgeMs', options.maxAgeMs, 10 * 60_000);
     this.maxStaleMs = positive('maxStaleMs', options.maxStaleMs, 3_600_000);
     this.timeoutMs = positive('timeoutMs', options.timeoutMs, 5_000);
+    if (!Number.isInteger(this.timeoutMs) || this.timeoutMs > MAX_TIMEOUT_MS) {
+      throw new KeyError(`timeoutMs must be an integer of at most ${MAX_TIMEOUT_MS}`);
+    }
     this.maxBytes = positive('maxBytes', options.maxBytes, 65_536);
     if (this.maxStaleMs < this.maxAgeMs) throw new KeyError('maxStaleMs must be >= maxAgeMs');
     this.onRefreshError = options.onRefreshError ?? (() => {});
@@ -181,6 +188,8 @@ export class RemoteJwks {
     if (this.fetchedAt === undefined) return;
     const now = this.now();
     // The clock stepped back: count the age from now, or the set would stay fresh for the whole step.
+    // If it returns after maxStaleMs or more, a fresh set looks too old too: it is dropped, and fetched
+    // again within one cooldown.
     this.fetchedAt = Math.min(this.fetchedAt, now);
     if (now - this.fetchedAt >= this.maxStaleMs) {
       this.keys = new Map();

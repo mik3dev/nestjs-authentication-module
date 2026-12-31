@@ -240,7 +240,7 @@ function requireKeyList(keys: unknown, fail: Fail): void {
   if (
     !Array.isArray(keys) ||
     keys.length === 0 ||
-    !keys.every(k => typeof k === 'object' && k !== null)
+    !Array.from(keys).every(k => typeof k === 'object' && k !== null) // from: every() skips holes
   ) {
     fail('keys must be a non-empty array of key objects');
   }

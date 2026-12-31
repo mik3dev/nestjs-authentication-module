@@ -310,6 +310,7 @@ describe('options', () => {
       expect(await hasher.verify(before, PW)).toBe(true);
       expect(hasher.needsRehash(before)).toBe(false);
       expect(await createPasswordHasher().hash(PW)).not.toContain('pv=');
+      expect(await createPasswordHasher({ peppers: [] }).hash(PW)).not.toContain('pv=');
       expect(await migrating.verify(before, PW)).toBe(true);
       expect(migrating.needsRehash(before)).toBe(true);
     } finally {

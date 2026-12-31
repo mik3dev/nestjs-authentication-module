@@ -112,7 +112,7 @@ await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'
 | `cooldownMs` | 30 s | Minimum time between two fetches, whatever kids tokens carry |
 | `maxAgeMs` | 10 min | Age after which the set is refreshed in the background (known kids never wait) |
 | `maxStaleMs` | 1 h | Fail closed: after this long without a successful refresh the set is dropped and tokens are rejected (`KeysUnavailableError`) until a refresh works |
-| `timeoutMs` | 5 s | Abort a slower fetch |
+| `timeoutMs` | 5 s | Abort a slower fetch. An integer, at most 2147483647 |
 | `maxBytes` | 64 KiB | Reject a larger body |
 | `onRefreshError` | none | Called when a fetch fails, also at cold start, at most once per cooldown. The error never contains the URL or response content. Also called once per refresh with `ML-DSA-65 key skipped: requires Node >= 24.7.0` when an allowed ML-DSA-65 key is skipped on a Node without ML-DSA |
 

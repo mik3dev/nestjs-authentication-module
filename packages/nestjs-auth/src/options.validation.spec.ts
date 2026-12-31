@@ -50,7 +50,8 @@ describe('assertAuthModuleOptions', () => {
     );
   });
 
-  it.each([[[]], ['pem'], [{}], [[null]], [['pem']]])(
+  // eslint-disable-next-line no-sparse-arrays
+  it.each([[[]], ['pem'], [{}], [[null]], [['pem']], [[, { privateKey: 'pem' }]]])(
     'issuer: keys must be a non-empty array of key objects (%j)',
     keys => {
       expect(() => assertAuthModuleOptions({ ...server, keys })).toThrow('keys');

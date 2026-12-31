@@ -345,6 +345,20 @@ describe('auth-server sessions', () => {
       expect((await refresh(refreshToken)).status).toBe(401);
       await expectRevoked(id, issued[0]!);
     });
+
+    it('one failed user lookup does not end the session: the old token is already used up', async () => {
+      const { refreshToken } = await watched();
+      vi.spyOn(users, 'findById').mockRejectedValueOnce(new Error('connection lost'));
+      expect((await refresh(refreshToken)).status).toBe(200);
+    });
+
+    it('a user lookup that keeps failing is a 500 without tokens', async () => {
+      const { refreshToken } = await watched();
+      vi.spyOn(users, 'findById').mockRejectedValue(new Error('connection lost'));
+      const res = await refresh(refreshToken);
+      expect(res.status).toBe(500);
+      expect(res.text).not.toMatch(/accessToken|refreshToken|connection lost/);
+    });
   });
 
   describe('password queue full', () => {

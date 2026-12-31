@@ -342,6 +342,19 @@ describe('RemoteJwks', () => {
       },
     );
 
+    it('rejects a timeoutMs that a timer cannot keep', () => {
+      for (const timeoutMs of [2 ** 31, 2 ** 33, 2500.5]) {
+        expect(build({ timeoutMs })).toThrow(
+          new KeyError('timeoutMs must be an integer of at most 2147483647'),
+        );
+      }
+      expect(build({ timeoutMs: 2 ** 31 - 1 })).not.toThrow();
+    });
+
+    it('rejects null as algorithms instead of allowing all of them', () => {
+      expect(build({ algorithms: null as never })).toThrow(/^algorithms must be/);
+    });
+
     it('rejects maxStaleMs below maxAgeMs', () => {
       expect(build({ maxAgeMs: 10_000, maxStaleMs: 9_999 })).toThrow(KeyError);
       expect(build({ maxAgeMs: 10_000, maxStaleMs: 10_000 })).not.toThrow();

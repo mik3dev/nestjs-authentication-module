@@ -21,7 +21,7 @@ Pipeline, in order (the same for the global and the per-route guards):
 5. CSRF: only when the token came from a `fromCookie` extractor passed directly (section 6).
 6. `validateUser`, if configured (section 4).
 7. Authorization decorators, read from the verified payload (section 3).
-8. Store the user: `request.user` (http, GraphQL `req.user`) per message on socket.io, per operation on `graphql-ws`.
+8. Store the user: `request.user` (http) or `req.user` (GraphQL); per message on socket.io, per operation on `graphql-ws`.
 
 Failures: `401 Unauthorized` (no token, bad token, `validateUser` said no) or `403 Forbidden`
 (authenticated but roles / scopes / `amr` / CSRF fail). The response never says which check failed;
@@ -298,6 +298,11 @@ cookie: use the header.
 
 - Configure the GraphQL module with `context: ({ req }) => ({ req })`. Without `req` the guard answers
   401.
+- With `graphql-ws` use `context: ({ req, extra }) => ({ req: req ?? extra?.request })`, so that the
+  token is read from the headers of the upgrade request. For a token in `connectionParams`, keep the
+  first form and pass an extractor of your own that reads `req.connectionParams`.
+- If your `context` builds `req` itself for HTTP, copy `method` too: without it `req` is treated as a
+  `graphql-ws` connection, and `@CurrentUser()` does not return a user your app set on it.
 - The user is stored on `req.user`; `@CurrentUser()` works in resolvers. On `graphql-ws` `req` is
   shared by the whole connection: use `@CurrentUser()`, which is per operation; `req.user` is only the
   last verified user. `@CurrentUser()` does not return a user your app sets on `req` itself (connect

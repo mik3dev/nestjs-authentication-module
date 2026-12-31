@@ -50,9 +50,18 @@ describe('graphql context', () => {
     headers: { ...bearer(token).headers, upgrade: 'websocket' },
   });
 
-  it('graphql-ws: the user belongs to one operation, not to the connection', async () => {
+  /**
+   * What Nest passes as `req` without a `context` option, or with `({ req }) => ({ req })`: the context
+   * of the connection, which is no HTTP request.
+   */
+  const connection = (token: string): Request => ({ ...bearer(token), connectionParams: {}, extra: {} });
+
+  it.each([
+    ['the upgrade request', handshake],
+    ['the connection context', connection],
+  ])('graphql-ws, req is %s: the user belongs to one operation', async (_, reqOf) => {
     const guard = await globalGuard();
-    const req = handshake(await tokenFor());
+    const req = reqOf(await tokenFor());
     const verified = execution();
     await guard.canActivate(gqlContext(req, verified));
     expect(readUser(gqlContext(req, verified))).toMatchObject({ sub: 'u1' });
@@ -65,11 +74,14 @@ describe('graphql context', () => {
     expect(req.user).toMatchObject({ sub: 'u1' });
   });
 
-  it('graphql-ws: a refused operation drops the user of the connection, and only one this library set', async () => {
+  it.each([
+    ['the upgrade request', handshake],
+    ['the connection context', connection],
+  ])('graphql-ws, req is %s: a refused operation drops only a user this library set', async (_, reqOf) => {
     let active = true;
     const validateUser = () => active;
     const guard = await globalGuard({ validateUser: validateUser as never });
-    const req = handshake(await tokenFor());
+    const req = reqOf(await tokenFor());
     await guard.canActivate(gqlContext(req, execution()));
     active = false;
     const refused = execution();
@@ -79,7 +91,7 @@ describe('graphql context', () => {
     expect(req).not.toHaveProperty('user');
     expect(readUser(gqlContext(req, refused))).toBeUndefined();
     const appUser = { sub: 'app' };
-    const own: Request = { ...handshake('bad'), user: appUser };
+    const own: Request = { ...reqOf('bad'), user: appUser };
     await expect(guard.canActivate(gqlContext(own, execution()))).rejects.toThrow('Unauthorized');
     expect(own.user).toBe(appUser);
   });
@@ -119,12 +131,18 @@ describe('graphql context', () => {
 
   it('over plain HTTP the fields of a request share request.user, also after a refused field', async () => {
     const guard = await globalGuard();
-    const req: Request = bearer(await tokenFor({ roles: ['user'] }));
+    const req: Request = { method: 'POST', ...bearer(await tokenFor({ roles: ['user'] })) };
     const info = execution();
     await guard.canActivate(gqlContext(req, info));
     await expect(guard.canActivate(gqlContext(req, info, adminRoute))).rejects.toThrow('Forbidden');
     expect(req.user).toMatchObject({ sub: 'u1' });
     expect(readUser(gqlContext(req, {}, publicRoute))).toMatchObject({ sub: 'u1' });
+  });
+
+  it('a plain HTTP request that offers another protocol keeps the user the app set', () => {
+    const user = { sub: 'app' };
+    const req: Request = { method: 'POST', headers: { upgrade: 'h2c' }, user };
+    expect(readUser(publicOp(req, execution()))).toBe(user);
   });
 
   it('a cookie-borne mutation over GET needs an allowed Origin, a query does not', async () => {

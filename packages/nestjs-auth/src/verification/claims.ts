@@ -16,8 +16,8 @@ export const ACCESS_TOKEN_TYP = 'at+jwt';
 export type ClaimRule = 'strict' | 'generic';
 
 /**
- * Claims every accepted token must carry. verifyJwt only checks that `sub` and `exp`
- * are present, so their types are checked here, together with `iat` / `jti` per the rule.
+ * Claims every accepted token must carry. verifyJwt already checks `sub` and `exp`;
+ * they are checked again here for the type, together with `iat` / `jti` per the rule.
  */
 export function assertRequiredClaims(
   payload: Record<string, unknown>,

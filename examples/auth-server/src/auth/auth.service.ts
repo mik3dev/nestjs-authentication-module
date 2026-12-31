@@ -64,7 +64,9 @@ export class AuthService {
 
   /** Re-reads the user after issuing: missing or banned, the new session is taken back (401). */
   private async unlessBanned(userId: string, session: Session, refusal = new UnauthorizedException()): Promise<Session> {
-    const current = await this.users.findById(userId);
+    // Tried twice: after a refresh the old token is used up, so a lost connection here would log the
+    // user out, and the client's retry with that token would look like theft.
+    const current = await this.users.findById(userId).catch(() => this.users.findById(userId));
     if (current && !current.banned) return session;
     // Try both even if the first fails; a store error wins over the 401 (the session may be live).
     const revoked = await Promise.allSettled([

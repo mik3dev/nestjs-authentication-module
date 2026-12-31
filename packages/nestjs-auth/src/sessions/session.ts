@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { findUnknownOption, quoteOption } from '../unknown-options';
+import { findUnknownOption, isOptionsObject, quoteOption } from '../unknown-options';
 import type { ConsumeResult, SessionData } from './refresh-token-store';
 
 /** What the app knows about a login when it calls `issueSession`. */
@@ -141,8 +141,12 @@ const MAX_CLAIMS_BYTES = 4096;
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
+/** `Array.from`, since `every` skips holes. */
+const isStringList = (value: unknown[]): value is string[] =>
+  Array.from(value).every(isNonEmptyString);
+
 const isNonEmptyStringArray = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
+  Array.isArray(value) && value.length > 0 && isStringList(value);
 
 /** Throws `Error('invalid session subject')` unless `subject` is a non-empty string. */
 export function assertSubject(subject: unknown): asserts subject is string {
@@ -171,6 +175,9 @@ export function toAccessTokenData(
   nowMs: number,
 ): AccessTokenData {
   assertSubject(subject);
+  if (opts !== undefined && !isOptionsObject(opts)) {
+    throw new Error('session options must be an object');
+  }
   const unknown = findUnknownOption(opts ?? {}, SESSION_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown session option${quoteOption(unknown)}`);
   const { amr, authTimeSec, scope, roles, claims } = opts ?? {};
@@ -179,7 +186,7 @@ export function toAccessTokenData(
     throw new Error('invalid authTimeSec');
   }
   const normalizedScope = scope === undefined ? undefined : normalizeScope(scope);
-  if (roles !== undefined && !(Array.isArray(roles) && roles.every(isNonEmptyString))) {
+  if (roles !== undefined && !(Array.isArray(roles) && isStringList(roles))) {
     throw new Error('invalid roles');
   }
   const data: AccessTokenData = {
@@ -300,6 +307,9 @@ export function accessTokenClaims(session: AccessTokenData): Record<string, unkn
 
 /** The client named by the caller. A mistyped option is a programmer error, not a mismatch. */
 export function presentedClient(options: ClientCheckOptions | undefined): unknown {
+  if (options !== undefined && !isOptionsObject(options)) {
+    throw new Error('client options must be an object');
+  }
   const unknown = findUnknownOption(options ?? {}, CLIENT_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown client option${quoteOption(unknown)}`);
   return options?.clientId;
