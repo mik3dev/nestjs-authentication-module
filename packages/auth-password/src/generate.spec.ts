@@ -194,6 +194,48 @@ describe('generator options are own properties only', () => {
     }
   });
 
+  it('ignores the same pollution when called without options', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    const polluted = { length: 8, alphabet: '01', words: 4, separator: '+' };
+    let password: string;
+    let phrase: string;
+    try {
+      Object.assign(proto, polluted);
+      password = generatePassword();
+      phrase = generatePassphrase();
+    } finally {
+      for (const key of Object.keys(polluted)) delete proto[key];
+    }
+    expect(password).toHaveLength(20);
+    expect(password).not.toMatch(/^[01]+$/);
+    expect(phrase).not.toContain('+');
+    expect(phrase.split('-').length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('an alphabet that NFKC would merge is refused under Array species pollution', () => {
+    const ctor = Object.getOwnPropertyDescriptor(Array.prototype, 'constructor');
+    // `.map` would build this instead of an array: every pair of neighbours would look unchanged.
+    class FakeSpecies {
+      join(): string {
+        return '';
+      }
+    }
+    let error: unknown;
+    try {
+      Object.defineProperty(Array.prototype, 'constructor', {
+        value: { [Symbol.species]: FakeSpecies },
+        configurable: true,
+        writable: true,
+      });
+      generatePassword({ alphabet: 'e\u0301xyz' });
+    } catch (e) {
+      error = e;
+    } finally {
+      Object.defineProperty(Array.prototype, 'constructor', ctor as PropertyDescriptor);
+    }
+    expect((error as Error | undefined)?.message).toBe(PASSWORD_ERROR);
+  });
+
   it('maps a throwing getter or ownKeys trap to the constant message', () => {
     const getter = {
       get alphabet(): string {

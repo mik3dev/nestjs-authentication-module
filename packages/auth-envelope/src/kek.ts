@@ -180,9 +180,11 @@ function resolveKek(input: unknown): Resolved {
   if (mode !== 'xwing') return fail();
   assertAvailable();
 
-  if (Object.hasOwn(o, 'secretKey')) {
+  // An own `secretKey: undefined` goes on to the public key variant, where it is an unknown key.
+  const secretKey = own(o, 'secretKey');
+  if (secretKey !== undefined) {
     assertKnownKeys(input, XWING_SECRET_KEYS);
-    const seed = keyBytes(own(o, 'secretKey'), XWING_SEED_BYTES, true);
+    const seed = keyBytes(secretKey, XWING_SEED_BYTES, true);
     try {
       const { publicKey, decap } = xwingKeyPair(seed);
       const encap = xwingPublicKey(publicKey);
@@ -205,7 +207,9 @@ function resolveKek(input: unknown): Resolved {
   } catch {
     return fail();
   }
-  return { kek: Object.freeze({ id, mode, encap }), current: isCurrent, material: publicKey };
+  // `decap` is always an own property, so a polluted Object.prototype.decap is never read instead.
+  const kek = Object.freeze({ id, mode, encap, decap: undefined });
+  return { kek, current: isCurrent, material: publicKey };
 }
 
 function sameMaterial(a: Resolved, b: Resolved): boolean {
@@ -230,6 +234,8 @@ export function parseKeyring(keks: unknown): Keyring {
     // about it is caught by the check on the copy below.
     if ((keks as unknown[]).length > MAX_KEKS) return fail();
     entries = Array.from(keks as unknown[]);
+    // A hole reads through to a polluted Object.prototype[0]: every entry has to be an own one.
+    if (!entries.every((_, i) => Object.hasOwn(keks, i))) return fail();
   } catch {
     return fail();
   }

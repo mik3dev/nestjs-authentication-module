@@ -49,6 +49,14 @@ describe('hibpBreachChecker matching', () => {
     expect(await hibpBreachChecker({ fetch: f as never }).isBreached(PASSWORD)).toBe(false);
   });
 
+  it('a body with only padding lines is a valid answer', async () => {
+    const f = fakeFetch(`${'A'.repeat(35)}:0\r\n${'B'.repeat(35)}:0\r\n`);
+    const onError = vi.fn();
+    const checker = hibpBreachChecker({ fetch: f as never, failClosed: true, onError });
+    expect(await checker.isBreached(PASSWORD)).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('respects minCount', async () => {
     const f = () => fakeFetch(`${SUFFIX}:3\n`) as never;
     expect(await hibpBreachChecker({ fetch: f(), minCount: 5 }).isBreached(PASSWORD)).toBe(false);
@@ -81,6 +89,8 @@ describe('hibpBreachChecker failures', () => {
     ['malformed line', () => fakeFetch('not a line\n') as never],
     ['bad count', () => fakeFetch(`${SUFFIX}:abc\n`) as never],
     ['short suffix', () => fakeFetch('ABC:1\n') as never],
+    ['empty body', () => fakeFetch('') as never],
+    ['blank lines only', () => fakeFetch('\r\n\n') as never],
     ['null body', () => (async () => new Response(null, { status: 200 })) as never],
   ];
 
@@ -170,6 +180,7 @@ describe('hibpBreachChecker options validation', () => {
     ['timeoutMs 0', { timeoutMs: 0 }],
     ['timeoutMs float', { timeoutMs: 1.5 }],
     ['timeoutMs string', { timeoutMs: '5' }],
+    ['timeoutMs over the setTimeout limit', { timeoutMs: 2 ** 31 }],
     ['minCount 0', { minCount: 0 }],
     ['minCount negative', { minCount: -1 }],
     ['fetch not function', { fetch: 'x' }],
@@ -181,6 +192,12 @@ describe('hibpBreachChecker options validation', () => {
     ['array', []],
   ])('throws for %s', (_n, options) => {
     expect(() => hibpBreachChecker(options as never)).toThrow(new Error(OPTIONS_ERROR));
+  });
+
+  it('accepts the longest timeout setTimeout can wait', async () => {
+    const f = fakeFetch(`${SUFFIX}:3\n`);
+    const checker = hibpBreachChecker({ fetch: f as never, timeoutMs: 2 ** 31 - 1 });
+    expect(await checker.isBreached(PASSWORD)).toBe(true);
   });
 
   it('works with no options', () => {

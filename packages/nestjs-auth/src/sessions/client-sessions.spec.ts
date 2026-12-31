@@ -513,6 +513,9 @@ describe('the client of a refresh token', () => {
     clock = T0 + 30_000;
     await attempt();
     expect(warn).toHaveBeenCalledTimes(2);
+    clock = T0 - 3_600_000; // the clock stepped back: the warning does not wait for it to catch up
+    await attempt();
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 
   it('logout with a client: a mismatch does nothing, the right one ends the session', async () => {

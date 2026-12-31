@@ -364,9 +364,40 @@ describe('AuthenticationService.refreshSession', () => {
     await expect(service.refreshSession(s0.refreshToken)).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
-    // The token was consumed: no successor is saved.
+    // Decided before the token is used up: no successor, and a retry is no replay.
+    expect(store.consume).not.toHaveBeenCalled();
+    expect(store.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('the family deadline is checked again after consume, when find did not show it', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store, sessionMaxAge: '10m' });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'] });
+    clock = T0 + 10 * 60 * SEC - 999;
+    store.find.mockResolvedValueOnce({ status: 'invalid' });
+    await expect(service.refreshSession(s0.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
     expect(store.consume).toHaveBeenCalledTimes(1);
     expect(store.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('a store that gives null for no claims, scope and roles refreshes as without them', async () => {
+    const inner = new MemoryRefreshTokenStore();
+    const store = spyStore(inner);
+    const service = await setup({ refreshTokenStore: store });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'] });
+    store.consume.mockImplementationOnce(async (hash, now) => {
+      const result = await inner.consume(hash, now);
+      if (result.status !== 'ok') return result;
+      const session = { ...result.record.session, claims: null, scope: null, roles: null };
+      return { ...result, record: { ...result.record, session: session as never } };
+    });
+    const s1 = await service.refreshSession(s0.refreshToken);
+    expect(s1).not.toHaveProperty('scope');
+    const claims = await verify(s1.accessToken);
+    expect(claims).not.toHaveProperty('scope');
+    expect(claims).not.toHaveProperty('roles');
   });
 
   it('refreshSession works when a store returns session.claims as a class instance', async () => {

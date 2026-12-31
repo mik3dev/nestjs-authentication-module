@@ -261,11 +261,11 @@ function assertJsonValue(value: unknown, depth: number): void {
 
 /**
  * Own enumerable keys into a fresh object, minus reserved names and `__proto__`. Accepts any
- * non-null object: a store may hydrate claims into a class instance.
+ * object: a store may hydrate claims into a class instance, or give `null` for none.
  */
 function filterClaims(claims: unknown): Record<string, unknown> {
-  if (claims === undefined) return {};
-  if (typeof claims !== 'object' || claims === null) throw new Error('invalid claims');
+  if (claims === undefined || claims === null) return {};
+  if (typeof claims !== 'object') throw new Error('invalid claims');
   const copy: Record<string, unknown> = {};
   for (const name of Object.keys(claims)) {
     if (name === '__proto__' || RESERVED_CLAIMS.has(name)) continue;
@@ -286,17 +286,16 @@ function isPlainPrototype(value: object): boolean {
 export function accessTokenClaims(session: AccessTokenData): Record<string, unknown> {
   // Re-filtered: the session may come back from an external store (and after consume, so
   // do not reject a non-plain object here: that would burn the token).
-  const claims: Record<string, unknown> = {
+  return {
     ...filterClaims(session.claims),
     sub: session.subject,
     amr: session.amr,
     auth_time: session.authTimeSec,
     client_id: session.clientId ?? undefined,
     sid: session.loginId ?? undefined,
+    scope: session.scope ?? undefined,
+    roles: session.roles ?? undefined,
   };
-  if (session.scope !== undefined) claims.scope = session.scope;
-  if (session.roles !== undefined) claims.roles = session.roles;
-  return claims;
 }
 
 /** The client named by the caller. A mistyped option is a programmer error, not a mismatch. */

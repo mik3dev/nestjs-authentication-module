@@ -5,10 +5,15 @@ import { MAX_CLOCK_TOLERANCE_SEC } from './options.validation';
 import type { AuthModuleOptions, JwtPayload } from './interfaces';
 import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import { ACCESS_TOKEN_TYP } from './verification/claims';
-import { KEY_RESOLUTION_LOG_INTERVAL_MS } from './verification/token-verifier';
+import { loggedRecently } from './verification/token-verifier';
 import { authEventEmitter, type AuthEvent } from './sessions/auth-events';
 import { toSeconds } from './sessions/duration';
-import type { ConsumeResult, RefreshTokenStore, SessionData } from './sessions/refresh-token-store';
+import type {
+  ConsumeResult,
+  RefreshTokenRecord,
+  RefreshTokenStore,
+  SessionData,
+} from './sessions/refresh-token-store';
 import {
   accessTokenClaims,
   assertSubject,
@@ -36,6 +41,10 @@ import {
 
 /** A family with less than this left cannot issue: a 0 s lifetime would be meaningless. */
 const MIN_FAMILY_REMAINING_MS = 1000;
+
+/** Written as !(>=) so a NaN deadline from a store fails closed. */
+const isPastDeadline = ({ familyExpiresAt }: RefreshTokenRecord, now: number): boolean =>
+  familyExpiresAt !== undefined && !(familyExpiresAt - now >= MIN_FAMILY_REMAINING_MS);
 
 /** Every refresh failure looks the same, so the endpoint is not an oracle. */
 const unauthorized = () => new UnauthorizedException('Unauthorized');
@@ -107,7 +116,7 @@ export class AuthenticationService {
     // Fetch the key first: a key-store outage must not burn the presented token.
     const key = await this.keyStore.getActiveSigningKey();
     const now = this.clock();
-    const result = await this.consumeAs(clientId, refreshToken, now);
+    const result = await this.consumeAs(clientId, refreshToken, now, true);
     if (result === undefined) {
       this.logMismatch(now);
       throw unauthorized();
@@ -122,14 +131,9 @@ export class AuthenticationService {
     }
     if (result.status !== 'ok') throw unauthorized();
     const { record } = result;
-    // Stores only keep the family deadline; it is enforced here (the token is already burned).
-    // Written as !(>=) so a NaN deadline from a store fails closed.
-    if (
-      record.familyExpiresAt !== undefined &&
-      !(record.familyExpiresAt - now >= MIN_FAMILY_REMAINING_MS)
-    ) {
-      throw unauthorized();
-    }
+    // Stores only keep the family deadline; it is enforced here. Checked again in case the store's
+    // `find` missed the token.
+    if (isPastDeadline(record, now)) throw unauthorized();
     const { familyId: sessionId, session } = record;
     const issued = await this.issue(key, session, sessionId, record.familyExpiresAt, now);
     this.emit({ type: 'session.refreshed', at: now, sessionId, subject: session.subject });
@@ -182,22 +186,28 @@ export class AuthenticationService {
 
   /**
    * Consumes a token for the client that presents it. `undefined` when it belongs to another one, which
-   * is found out before the token is used up.
+   * is found out before the token is used up. So is a session too close to its deadline to refresh
+   * (`invalid`), or a client that retries would look like a replay.
    */
   private async consumeAs(
     clientId: unknown,
     refreshToken: string,
     now: number,
+    refreshing = false,
   ): Promise<ConsumeResult | undefined> {
     const hash = hashRefreshToken(refreshToken);
-    if (isClientMismatch(await this.refreshTokens.find(hash, now), clientId)) return undefined;
+    const found = await this.refreshTokens.find(hash, now);
+    if (isClientMismatch(found, clientId)) return undefined;
+    if (refreshing && found.status === 'ok' && isPastDeadline(found.record, now)) {
+      return { status: 'invalid' };
+    }
     // Only this answer decides. It is compared again in case the store's `find` missed the token.
     const result = await this.refreshTokens.consume(hash, now);
     return isClientMismatch(result, clientId) ? undefined : result;
   }
 
   private logMismatch(now: number): void {
-    if (now - this.lastMismatchLogAt < KEY_RESOLUTION_LOG_INTERVAL_MS) return;
+    if (loggedRecently(this.lastMismatchLogAt, now)) return;
     this.lastMismatchLogAt = now;
     this.logger.warn('Refresh refused: client mismatch');
   }
@@ -266,6 +276,8 @@ export class AuthenticationService {
       jti,
       exp: issuedAt + expiresIn,
     } as const;
-    return data.scope === undefined ? issued : { ...issued, scope: data.scope };
+    // `??`: a store may give null for no scope.
+    const scope = data.scope ?? undefined;
+    return scope === undefined ? issued : { ...issued, scope };
   }
 }

@@ -221,13 +221,15 @@ describe('accessTokenClaims', () => {
     expect(claims).toEqual({ tenant: 't1', sub: 'u1', amr: ['pwd'], auth_time: 1 });
   });
 
-  it('treats missing claims as none and rejects non-object claims', () => {
-    expect(accessTokenClaims(session(undefined))).toEqual({
-      sub: 'u1',
-      amr: ['pwd'],
-      auth_time: 1,
-    });
-    for (const claims of [null, 'x', 42]) {
+  it('treats missing or null claims as none and rejects non-object claims', () => {
+    for (const claims of [undefined, null]) {
+      expect(accessTokenClaims(session(claims))).toEqual({
+        sub: 'u1',
+        amr: ['pwd'],
+        auth_time: 1,
+      });
+    }
+    for (const claims of ['x', 42]) {
       expect(() => accessTokenClaims(session(claims))).toThrow(new Error('invalid claims'));
     }
   });

@@ -190,6 +190,16 @@ describe('checkPassword breachChecker', () => {
     expect(r.ok).toBe(true);
   });
 
+  it.each([['undefined', undefined], ['null', null], ['0', 0], ['1', 1], ['a string', 'false']])(
+    'fails when the checker answers %s instead of a boolean',
+    async (_, answer) => {
+      const isBreached = async () => answer as unknown as boolean;
+      await expect(
+        checkPassword('password12345678', { breachChecker: { isBreached } }),
+      ).rejects.toThrow(/^breach check failed$/);
+    },
+  );
+
   it('propagates a rejecting checker', async () => {
     await expect(
       checkPassword('password12345678', {
