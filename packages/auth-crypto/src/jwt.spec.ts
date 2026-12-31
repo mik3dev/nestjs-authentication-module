@@ -45,6 +45,10 @@ async function rawToken(
   return build(jwt).sign(key.privateKey!);
 }
 
+/** A token with any `sub`: `signJwt` refuses a wrong one. */
+const withSub = (key: ManagedKey, sub: unknown) =>
+  rawToken(key, { sub }, jwt => jwt.setIssuer(ISS).setAudience(AUD).setExpirationTime('1m'));
+
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
 
 describe('signJwt', () => {
@@ -117,7 +121,7 @@ describe('signJwt', () => {
   it.each([
     ...[0, -0, -1, -300, 0.4, Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY],
     ...['-5m', '- 5m', '5m ago', '5 minutes AGO', '0s', '0m', '+0.0h', '0.4s', '0.001m', '', 'soon'],
-    ...['15 minuts', '5 sm', '1 monthly', 1e16, 1e300, '99999999999999999999y'],
+    ...['15 minuts', '5 sm', '1 monthly', '+5m from now', 1e16, 1e300, '99999999999999999999y'],
     ...[null, {}],
   ])('signJwt: refuses expiresIn %j, which gives no valid lifetime', async expiresIn => {
     const key = await keyFor('Ed25519');
@@ -141,6 +145,15 @@ describe('signJwt', () => {
     const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
     // jose reads the clock once for iat and once for exp.
     expect([seconds, seconds + 1]).toContain(p.exp - p.iat);
+  });
+
+  it.each([
+    ...['s', 'sec', 'secs', 'second', 'seconds', 'm', 'min', 'mins', 'minute', 'minutes'],
+    ...['h', 'hr', 'hrs', 'hour', 'hours', 'd', 'day', 'days', 'w', 'week', 'weeks'],
+    ...['y', 'yr', 'yrs', 'year', 'years'],
+  ])('signJwt: takes the unit %s', async unit => {
+    const key = await keyFor('Ed25519');
+    await expect(sign(key, { sub: 'u1' }, `2 ${unit}`)).resolves.toEqual(expect.any(String));
   });
 
   it('signJwt: refuses a key without privateKey', async () => {
@@ -178,7 +191,7 @@ describe('verifyJwt', () => {
     async sub => {
       const key = await keyFor('Ed25519');
       const err = await verifyJwt(
-        await sign(key, { sub }),
+        await withSub(key, sub),
         localKeyResolver([key]),
         opts(key),
       ).catch((e: unknown) => e);
@@ -220,8 +233,8 @@ describe('verifyJwt', () => {
       const err = await verifyJwt(token, localKeyResolver([key]), options).catch((e: unknown) => e);
       return (err as TokenError).cause;
     };
-    const token = await sign(key, { sub: '' });
-    const forged = await sign({ ...other, kid: key.kid }, { sub: '' });
+    const token = await withSub(key, '');
+    const forged = await withSub({ ...other, kid: key.kid }, '');
     expect(await causeOf(forged, opts(key))).toMatchObject({
       name: 'JWSSignatureVerificationFailed',
     });

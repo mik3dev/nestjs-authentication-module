@@ -50,6 +50,26 @@ describe('signJwt refuses invalid claims and options', () => {
     await expect(run).rejects.toThrow(new KeyError('claims must be an object'));
   });
 
+  it.each(NOT_NAMES)('a sub of %j', async value => {
+    await expect(sign({}, { sub: value })).rejects.toThrow(
+      new KeyError('sub in claims must be a non-empty string'),
+    );
+  });
+
+  it.each([['1'], [null], [Number.NaN], [Number.POSITIVE_INFINITY], [new Date()]])(
+    'an nbf of %j',
+    async value => {
+      await expect(sign({}, { sub: 'u1', nbf: value })).rejects.toThrow(
+        new KeyError('nbf in claims must be a number'),
+      );
+    },
+  );
+
+  it('but not claims without a sub, which other verifiers may take', async () => {
+    await expect(sign({}, { sid: 's1' })).resolves.toEqual(expect.any(String));
+    await expect(sign({}, { sub: undefined, nbf: 1 })).resolves.toEqual(expect.any(String));
+  });
+
   it('an exp past the safe integers', async () => {
     await expect(sign({ issuedAt: Number.MAX_SAFE_INTEGER, expiresIn: 1 })).rejects.toThrow(
       new KeyError('expiresIn must be whole seconds when issuedAt is set'),

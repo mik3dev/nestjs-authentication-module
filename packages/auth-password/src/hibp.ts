@@ -6,7 +6,7 @@ import { isArray, readOwnOptions } from './own-options';
 export interface BreachChecker {
   /**
    * Resolves true when the password is known to be breached. `checkPassword` passes the password after
-   * NFKC normalization, the form that is hashed.
+   * NFKC normalization, the form that is hashed: a list of your own has to be normalized too.
    */
   isBreached(password: string): Promise<boolean>;
 }

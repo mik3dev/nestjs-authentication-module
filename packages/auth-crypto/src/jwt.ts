@@ -128,9 +128,9 @@ const UNIT_SECONDS: Record<string, number> = {
   w: 604_800,
   y: 31_557_600,
 };
-/** The jose timespans that go forward: the same units, but no `-` and no `ago`. */
+/** The jose timespans that go forward: the same units, but no `-` and no `ago`. Not `+` with `from now`. */
 const FORWARD_TIMESPAN =
-  /^\+? ?(\d+(?:\.\d+)?) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: from now)?$/i;
+  /^(?!\+.*from now$)\+? ?(\d+(?:\.\d+)?) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: from now)?$/i;
 
 /** jose signs a token that is already expired for `0`, `'-5m'`, `'5m ago'` or `'0.4s'` (it rounds). */
 function assertLifetime(expiresIn: unknown): void {
@@ -148,6 +148,14 @@ function assertSignInput(claims: unknown, options: SignOptions): void {
   if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) {
     throw new KeyError('claims must be an object');
   }
+  // `verifyJwt` always refuses these: a database id that is a number is an easy mistake.
+  const { sub, nbf } = claims as Record<string, unknown>;
+  if (sub !== undefined && !isNonEmptyString(sub)) {
+    throw new KeyError('sub in claims must be a non-empty string');
+  }
+  if (nbf !== undefined && !Number.isFinite(nbf)) {
+    throw new KeyError('nbf in claims must be a number');
+  }
   for (const name of ['issuer', 'audience', 'typ', 'jwtId'] as const) {
     const value: unknown = options[name];
     if (value === undefined && (name === 'typ' || name === 'jwtId')) continue;
@@ -160,8 +168,9 @@ function assertSignInput(claims: unknown, options: SignOptions): void {
  *
  * `iss`, `aud`, `exp` and `iat` are set from `options` and always win over the same names in
  * `claims`; `jti` does too, but only when `options.jwtId` is set (otherwise a `jti` in `claims`
- * is kept). Throws `KeyError` when the key has no private key, when `claims` is not an object, when an
- * option is unknown or invalid and when `expiresIn` would give a token that is already expired.
+ * is kept). Throws `KeyError` when the key has no private key, when `claims` is not an object or has a
+ * `sub` or `nbf` of the wrong type, when an option is unknown or invalid and when `expiresIn` would give a
+ * token that is already expired.
  */
 export async function signJwt(
   key: ManagedKey,
