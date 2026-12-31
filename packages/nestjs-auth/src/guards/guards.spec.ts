@@ -13,7 +13,7 @@ import {
   type ExecutionContext,
   type INestApplication,
 } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
+import { StaticKeyStore, keyStoreResolver, type KeyResolver, type KeyStore } from '@mik3dev/auth-crypto';
 import { Test } from '@nestjs/testing';
 import { WsException } from '@nestjs/websockets';
 import request from 'supertest';
@@ -26,26 +26,22 @@ import {
   type TokenRevocationStore,
 } from '../sessions/token-revocation-store';
 import { JwtAuthGuard, JwtClientAuthGuard } from '.';
-import { GlobalAuthGuard } from './auth.guard';
 import { readUser } from './context';
 import { UseClientAuth, UseIssuerAuth } from './use-auth.decorators';
 import { Public, Roles } from '../decorators';
-import { ACCESS_TOKEN_VERIFIER, AUTH_CLIENT_OPTIONS, AUTH_MODULE_OPTIONS } from '../tokens';
-import type { TokenVerifier } from '../verification/token-verifier';
-import { extractorSet } from '../verification/token-verifier';
+import { AUTH_CLIENT_OPTIONS, AUTH_MODULE_OPTIONS } from '../tokens';
+import { TokenVerifier } from '../verification/token-verifier';
 import { fromBearerHeader, fromCookie } from '../verification/extractors';
-import { clientOptions, ed25519Pair, serverOptions } from '../__fixtures__/keys';
+import {
+  NoMeta,
+  globalGuard,
+  guardFrom,
+  noop,
+  type Request,
+  type StubTarget,
+} from '../__fixtures__/guards';
+import { clientOptions, ed25519Pair, serverOptions, testPair } from '../__fixtures__/keys';
 import { bearer, claims, signRaw } from '../__fixtures__/tokens';
-
-type Request = Record<string, unknown> & { user?: unknown };
-
-class NoMeta {}
-function noop(): void {}
-
-interface StubTarget {
-  handler?: (...args: never[]) => unknown;
-  cls?: new (...args: never[]) => unknown;
-}
 
 const context = (req: Request, target: StubTarget = {}) =>
   ({
@@ -92,11 +88,6 @@ const rejected = (outcome: Request | Error) => outcome instanceof UnauthorizedEx
 /** A JWT typed as a refresh token, as some issuers sign them: never an access token. */
 const asRefresh = { header: { typ: 'refresh+jwt' } };
 const nowSec = () => Math.floor(Date.now() / 1000);
-
-async function guardFrom<T>(dynamicModule: object, guard: new (...args: never[]) => T) {
-  const ref = await Test.createTestingModule({ imports: [dynamicModule as never] }).compile();
-  return ref.get(guard);
-}
 
 const clientGuard = (options: AuthClientModuleOptions = clientOptions) =>
   guardFrom(AuthenticationClientModule.register(options), JwtClientAuthGuard);
@@ -315,6 +306,31 @@ describe('typ and claim rules', () => {
   });
 });
 
+describe('claims a verified token must really carry', () => {
+  it('exp or iat too large for a number is refused: the token would never expire', async () => {
+    // JSON has no Infinity, but `1e999` parses to it.
+    const raw = (JSON as unknown as { rawJSON(text: string): number }).rawJSON('1e999');
+    for (const guard of [await clientGuard(), await clientGuard({ ...clientOptions, allowGenericTyp: true })]) {
+      expect(rejected(await run(guard, bearer(await signRaw(claims({ exp: raw })))))).toBe(true);
+      expect(rejected(await run(guard, bearer(await signRaw(claims({ iat: raw })))))).toBe(true);
+    }
+  });
+
+  it('a polluted prototype does not supply a missing jti or iat', async () => {
+    const guard = await clientGuard();
+    const proto = Object.prototype as Record<string, unknown>;
+    for (const [claim, value] of [['jti', 'x'], ['iat', nowSec()]] as const) {
+      const token = await signRaw(claims({ [claim]: undefined }));
+      proto[claim] = value;
+      try {
+        expect(rejected(await run(guard, bearer(token)))).toBe(true);
+      } finally {
+        delete proto[claim];
+      }
+    }
+  });
+});
+
 describe('issuer and client modules in one app', () => {
   // Same iss/aud on both sides: only the keys tell the two token sources apart.
   const clientPair = ed25519Pair();
@@ -488,6 +504,65 @@ describe('access-token revocation', () => {
     }
   });
 
+  it.each([undefined, null, 0, 1, '', 'false', {}])(
+    'an answer that is not a boolean (%j) is a store failure: 503 and the warning',
+    async answer => {
+      const guard = await clientGuard({
+        ...clientOptions,
+        revocationStore: {
+          revoke: () => Promise.resolve(),
+          isRevoked: () => Promise.resolve(answer as never),
+        },
+      });
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const outcome = await run(guard, bearer(await signRaw(claims())));
+        expect(outcome).toBeInstanceOf(ServiceUnavailableException);
+        expect(warn.mock.calls.filter(a => a[0] === 'Revocation check failed')).toHaveLength(1);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('a clock that steps back does not silence the outage warnings', async () => {
+    const revocationStore: TokenRevocationStore = {
+      revoke: () => Promise.resolve(),
+      isRevoked: () => Promise.reject(new Error('down')),
+    };
+    const keyStore: KeyStore = {
+      getActiveSigningKey: () => Promise.reject(new Error('down')),
+      getVerificationKeys: () => Promise.reject(new Error('down')),
+    };
+    const logger = new Logger('test');
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    let clock = Date.now();
+    const verifier = (resolver: KeyResolver) =>
+      new TokenVerifier(
+        resolver,
+        { issuer: 'test-issuer', audience: 'test-audience', algorithms: ['Ed25519'], typ: { values: ['at+jwt'] } },
+        'strict',
+        logger,
+        revocationStore,
+        () => clock,
+      );
+    const token = await signRaw(claims());
+    const keys = await StaticKeyStore.create([{ privateKey: testPair.privateKey }]);
+    for (const [v, message] of [
+      [verifier(keyStoreResolver(keys)), 'Revocation check failed'],
+      [verifier(keyStoreResolver(keyStore)), 'Key resolution failed'],
+    ] as const) {
+      const logs = () => warn.mock.calls.filter(a => a[0] === message);
+      await expect(v.verify(token)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      clock -= 3_600_000;
+      await expect(v.verify(token)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(logs()).toHaveLength(2);
+      clock += 1_000;
+      await expect(v.verify(token)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(logs()).toHaveLength(2);
+    }
+  });
+
   it('a revoked token stays rejected through the clock-tolerance window', async () => {
     const store = new MemoryTokenRevocationStore();
     const guard = await clientGuard({
@@ -539,26 +614,6 @@ describe('guard pipeline', () => {
   const issuerGuard = (extra: Partial<typeof serverOptions> & Record<string, unknown> = {}) =>
     guardFrom(AuthenticationModule.register({ ...serverOptions, ...extra }), JwtAuthGuard);
   const tokenFor = (extra: Record<string, unknown> = {}) => signRaw(claims(extra));
-
-  async function globalGuard(
-    over: { enabled?: boolean; validateUser?: never; module?: 'issuer' | 'client' } = {},
-  ) {
-    const ref = await Test.createTestingModule({
-      imports: [AuthenticationModule.register(serverOptions)],
-    }).compile();
-    const verifier = ref.get<TokenVerifier>(ACCESS_TOKEN_VERIFIER);
-    return new GlobalAuthGuard(
-      {
-        verifier,
-        extractors: extractorSet(),
-        honorPublic: true,
-        enabled: over.enabled ?? true,
-        validateUser: over.validateUser,
-        module: over.module ?? 'issuer',
-      },
-      new Reflector(),
-    );
-  }
 
   it('per-route guard enforces @Roles: admin allowed, user 403, no token 401', async () => {
     const guard = await issuerGuard();

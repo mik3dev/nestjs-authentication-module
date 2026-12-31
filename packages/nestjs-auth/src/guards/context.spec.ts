@@ -110,6 +110,16 @@ describe('resolveTarget', () => {
     expect(resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req }, inherited] }))).toBeDefined();
   });
 
+  it('graphql always gets the CSRF check for a mutation or a WebSocket handshake', () => {
+    const check = (headers: object, info: unknown) =>
+      resolveTarget(ctx({ type: 'graphql', args: [null, {}, { req: { headers } }, info] }))!.csrfAlwaysCheck;
+    expect(check({}, { operation: { operation: 'mutation' } })).toBe(true);
+    expect(check({ upgrade: 'websocket' }, { operation: { operation: 'query' } })).toBe(true);
+    expect(check({}, { operation: { operation: 'query' } })).toBe(false);
+    expect(check({}, undefined)).toBe(false);
+    expect(check({}, Object.create({ operation: { operation: 'mutation' } }))).toBe(false);
+  });
+
   it('resolveTarget never clears a socket user; forgetSocketUser drops only one this library set', () => {
     const client: Record<string, unknown> = { handshake: {}, data: { keep: 1 } };
     resolveTarget(ctx({ type: 'ws', client }))!.setUser({ sub: 'old' });

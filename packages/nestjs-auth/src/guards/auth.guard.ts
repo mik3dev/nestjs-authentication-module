@@ -80,8 +80,9 @@ async function resolveUser(
 
 /**
  * Spec 4.1 pipeline: enabled, marker, public, target, verify, CSRF, validateUser, authorize,
- * set user. socket.io: a failure drops a user this library set earlier on the socket (never
- * before verifying, never an app-set user) and is rethrown as a `WsException` when available.
+ * set user. socket.io and graphql-ws: a failure drops a user this library set earlier on the
+ * connection (never before verifying, never an app-set user). On socket.io it is rethrown as a
+ * `WsException` when available.
  */
 export async function runAuthPipeline(
   cfg: GuardConfig,
@@ -89,12 +90,11 @@ export async function runAuthPipeline(
   context: ExecutionContext,
 ): Promise<true> {
   if (!cfg.enabled) return true;
-  if (context.getType<string>() !== 'ws') return authenticate(cfg, reflector, context);
   try {
     return await authenticate(cfg, reflector, context);
   } catch (error) {
     forgetSocketUser(context);
-    throw await toWsDenial(error);
+    throw context.getType<string>() === 'ws' ? await toWsDenial(error) : error;
   }
 }
 

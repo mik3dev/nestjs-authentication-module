@@ -87,6 +87,8 @@ export class TokenVerifier {
     let revoked: boolean;
     try {
       revoked = await this.revocation.isRevoked(payload.jti, this.now());
+      // No answer is not "not revoked": a store that returns something else is broken.
+      if (typeof revoked !== 'boolean') throw new TypeError('invalid revocation answer');
     } catch {
       this.logRevocationFailure();
       throw unavailable();
@@ -96,17 +98,22 @@ export class TokenVerifier {
 
   private logRevocationFailure(): void {
     const now = this.now();
-    if (now - this.lastRevocationLogAt < KEY_RESOLUTION_LOG_INTERVAL_MS) return;
+    if (loggedRecently(this.lastRevocationLogAt, now)) return;
     this.lastRevocationLogAt = now;
     this.logger.warn('Revocation check failed');
   }
 
   private logKeyResolutionFailure(): void {
     const now = this.now();
-    if (now - this.lastResolutionLogAt < KEY_RESOLUTION_LOG_INTERVAL_MS) return;
+    if (loggedRecently(this.lastResolutionLogAt, now)) return;
     this.lastResolutionLogAt = now;
     this.logger.warn('Key resolution failed');
   }
+}
+
+/** A clock that stepped back (`now < last`) does not count, or the warnings would stop until it catches up. */
+export function loggedRecently(last: number, now: number): boolean {
+  return now >= last && now - last < KEY_RESOLUTION_LOG_INTERVAL_MS;
 }
 
 function causeName(error: Error): unknown {

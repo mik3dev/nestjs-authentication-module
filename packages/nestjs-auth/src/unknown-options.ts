@@ -11,6 +11,11 @@ export function findUnknownOption(options: object, known: object): PropertyKey |
   return Reflect.ownKeys(options).find(key => !Object.hasOwn(known, key));
 }
 
+/** False for a primitive, `null`, a function or an array, whose values would be ignored in silence. */
+export function isOptionsObject(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** ` "<name>"` for a message, or nothing when it does not look like an option name. */
 export function quoteOption(name: PropertyKey): string {
   return typeof name === 'string' && PRINTABLE_NAME.test(name) ? ` "${name}"` : '';

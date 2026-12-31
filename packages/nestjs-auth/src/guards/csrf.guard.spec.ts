@@ -90,8 +90,8 @@ describe('CsrfGuard', () => {
         return this.own;
       }
     }
-    const run = (headers: object) => {
-      const args = [null, {}, { req: new Handshake(headers) }, { operation: { operation: 'mutation' } }];
+    const run = (headers: object, operation = 'query') => {
+      const args = [null, {}, { req: new Handshake(headers) }, { operation: { operation } }];
       return guard.canActivate({
         getType: () => 'graphql',
         getArgByIndex: (i: number) => args[i],
@@ -100,6 +100,8 @@ describe('CsrfGuard', () => {
     await expect(run({ upgrade: 'websocket', origin: 'https://evil.test' })).rejects.toThrow('Forbidden');
     await expect(run({ upgrade: 'websocket', origin: ORIGIN })).resolves.toBe(true);
     await expect(run({})).resolves.toBe(true); // a query over plain GET
+    await expect(run({}, 'mutation')).rejects.toThrow('Forbidden');
+    await expect(run({ origin: ORIGIN }, 'mutation')).resolves.toBe(true);
   });
 
   it('refuses a context it cannot read', async () => {

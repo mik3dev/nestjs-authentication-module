@@ -55,7 +55,7 @@ describe('fromCookie', () => {
   });
 
   it('validates allowed origins', () => {
-    for (const o of ['https://a.test/', 'https://a.test/x', '*', 'ftp://a.test']) {
+    for (const o of ['https://a.test/', 'https://a.test/x', '*', 'ftp://a.test', 'https://*.a.test']) {
       expect(() => fromCookie('at', { allowedOrigins: [o] })).toThrow('invalid allowed origin');
     }
     expect(() => fromCookie('at', { allowedOrigins: ['https://a.test:8443'] })).not.toThrow();
@@ -75,6 +75,36 @@ describe('fromCookie', () => {
 });
 
 describe('fromCookie and CsrfGuard options', () => {
+  const origin = 'https://a.test';
+  const create = [
+    ['fromCookie', 'invalid cookie options', (o: unknown) => fromCookie('at', o as never)],
+    ['CsrfGuard', 'invalid CSRF options', (o: unknown) => new CsrfGuard(o as never)],
+  ] as const;
+
+  it.each(create)('%s refuses options that are not an object', (_, message, make) => {
+    for (const options of [[origin], [], origin, 5, true, null]) {
+      expect(() => make(options)).toThrow(message);
+    }
+  });
+
+  it.each(create)('%s refuses allowedOrigins that is not a complete list', (_, __, make) => {
+    const sparse = [origin];
+    sparse[2] = origin;
+    for (const allowedOrigins of [sparse, new Array(1), origin, { 0: origin, length: 1 }, null]) {
+      expect(() => make({ allowedOrigins })).toThrow('invalid allowed origin');
+    }
+  });
+
+  it.each(create)('%s accepts a class instance and a missing list', (_, __, make) => {
+    class Config {
+      allowedOrigins = [origin];
+      other = 1;
+    }
+    expect(() => make(new Config())).not.toThrow();
+    expect(() => make({ allowedOrigins: undefined })).not.toThrow();
+    expect(() => make(undefined)).not.toThrow();
+  });
+
   it('never come from a prototype', () => {
     const proto = Object.prototype as Record<string, unknown>;
     proto.allowedOrigins = ['https://evil.test'];

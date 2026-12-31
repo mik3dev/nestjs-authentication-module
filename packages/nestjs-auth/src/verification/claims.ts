@@ -24,11 +24,15 @@ export function assertRequiredClaims(
   rule: ClaimRule,
 ): JwtPayload {
   const optional = rule === 'generic';
+  // Own properties only: a polluted prototype must not stand in for a claim the token lacks.
+  const iat = Object.hasOwn(payload, 'iat') ? payload.iat : undefined;
+  const jti = Object.hasOwn(payload, 'jti') ? payload.jti : undefined;
   if (
     !isNonEmptyString(payload.sub) ||
-    typeof payload.exp !== 'number' ||
-    !(typeof payload.iat === 'number' || (optional && payload.iat === undefined)) ||
-    !(isNonEmptyString(payload.jti) || (optional && payload.jti === undefined)) ||
+    // JSON `1e999` parses to Infinity: such a token would never expire.
+    !Number.isFinite(payload.exp) ||
+    !(Number.isFinite(iat) || (optional && iat === undefined)) ||
+    !(isNonEmptyString(jti) || (optional && jti === undefined)) ||
     (optional && payload.token_use !== undefined && payload.token_use !== 'access')
   ) {
     throw new UnauthorizedException('Unauthorized');
