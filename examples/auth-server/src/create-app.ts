@@ -6,6 +6,7 @@ import { AppModule } from './app.module.js';
 import type { AuthServerConfig } from './config.js';
 import { BodyParserErrorFilter, JSON_BODY_OPTIONS, invalidRequest } from './http-errors.js';
 import { createPool } from './storage/pg/pool.js';
+import { PasswordBusyFilter } from './password-busy.filter.js';
 import { seedAdmin } from './users/seed.js';
 import { UsersRepository } from './users/users.repository.js';
 
@@ -44,7 +45,9 @@ export async function createApp(
   // Before init: the only body parser (the API speaks JSON only).
   app.useBodyParser('json', JSON_BODY_OPTIONS);
   app.disable('x-powered-by');
-  app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
+  const { httpAdapter } = app.get(HttpAdapterHost);
+  // The catch-all goes first: Nest tries the filters from last to first.
+  app.useGlobalFilters(new BodyParserErrorFilter(httpAdapter), new PasswordBusyFilter(httpAdapter));
   try {
     await app.init();
     await seedAdmin(options.env ?? {}, app.get(UsersRepository), app.get(PasswordService));

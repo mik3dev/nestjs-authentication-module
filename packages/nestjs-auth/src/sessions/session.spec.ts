@@ -26,7 +26,8 @@ describe('toSessionData', () => {
     );
   });
 
-  it.each([[undefined], [[]], [['']], [['pwd', 1]], ['pwd']])('rejects amr %j', amr => {
+  // eslint-disable-next-line no-sparse-arrays
+  it.each([[undefined], [[]], [['']], [['pwd', 1]], ['pwd'], [['pwd', , 'otp']]])('rejects amr %j', amr => {
     expect(() => toSessionData('u1', { amr } as never, NOW)).toThrow(new Error('invalid amr'));
   });
 
@@ -70,7 +71,8 @@ describe('toSessionData', () => {
     );
   });
 
-  it.each([['admin'], [['']], [['admin', 1]], [{}]])('rejects roles %j', roles => {
+  // eslint-disable-next-line no-sparse-arrays
+  it.each([['admin'], [['']], [['admin', 1]], [{}], [['admin', , 'b']]])('rejects roles %j', roles => {
     expect(() => toSessionData('u1', { amr: ['pwd'], roles } as never, NOW)).toThrow(
       new Error('invalid roles'),
     );
@@ -221,13 +223,15 @@ describe('accessTokenClaims', () => {
     expect(claims).toEqual({ tenant: 't1', sub: 'u1', amr: ['pwd'], auth_time: 1 });
   });
 
-  it('treats missing claims as none and rejects non-object claims', () => {
-    expect(accessTokenClaims(session(undefined))).toEqual({
-      sub: 'u1',
-      amr: ['pwd'],
-      auth_time: 1,
-    });
-    for (const claims of [null, 'x', 42]) {
+  it('treats missing or null claims as none and rejects non-object claims', () => {
+    for (const claims of [undefined, null]) {
+      expect(accessTokenClaims(session(claims))).toEqual({
+        sub: 'u1',
+        amr: ['pwd'],
+        auth_time: 1,
+      });
+    }
+    for (const claims of ['x', 42]) {
       expect(() => accessTokenClaims(session(claims))).toThrow(new Error('invalid claims'));
     }
   });

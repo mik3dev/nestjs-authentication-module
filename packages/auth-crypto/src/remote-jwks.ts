@@ -81,6 +81,9 @@ const ML_DSA_UNSUPPORTED = Symbol('ML_DSA_UNSUPPORTED');
 /** Fixed message: no kid, no key data. */
 const mlDsaSkippedError = () => new Error('ML-DSA-65 key skipped: requires Node >= 24.7.0');
 
+/** Longest delay of a Node timer; a longer one fires after 1 ms. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 /** NaN and non-positive values would silently disable the limit they configure. */
 function positive(name: string, value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
@@ -132,12 +135,11 @@ export class RemoteJwks {
     if (protocol !== 'https:' && !(protocol === 'http:' && options.allowInsecureUrl === true)) {
       throw new KeyError('url must use https: (http: only with allowInsecureUrl)');
     }
-    const algorithms = options.algorithms ?? SIGNING_ALGORITHMS;
-    if (
-      !Array.isArray(algorithms) ||
-      algorithms.length === 0 ||
-      !algorithms.every(isSigningAlgorithm)
-    ) {
+    const listed: unknown =
+      options.algorithms === undefined ? SIGNING_ALGORITHMS : options.algorithms;
+    // A copy: the caller's list may change later. Spreading also fills holes, which `every` skips.
+    const algorithms: unknown[] = Array.isArray(listed) ? [...listed] : [];
+    if (algorithms.length === 0 || !algorithms.every(isSigningAlgorithm)) {
       throw new KeyError('algorithms must be a non-empty list of allowed signing algorithms');
     }
     this.algorithms = algorithms;
@@ -145,6 +147,9 @@ export class RemoteJwks {
     this.maxAgeMs = positive('maxAgeMs', options.maxAgeMs, 10 * 60_000);
     this.maxStaleMs = positive('maxStaleMs', options.maxStaleMs, 3_600_000);
     this.timeoutMs = positive('timeoutMs', options.timeoutMs, 5_000);
+    if (!Number.isInteger(this.timeoutMs) || this.timeoutMs > MAX_TIMEOUT_MS) {
+      throw new KeyError(`timeoutMs must be an integer of at most ${MAX_TIMEOUT_MS}`);
+    }
     this.maxBytes = positive('maxBytes', options.maxBytes, 65_536);
     if (this.maxStaleMs < this.maxAgeMs) throw new KeyError('maxStaleMs must be >= maxAgeMs');
     this.onRefreshError = options.onRefreshError ?? (() => {});
@@ -168,6 +173,7 @@ export class RemoteJwks {
       if (this.now() - this.fetchedAt >= this.maxAgeMs) void this.refresh().catch(() => {});
     } else {
       await this.refresh();
+      this.expireStaleKeys(); // the set may have passed maxStaleMs while the refresh failed
       // Nothing cached (cold start, or expired and not yet refreshed): fail closed.
       if (this.keys.size === 0) throw jwksUnavailable();
     }
@@ -179,7 +185,13 @@ export class RemoteJwks {
   }
 
   private expireStaleKeys(): void {
-    if (this.fetchedAt !== undefined && this.now() - this.fetchedAt >= this.maxStaleMs) {
+    if (this.fetchedAt === undefined) return;
+    const now = this.now();
+    // The clock stepped back: count the age from now, or the set would stay fresh for the whole step.
+    // The cooldown moves with it, so a set that looks too old once the clock returns is fetched at once.
+    this.fetchedAt = Math.min(this.fetchedAt, now);
+    this.lastAttemptAt = Math.min(this.lastAttemptAt ?? now, now);
+    if (now - this.fetchedAt >= this.maxStaleMs) {
       this.keys = new Map();
       this.fetchedAt = undefined;
     }
@@ -188,8 +200,10 @@ export class RemoteJwks {
   private refresh(): Promise<void> {
     if (this.inFlight) return this.inFlight;
     const now = this.now();
-    if (this.lastAttemptAt !== undefined && now - this.lastAttemptAt < this.cooldownMs) {
-      return Promise.resolve();
+    if (this.lastAttemptAt !== undefined) {
+      // The clock stepped back: wait one cooldown from now, not for the whole step.
+      this.lastAttemptAt = Math.min(this.lastAttemptAt, now);
+      if (now - this.lastAttemptAt < this.cooldownMs) return Promise.resolve();
     }
     this.lastAttemptAt = now;
     this.inFlight = this.fetchKeys()

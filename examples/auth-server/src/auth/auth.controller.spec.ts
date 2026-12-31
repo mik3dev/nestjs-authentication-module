@@ -2,7 +2,8 @@ import type { INestApplication } from '@nestjs/common';
 import { createEnvelope } from '@mik3dev/auth-envelope';
 import { createPasswordHasher } from '@mik3dev/auth-password';
 import { AuthenticationService } from '@mik3dev/nestjs-auth';
-import { PasswordService } from '@mik3dev/nestjs-auth/password';
+// The error class from the app's copy of auth-password, the one its hasher throws.
+import { PasswordQueueFullError, PasswordService } from '@mik3dev/nestjs-auth/password';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type AuthServerConfig, loadAuthServerConfig } from '../config.js';
@@ -292,6 +293,104 @@ describe('auth-server sessions', () => {
         401,
       );
       expect((await http.post('/auth/refresh').send({ refreshToken: 'nope' })).status).toBe(401);
+    });
+  });
+
+  describe('refresh of a banned or deleted user', () => {
+    /** A live session, plus the sessions that later refreshes issue (so their tokens can be tried). */
+    const watched = async (whileRefreshing: (id: string) => Promise<void> = async () => {}) => {
+      const session = await newSession();
+      const { id } = (await users.findByEmail(session.email))!;
+      const auth = app.get(AuthenticationService);
+      const refresh = auth.refreshSession.bind(auth);
+      const issued: { accessToken: string; refreshToken: string }[] = [];
+      vi.spyOn(auth, 'refreshSession').mockImplementation(async (...args) => {
+        const next = await refresh(...args);
+        issued.push(next);
+        await whileRefreshing(id);
+        return next;
+      });
+      return { ...session, id, issued };
+    };
+    const refresh = (refreshToken: string) => http.post('/auth/refresh').send({ refreshToken });
+    /** Unbanned and unmocked: only a revocation can refuse the tokens now. */
+    const expectRevoked = async (id: string, issued: { accessToken: string; refreshToken: string }) => {
+      vi.restoreAllMocks();
+      await users.setBanned(id, false);
+      expect((await http.get('/me').set(...bearer(issued.accessToken))).status).toBe(401);
+      expect((await refresh(issued.refreshToken)).status).toBe(401);
+    };
+
+    it('a banned user with a live refresh token gets the constant 401 and the new tokens are revoked', async () => {
+      const { id, refreshToken, issued } = await watched();
+      // Banned without revokeAllSessions (it failed, or the refresh raced it).
+      await users.setBanned(id, true);
+      const res = await refresh(refreshToken);
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual((await refresh('x'.repeat(43))).body);
+      expect(res.text).not.toMatch(/accessToken|refreshToken/);
+      expect(res.headers['set-cookie']).toBeUndefined();
+      await expectRevoked(id, issued[0]!);
+    });
+
+    it('refuses when the ban lands during the refresh', async () => {
+      const { id, refreshToken, issued } = await watched((userId) => users.setBanned(userId, true));
+      expect((await refresh(refreshToken)).status).toBe(401);
+      await expectRevoked(id, issued[0]!);
+    });
+
+    it('refuses a user that no longer exists', async () => {
+      const { id, refreshToken, issued } = await watched();
+      vi.spyOn(users, 'findById').mockResolvedValue(undefined);
+      expect((await refresh(refreshToken)).status).toBe(401);
+      await expectRevoked(id, issued[0]!);
+    });
+
+    it('one failed user lookup does not end the session: the old token is already used up', async () => {
+      const { refreshToken } = await watched();
+      vi.spyOn(users, 'findById').mockRejectedValueOnce(new Error('connection lost'));
+      expect((await refresh(refreshToken)).status).toBe(200);
+    });
+
+    it('a user lookup that keeps failing is a 500 without tokens', async () => {
+      const { refreshToken } = await watched();
+      vi.spyOn(users, 'findById').mockRejectedValue(new Error('connection lost'));
+      const res = await refresh(refreshToken);
+      expect(res.status).toBe(500);
+      expect(res.text).not.toMatch(/accessToken|refreshToken|connection lost/);
+    });
+  });
+
+  describe('password queue full', () => {
+    const BUSY = { statusCode: 503, message: 'Service Unavailable' };
+    const full = () => Promise.reject(new PasswordQueueFullError());
+
+    it('the app hasher has a finite queue', async () => {
+      const passwords = app.get(PasswordService);
+      const results = await Promise.allSettled(Array.from({ length: 64 }, () => passwords.hash(PASSWORD)));
+      const refused = results.filter((r) => r.status === 'rejected');
+      expect(refused.length).toBeGreaterThan(0);
+      for (const r of refused) expect(r.reason).toBeInstanceOf(PasswordQueueFullError);
+    });
+
+    it('signup answers a constant 503', async () => {
+      vi.spyOn(app.get(PasswordService), 'hash').mockImplementation(full);
+      const res = await signup(newEmail());
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual(BUSY);
+    });
+
+    it.each(['/auth/login', '/auth/login-cookie'])('%s answers the same 503, known user or not', async (path) => {
+      const { email } = await newSession();
+      const passwords = app.get(PasswordService);
+      vi.spyOn(passwords, 'verifyAndRehash').mockImplementation(full);
+      vi.spyOn(passwords, 'verifyDummy').mockImplementation(full);
+      for (const who of [email, newEmail()]) {
+        const res = await http.post(path).send({ email: who, password: PASSWORD });
+        expect(res.status).toBe(503);
+        expect(res.body).toEqual(BUSY);
+        expect(res.headers['set-cookie']).toBeUndefined();
+      }
     });
   });
 

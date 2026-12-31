@@ -36,6 +36,8 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
   constructor(private readonly pool: Pool) {}
 
   async save(record: RefreshTokenRecord): Promise<void> {
+    // Postgres sorts NaN above every number: such a token would never expire.
+    if (!Number.isFinite(record.expiresAt)) throw new Error('expiresAt must be a finite number');
     // Re-saving an existing hash must not reset its consumed state. A revoked family stores the row
     // too: it consumes as invalid (see consume).
     await this.pool.query(

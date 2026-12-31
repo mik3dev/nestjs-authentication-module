@@ -47,8 +47,8 @@ export function parsePhc(s: unknown, limits: PhcLimits): PhcHash | undefined {
     const salt = decodeCanonical(match[5] as string, 8, 64);
     const tag = decodeCanonical(match[6] as string, 16, 64);
     if (!salt || !tag) return undefined;
-    const pv = match[4];
-    return pv === undefined ? { m, t, p, salt, tag } : { m, t, p, pv, salt, tag };
+    // `pv` is always an own property, so a polluted Object.prototype.pv is never read instead.
+    return { m, t, p, pv: match[4], salt, tag };
   } catch {
     return undefined;
   }

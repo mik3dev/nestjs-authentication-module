@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { findUnknownOption, quoteOption } from '../unknown-options';
+import { findUnknownOption, isOptionsObject, quoteOption } from '../unknown-options';
 import type { ConsumeResult, SessionData } from './refresh-token-store';
 
 /** What the app knows about a login when it calls `issueSession`. */
@@ -141,8 +141,12 @@ const MAX_CLAIMS_BYTES = 4096;
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
+/** `Array.from`, since `every` skips holes. */
+const isStringList = (value: unknown[]): value is string[] =>
+  Array.from(value).every(isNonEmptyString);
+
 const isNonEmptyStringArray = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
+  Array.isArray(value) && value.length > 0 && isStringList(value);
 
 /** Throws `Error('invalid session subject')` unless `subject` is a non-empty string. */
 export function assertSubject(subject: unknown): asserts subject is string {
@@ -171,6 +175,9 @@ export function toAccessTokenData(
   nowMs: number,
 ): AccessTokenData {
   assertSubject(subject);
+  if (opts !== undefined && !isOptionsObject(opts)) {
+    throw new Error('session options must be an object');
+  }
   const unknown = findUnknownOption(opts ?? {}, SESSION_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown session option${quoteOption(unknown)}`);
   const { amr, authTimeSec, scope, roles, claims } = opts ?? {};
@@ -179,7 +186,7 @@ export function toAccessTokenData(
     throw new Error('invalid authTimeSec');
   }
   const normalizedScope = scope === undefined ? undefined : normalizeScope(scope);
-  if (roles !== undefined && !(Array.isArray(roles) && roles.every(isNonEmptyString))) {
+  if (roles !== undefined && !(Array.isArray(roles) && isStringList(roles))) {
     throw new Error('invalid roles');
   }
   const data: AccessTokenData = {
@@ -261,11 +268,11 @@ function assertJsonValue(value: unknown, depth: number): void {
 
 /**
  * Own enumerable keys into a fresh object, minus reserved names and `__proto__`. Accepts any
- * non-null object: a store may hydrate claims into a class instance.
+ * object: a store may hydrate claims into a class instance, or give `null` for none.
  */
 function filterClaims(claims: unknown): Record<string, unknown> {
-  if (claims === undefined) return {};
-  if (typeof claims !== 'object' || claims === null) throw new Error('invalid claims');
+  if (claims === undefined || claims === null) return {};
+  if (typeof claims !== 'object') throw new Error('invalid claims');
   const copy: Record<string, unknown> = {};
   for (const name of Object.keys(claims)) {
     if (name === '__proto__' || RESERVED_CLAIMS.has(name)) continue;
@@ -286,21 +293,23 @@ function isPlainPrototype(value: object): boolean {
 export function accessTokenClaims(session: AccessTokenData): Record<string, unknown> {
   // Re-filtered: the session may come back from an external store (and after consume, so
   // do not reject a non-plain object here: that would burn the token).
-  const claims: Record<string, unknown> = {
+  return {
     ...filterClaims(session.claims),
     sub: session.subject,
     amr: session.amr,
     auth_time: session.authTimeSec,
     client_id: session.clientId ?? undefined,
     sid: session.loginId ?? undefined,
+    scope: session.scope ?? undefined,
+    roles: session.roles ?? undefined,
   };
-  if (session.scope !== undefined) claims.scope = session.scope;
-  if (session.roles !== undefined) claims.roles = session.roles;
-  return claims;
 }
 
 /** The client named by the caller. A mistyped option is a programmer error, not a mismatch. */
 export function presentedClient(options: ClientCheckOptions | undefined): unknown {
+  if (options !== undefined && !isOptionsObject(options)) {
+    throw new Error('client options must be an object');
+  }
   const unknown = findUnknownOption(options ?? {}, CLIENT_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown client option${quoteOption(unknown)}`);
   return options?.clientId;

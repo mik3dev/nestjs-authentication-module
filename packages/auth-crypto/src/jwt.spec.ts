@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
-import { decodeProtectedHeader, SignJWT } from 'jose';
+import { CompactSign, decodeProtectedHeader, SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { SIGNING_ALGORITHMS, type SigningAlgorithm } from './algorithms';
 import { KeyError, KeysUnavailableError, TokenError } from './errors';
@@ -108,10 +108,38 @@ describe('signJwt', () => {
         { issuer: ISS, audience: AUD, expiresIn, issuedAt: 1_000_000_000 },
       );
       await expect(run).rejects.toThrow(
-        new Error('expiresIn must be whole seconds when issuedAt is set'),
+        new KeyError('expiresIn must be whole seconds when issuedAt is set'),
       );
     },
   );
+
+  it.each([
+    ...[0, -0, -1, -300, 0.4, Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY],
+    ...['-5m', '- 5m', '5m ago', '5 minutes AGO', '0s', '0m', '+0.0h', '0.4s', '0.001m', '', 'soon'],
+    ...[null, {}],
+  ])('signJwt: refuses expiresIn %j, which gives no lifetime', async expiresIn => {
+    const key = await keyFor('Ed25519');
+    await expect(sign(key, { sub: 'u1' }, expiresIn as never)).rejects.toThrow(
+      new KeyError('expiresIn must be a positive number of seconds or timespan'),
+    );
+  });
+
+  it.each([
+    [1, 1],
+    [0.6, 1],
+    ['1s', 1],
+    ['0.5m', 30],
+    ['+ 2 hours', 7200],
+    ['3 Days from now', 259_200],
+    ['1w', 604_800],
+    ['1 yr', 31_557_600],
+  ])('signJwt: still takes expiresIn %j', async (expiresIn, seconds) => {
+    const key = await keyFor('Ed25519');
+    const token = await sign(key, { sub: 'u1' }, expiresIn);
+    const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    // jose reads the clock once for iat and once for exp.
+    expect([seconds, seconds + 1]).toContain(p.exp - p.iat);
+  });
 
   it('signJwt: refuses a key without privateKey', async () => {
     const key = await importKey({ publicKey: ed25519Pem().publicKey });
@@ -141,6 +169,64 @@ describe('verifyJwt', () => {
     await expect(verifyJwt(noExp, resolver, opts(key))).rejects.toBeInstanceOf(TokenError);
     const ok = await rawToken(key, { sub: 'u1' }, jwt => base(jwt).setExpirationTime('1m'));
     await expect(verifyJwt(ok, resolver, opts(key))).resolves.toBeDefined();
+  });
+
+  it.each([[''], [null], [0], [7], [true], [['admin']], [{ $ne: null }]])(
+    'verifyJwt: rejects a sub of %j',
+    async sub => {
+      const key = await keyFor('Ed25519');
+      const err = await verifyJwt(
+        await sign(key, { sub }),
+        localKeyResolver([key]),
+        opts(key),
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TokenError);
+      // The same shape jose gives for a claim of the wrong type.
+      expect((err as TokenError).cause).toEqual({
+        name: 'JWTClaimValidationFailed',
+        code: 'ERR_JWT_CLAIM_VALIDATION_FAILED',
+        claim: 'sub',
+        reason: 'invalid',
+      });
+    },
+  );
+
+  // JSON.parse reads 1e999 as Infinity: a token that never expires. JSON.stringify cannot write it.
+  it('verifyJwt: rejects an exp that is not finite', async () => {
+    const key = await keyFor('Ed25519');
+    const signed = (exp: string) =>
+      new CompactSign(Buffer.from(`{"sub":"u1","iss":"${ISS}","aud":"${AUD}","exp":${exp}}`))
+        .setProtectedHeader({ alg: key.alg, kid: key.kid })
+        .sign(key.privateKey!);
+    const verify = async (exp: string) =>
+      verifyJwt(await signed(exp), localKeyResolver([key]), opts(key));
+    await expect(verify('9999999999')).resolves.toMatchObject({ sub: 'u1' });
+    const err = await verify('1e999').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenError);
+    expect((err as TokenError).cause).toEqual({
+      name: 'JWTClaimValidationFailed',
+      code: 'ERR_JWT_CLAIM_VALIDATION_FAILED',
+      claim: 'exp',
+      reason: 'invalid',
+    });
+  });
+
+  it('verifyJwt: checks the type of sub after the signature, the claims and typ', async () => {
+    const key = await keyFor('Ed25519');
+    const other = await keyFor('Ed25519');
+    const causeOf = async (token: string, options: VerifyOptions) => {
+      const err = await verifyJwt(token, localKeyResolver([key]), options).catch((e: unknown) => e);
+      return (err as TokenError).cause;
+    };
+    const token = await sign(key, { sub: '' });
+    const forged = await sign({ ...other, kid: key.kid }, { sub: '' });
+    expect(await causeOf(forged, opts(key))).toMatchObject({
+      name: 'JWSSignatureVerificationFailed',
+    });
+    expect(await causeOf(token, opts(key, { issuer: 'other' }))).toMatchObject({ claim: 'iss' });
+    expect(await causeOf(token, opts(key, { typ: { values: ['at+jwt'] } }))).toEqual({
+      name: 'TypMismatch',
+    });
   });
 
   it('verifyJwt: rejects wrong iss, wrong aud, expired, nbf in the future; clockToleranceSec widens the window', async () => {
@@ -186,6 +272,15 @@ describe('unknown token options', () => {
     await expect(verifyJwt(token, localKeyResolver([key]), options)).rejects.toThrow(
       new KeyError('unknown option "type"'),
     );
+  });
+
+  it.each([[null], [undefined], ['x'], [[]]])('refuses options of %j', async options => {
+    const key = await keyFor('Ed25519');
+    const error = new KeyError('options must be an object');
+    await expect(signJwt(key, { sub: 'u1' }, options as never)).rejects.toThrow(error);
+    await expect(
+      verifyJwt(await sign(key), localKeyResolver([key]), options as never),
+    ).rejects.toThrow(error);
   });
 
   it('signJwt refuses a mistyped option', async () => {
@@ -260,6 +355,37 @@ describe('verifyJwt expected claims', () => {
     await expect(
       verifyJwt(await sign(key), resolver, opts(key, { audience })),
     ).rejects.toBeInstanceOf(TokenError);
+  });
+
+  it.each(
+    [undefined, null, 'Ed25519', {}, [], [undefined], ['HS256'], ['Ed25519', 'none']]
+      .concat([Object.assign([], { 1: 'Ed25519' })])
+      .map(v => [v]),
+  )('refuses algorithms %j', async algorithms => {
+    await expect(verifyWith({ algorithms })).rejects.toThrow(
+      new KeyError('algorithms must be a non-empty list of allowed signing algorithms'),
+    );
+  });
+
+  it.each([[[undefined]], [['at+jwt', 1]], [Object.assign([], { 1: 'JWT' })]])(
+    'refuses typ values %j',
+    async values => {
+      await expect(verifyWith({ typ: { values, allowMissing: true } })).rejects.toThrow(
+        new KeyError("typ must be a rule with a list of values, or 'any'"),
+      );
+    },
+  );
+
+  it('checks the typ rule it validated, even if it changes while the key is resolved', async () => {
+    const key = await keyFor('Ed25519');
+    const typ = { values: ['at+jwt'] };
+    const resolver = async () => {
+      typ.values.push('JWT');
+      return key.publicKey;
+    };
+    await expect(verifyJwt(await sign(key), resolver, opts(key, { typ }))).rejects.toBeInstanceOf(
+      TokenError,
+    );
   });
 
   it.each([null, false, '', 'at+jwt', {}, { values: 'at+jwt' }])(
@@ -466,6 +592,24 @@ describe('resolvers', () => {
     }
     expect(calls).toBe(0);
   });
+
+  it.each([[123], [null], [{ $ne: null }], [['k1']]])(
+    'a non-string kid (%j) is a TokenError and never reaches the resolver',
+    async kid => {
+      const key = await keyFor('Ed25519');
+      const token = await new SignJWT({ sub: 'u1' })
+        .setProtectedHeader({ alg: key.alg, kid } as never)
+        .sign(key.privateKey!);
+      let calls = 0;
+      const resolver = async (header: { kid?: string }) => {
+        calls += 1;
+        header.kid?.trim(); // what a resolver that trusts the type may do
+        return key.publicKey;
+      };
+      await expect(verifyJwt(token, resolver, opts(key))).rejects.toBeInstanceOf(TokenError);
+      expect(calls).toBe(0);
+    },
+  );
 
   it('a resolver TokenError keeps its own cause name', async () => {
     const key = await keyFor('Ed25519');

@@ -10,7 +10,7 @@ export interface BreachChecker {
 
 /** Options for `hibpBreachChecker`. Unknown keys are rejected. */
 export interface HibpOptions {
-  /** Default 2000; positive integer. Covers the whole request including the body. */
+  /** Default 2000; 1 to 2147483647. Covers the whole request including the body. */
   timeoutMs?: number;
   /** Default false (fail-open). When true, failures reject with `Error('breach check failed')`. */
   failClosed?: boolean;
@@ -26,6 +26,8 @@ const OPTIONS_ERROR = 'invalid breach checker options';
 const FAILED_ERROR = 'breach check failed';
 const RANGE_URL = 'https://api.pwnedpasswords.com/range/';
 const MAX_BODY_BYTES = 1024 * 1024;
+/** Longest delay setTimeout takes: a longer one fires after 1 ms, and every check would time out. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const PREFIX_LEN = 5;
 const SUFFIX_RE = /^[0-9A-F]{35}$/;
 const COUNT_RE = /^[0-9]{1,15}$/;
@@ -75,9 +77,13 @@ async function readCapped(response: Response): Promise<string> {
   }
 }
 
-/** Returns the highest count recorded for `suffix`; 0 when absent. Throws on any malformed line. */
+/**
+ * Returns the highest count recorded for `suffix`; 0 when absent. Throws on any malformed line, and on
+ * a body without lines: every prefix has entries, so an empty one is not an answer.
+ */
 function countFor(body: string, suffix: string): number {
   let found = 0;
+  let lines = 0;
   for (const raw of body.split('\n')) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (line === '') continue;
@@ -85,8 +91,10 @@ function countFor(body: string, suffix: string): number {
     const lineSuffix = sep === -1 ? '' : line.slice(0, sep).toUpperCase();
     const count = sep === -1 ? '' : line.slice(sep + 1);
     if (!SUFFIX_RE.test(lineSuffix) || !COUNT_RE.test(count)) throw failed('malformed response');
+    lines++;
     if (lineSuffix === suffix) found = Math.max(found, Number(count));
   }
+  if (lines === 0) throw failed('empty body');
   return found;
 }
 
@@ -115,6 +123,7 @@ export function hibpBreachChecker(options?: HibpOptions): BreachChecker {
   if (typeof o !== 'object' || o === null || isArray(o, fail)) return fail();
   const raw = readOwnOptions(o, OPTION_KEYS, fail);
   const timeoutMs = positiveInt(raw.timeoutMs, 2000);
+  if (timeoutMs > MAX_TIMEOUT_MS) return fail();
   const minCount = positiveInt(raw.minCount, 1);
   if (raw.failClosed !== undefined && typeof raw.failClosed !== 'boolean') return fail();
   if (raw.onError !== undefined && typeof raw.onError !== 'function') return fail();

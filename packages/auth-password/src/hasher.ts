@@ -186,9 +186,13 @@ function pepperCopy(secret: unknown): Buffer {
   }
 }
 
-function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: Pepper } {
+function resolvePeppers(input: unknown): {
+  map: Map<string, Pepper>;
+  current: Pepper | undefined;
+} {
   const map = new Map<string, Pepper>();
-  if (input === undefined) return { map };
+  // `current` is always an own property, so a polluted Object.prototype.current is never read instead.
+  if (input === undefined) return { map, current: undefined };
   // Array.from visits holes (as undefined), so a sparse array fails like any bad entry. The copy
   // is taken first so a throwing Proxy trap or index getter gives the constant message.
   let entries: unknown[];
@@ -199,6 +203,8 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
     // about it is caught by the check on the copy below.
     if ((input as unknown[]).length > MAX_PEPPERS) return fail();
     entries = Array.from(input as unknown[]);
+    // A hole reads through to a polluted Object.prototype[0]: every entry has to be an own one.
+    if (!entries.every((_, i) => Object.hasOwn(input, i))) return fail();
   } catch {
     return fail();
   }
@@ -209,7 +215,7 @@ function resolvePeppers(input: unknown): { map: Map<string, Pepper>; current?: P
     if (map.has(p.id)) fail();
     map.set(p.id, Object.freeze({ id: p.id, secret: p.secret }));
   }
-  if (resolved.length === 0) return { map };
+  if (resolved.length === 0) return { map, current: undefined };
   // A plain loop, not .filter: species / Array.prototype.constructor pollution cannot fake the count.
   let explicit = 0;
   let currentId: string | undefined;
@@ -251,9 +257,13 @@ function resolveOptions(options: unknown): ResolvedOptions {
   const memoryKiB = intOption(o.memoryKiB, 19456, 19456, 1048576);
   const passes = intOption(o.passes, 2, 2, 64);
   const parallelism = intOption(o.parallelism, 1, 1, 16);
+  // An own variable only: process.env inherits from Object.prototype.
+  const threadpoolSize = Object.hasOwn(process.env, 'UV_THREADPOOL_SIZE')
+    ? process.env.UV_THREADPOOL_SIZE
+    : undefined;
   const maxConcurrency = intOption(
     o.maxConcurrency,
-    defaultConcurrency(os.availableParallelism(), process.env.UV_THREADPOOL_SIZE),
+    defaultConcurrency(os.availableParallelism(), threadpoolSize),
     1,
     MAX_CONCURRENCY,
   );
@@ -333,8 +343,8 @@ export function createPasswordHasher(options?: PasswordHasherOptions): PasswordH
       const salt = crypto.randomBytes(SALT_BYTES);
       const message = currentMessage(cfg, normalized);
       const tag = await argon2(message, salt, cfg.memoryKiB, cfg.passes, cfg.parallelism, TAG_BYTES);
-      const base = { m: cfg.memoryKiB, t: cfg.passes, p: cfg.parallelism, salt, tag };
-      return formatPhc(cfg.current ? { ...base, pv: cfg.current.id } : base);
+      const { memoryKiB: m, passes: t, parallelism: p } = cfg;
+      return formatPhc({ m, t, p, pv: cfg.current?.id, salt, tag });
     },
 
     async verify(hash: string, password: string): Promise<boolean> {

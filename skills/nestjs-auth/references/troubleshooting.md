@@ -59,11 +59,19 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `alg is not an allowed signing algorithm` | `alg` outside the allow-list | Use an allow-listed `alg` |
 | `key does not match alg <alg>` | `alg` set but the key is another type or curve | Fix `alg` or omit it (inferred) |
 | `RSA modulus is <n> bits; at least 2048 required` | RSA < 2048 | Generate RSA 3072+ (or switch to Ed25519) |
+| `RSA public exponent must be odd and at least 65537` | Weak RSA exponent | Make a new key with 65537 |
+| `use of the <field> JWK must be sig` | An encryption key as a signing key | Use a signing key |
+| `key_ops of the <field> JWK must include <sign or verify>` | The JWK is for another operation | Use a signing key |
+| `alg of the <field> JWK does not match alg <alg>` | The `alg` option and the JWK disagree | Correct the wrong one, or use a signing key |
+| `alg of the <field> JWK is not <alg>, the default for this key; set the alg option, or remove alg from the JWK` | No `alg` option and a JWK of another algorithm, usually PS256 | New key: set `alg`. Key that already signs RS256: remove `alg` from the JWK. To move to PS256: clients first, then a new key published as `next` |
 | `status must be one of next, active, retiring` | Typo in `status` | Use one of the three |
 | `unknown key field "<name>"` | Mistyped field in an entry of `keys` | Only `privateKey`, `publicKey`, `kid`, `alg`, `status` |
 | `unknown option "<name>"` | Mistyped option of `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` or `verifyJwt` | Fix the name |
 | `issuer must be a non-empty string` or `audience must be a non-empty string or a non-empty list of them` | `verifyJwt` called with a missing or empty value, often an environment variable that is not set | Set it: nothing was verified |
 | `typ must be a rule with a list of values, or 'any'` | `verifyJwt` called without `typ`, or with one that is not `{ values: [...] }` | Pass `{ values: ['at+jwt'] }` for access tokens, `{ values: ['JWT'] }` for ID tokens |
+| `algorithms must be a non-empty list of allowed signing algorithms` | `algorithms` missing, empty or with an unknown value in `verifyJwt` or `RemoteJwks` | List allowed algorithms |
+| `options must be an object` or `key fields must be an object` | A list, a string or `null` in place of the options of an auth-crypto call | Pass an object |
+| `expiresIn must be a positive number of seconds or timespan` | `signJwt` with a lifetime that is zero, negative or in the past | Use a positive value |
 | `clockToleranceSec must be a non-negative number of seconds` | `verifyJwt` called with a string (an environment variable) or a negative number | Convert it to a number |
 | `either privateKey or publicKey is required` | Empty `KeyInput` | Give one |
 | `privateKey does not match publicKey` | Mismatched pair in one entry | Fix the pair, or pass only `privateKey` |
@@ -102,9 +110,11 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `@UseClientAuth() and @UseIssuerAuth() cannot be combined` | Both markers on one route / class chain | Keep one |
 | `<decorator> can only decorate methods or classes` | Auth decorator on a getter, setter, property or parameter | Move it to the method or class |
 | `<Roles/Scopes/RequireAmr> needs at least one non-empty string` | Decorator with no values, an empty value, or a scope with whitespace | Pass values |
-| `invalid allowed origin` | `allowedOrigins` entry not a canonical http(s) origin (path, trailing slash, wildcard, default port) | Use `new URL(o).origin` form, e.g. `https://app.example.com` |
+| `@Scopes() can be applied only once to a method or a class: put every value in one @Scopes() (all of them are needed)` (also `@Roles()`, `@RequireAmr()`: `any one of them is enough`) | The same decorator twice, maybe inside `applyDecorators` | One decorator with every value |
+| `invalid allowed origin` | `allowedOrigins` entry not a canonical http(s) origin (path, trailing slash, wildcard, default port), or a list with holes or not an array | Use `new URL(o).origin` form, e.g. `https://app.example.com` |
 | `unknown cookie option "<name>"` | Mistyped option of `fromCookie` | Only `allowedOrigins` and `csrf` |
 | `unknown CSRF option "<name>"` | Mistyped option of `CsrfGuard` | Only `allowedOrigins` |
+| `invalid cookie options` / `invalid CSRF options` | Options of `fromCookie` / `CsrfGuard` are not an object, e.g. the array of origins itself | `{ allowedOrigins: [...] }` |
 | `invalid cookie name` | Cookie name outside RFC 6265 token chars | Use a plain name such as `__Host-access_token` |
 
 ## 6. Runtime errors
@@ -112,6 +122,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | Message | Cause | Fix |
 |---|---|---|
 | `unknown session option "<name>"` | Mistyped option of `issueSession` (`role` for `roles`), or an object spread into it | Only `amr`, `authTimeSec`, `scope`, `roles`, `clientId`, `audience`, `loginId`, `claims`; anything else goes inside `claims` |
+| `session options must be an object` / `client options must be an object` | A list, a string or `null` as the options of `issueSession`, `issueAccessToken`, `refreshSession` or `revokeSession` | Pass an object, such as `{ clientId }` |
 | `unknown client option "<name>"` | Mistyped option of `refreshSession` / `revokeSession` | Only `{ clientId }` |
 | `invalid clientId`, `invalid audience`, `invalid loginId` | Not a non-empty string (`audience` takes one value, not a list) | Pass a string, or leave the option out |
 | `claim "<name>" is reserved` (`: use the <option> option`) | A name that only the service sets is in `claims`, often from spreading a user object | Use the option it names, or pick the fields for `claims` one by one |
@@ -124,8 +135,8 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `revocationStore is not configured` | `revokeAccessToken` without `revocationStore` | Configure the store (issuer and resource servers) or drop the call |
 | `payload must have jti and exp` | `revokeAccessToken` got an object without `jti` / finite `exp`: not the verified payload, or a `validateUser` result that dropped them | Pass the verified payload; a mapping `validateUser` must return `{ ...payload, ... }` |
 | `validateUser must return an object, true, or a falsy value` | `validateUser` returned something else (a number, string, array, `0`, `''`): 500 | Return an object, `true` (keep payload), or `null` / `undefined` / `false` (401) |
-| `expiresAt must be a finite number` | `MemoryTokenRevocationStore.revoke` with a bad time | Pass epoch ms |
-| `Error generating JWKS: <error>` (error log, 500) | The key store threw while serving the JWKS | Fix the key store |
+| `expiresAt must be a finite number` | `MemoryTokenRevocationStore.revoke` or `MemoryRefreshTokenStore.save` with a bad time | Pass epoch ms |
+| `Error generating JWKS: <error>` (error log, 500) | The key store threw, or returned no keys, while serving the JWKS | Fix the key store |
 
 ## 7. Runtime warnings
 
@@ -134,7 +145,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 | `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
 | `Refresh refused: client mismatch` | `refreshSession` was called with a client that is not the one of the session, or without it. 401; the session stays alive | Pass the `clientId` given to `issueSession`. If it already is, someone presents tokens of another client |
 | `Auth event listener failed` | `onAuthEvent` threw or rejected; the login or refresh was not affected, that event is lost | Catch and log inside the listener to see the error |
-| `Revocation check failed` | `revocationStore.isRevoked` threw; requests are 503 | Fix the store's availability |
+| `Revocation check failed` | `revocationStore.isRevoked` threw, or did not answer `true` or `false`; requests are 503 | Fix the store's availability, and make `isRevoked` return a boolean |
 | `Key resolution failed` | The key store threw during verification; requests are 503 | Fix / cache the custom `KeyStore` |
 | `JWKS refresh failed: <reason>` | A resource server's JWKS fetch failed (cold start too); cached keys stay in use, else 503 | See reasons below |
 
@@ -142,7 +153,8 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 `JWKS request returned HTTP <status>` (wrong URL or path, global prefix), `JWKS response has no body`,
 `JWKS response exceeds the size limit` (> 64 KiB), `JWKS response could not be read`,
 `JWKS response is not JSON`, `JWKS response has no keys array`, `JWKS has no usable keys` (keys
-without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for such providers),
+without `alg` / `kid`, wrong `use`, outside `algorithms`, or a weak RSA exponent: use local `keys` for
+such providers; a weak RSA key is refused there too),
 `ML-DSA-65 key skipped: requires Node >= 24.7.0` (upgrade Node).
 
 ## 8. Password and envelope errors
@@ -154,12 +166,12 @@ without `alg` / `kid`, wrong `use`, outside `algorithms`: use local `keys` for s
 | `invalid password module options` | Unknown top-level key (only `hasher`, `policy`, `breachCheck`), unknown key next to `useFactory`, or non-boolean `zeroSecrets` | Fix the keys |
 | `invalid password hasher options` | Unknown key, out-of-range cost, bad pepper (< 32 bytes, all zero, bad id, no / two `current`), or a pepper zeroed before the hasher copied it | Fix the option; do not `fill(0)` the pepper in the factory |
 | `invalid password policy options` | Unknown key, `maxLength` outside 64-1024 or below `minLength` | Fix the policy |
-| `invalid breach checker options` | Unknown key or wrong type in `breachCheck` | Fix the options |
+| `invalid breach checker options` | Unknown key, wrong type or `timeoutMs` over 2147483647 in `breachCheck` | Fix the options |
 | `invalid password generator options` | Bad `length`, `alphabet`, `words` or `separator`; also an `alphabet` with symbols that NFKC changes, alone or next to each other (combining accents) | Use the documented bounds; use composed letters (`é`), not a letter plus an accent |
 | `invalid password service` | `PasswordService` built without the module (listed in a feature module's `providers`) | Remove it from `providers`; inject the one `PasswordModule` provides |
 | `password hash queue is full` (`PasswordQueueFullError`) | `hasher.maxQueue` calls already wait: too many logins at once, or the limit is too low | Answer 503 with an interceptor, not 401; check the throttler (passwords.md section 7) |
 | `invalid password` | `hash()` of an empty, lone-surrogate or > 1024-byte password | Run `check()` first |
-| `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`) | Retry later, or accept fail-open |
+| `breach check failed` | HIBP failure with `failClosed: true` (`breach check failed: <reason>` goes to `onError`), or a `breachChecker` of your own that did not answer `true` or `false` | HIBP: retry later, or accept fail-open. Your own: return a boolean |
 | `invalid envelope options` | Bad KEK list (size, id, mode, no / two `current`, all-zero or zeroed key, both `secretKey` and `publicKey`, invalid X-Wing public key), unknown key, or non-boolean `zeroSecrets` | Fix the KEKs; do not `fill(0)` them in the factory |
 | `envelope open failed` | Wrong context, tampered or truncated value, unknown / seal-only kid, removed KEK | Check the context string and that the value's KEK is still in `keks` |
 | `envelope context must be 1-256 printable ASCII characters` | Bad `seal` context | Use ASCII like `data:users.totp:42` |
@@ -184,7 +196,7 @@ was refused; without it no token was found, so start at 1 and 2):
 9. Refresh: every refresh failure is 401; look for `Refresh token reuse detected`.
 
 403: a `@Roles` / `@Scopes` / `@RequireAmr` requirement failed (claims are frozen at login: re-login
-after a role change), or the CSRF check refused a cookie-borne token on an unsafe method (check
+after a role change), or the CSRF check refused a cookie-borne token on an unsafe method or a GraphQL mutation (check
 `Origin` against `allowedOrigins`).
 
 503 from a guard: the token was not checked, because the keys or the denylist could not be read. The log

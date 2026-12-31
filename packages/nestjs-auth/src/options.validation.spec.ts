@@ -50,7 +50,8 @@ describe('assertAuthModuleOptions', () => {
     );
   });
 
-  it.each([[[]], ['pem'], [{}], [[null]], [['pem']]])(
+  // eslint-disable-next-line no-sparse-arrays
+  it.each([[[]], ['pem'], [{}], [[null]], [['pem']], [[, { privateKey: 'pem' }]]])(
     'issuer: keys must be a non-empty array of key objects (%j)',
     keys => {
       expect(() => assertAuthModuleOptions({ ...server, keys })).toThrow('keys');
@@ -170,6 +171,8 @@ describe('assertAuthClientModuleOptions', () => {
     ['EdDSA', ['Ed25519', 'EdDSA']],
     ['none', ['none']],
     ['not an array', 'RS256'],
+    // eslint-disable-next-line no-sparse-arrays
+    ['a hole', ['Ed25519', , 'ES256']],
   ])(
     'client: algorithms must be a non-empty subset of SIGNING_ALGORITHMS (%s)',
     (_, algorithms) => {

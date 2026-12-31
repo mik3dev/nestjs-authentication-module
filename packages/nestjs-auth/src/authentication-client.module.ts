@@ -23,6 +23,7 @@ import { TokenVerifier } from './verification/token-verifier';
 import {
   assertSingleGlobalGuard,
   assertSingleRegistration,
+  distinctRegistration,
   warnCookieWithoutOrigins,
 } from './single-registration';
 import { nestCoreMajor, warnUnguardedGateways } from './boot-warnings';
@@ -39,7 +40,8 @@ async function importPublicKeys(inputs: KeyInput[], logger: Logger): Promise<Man
 
 async function createClientVerifier(o: AuthClientModuleOptions): Promise<TokenVerifier> {
   const logger = new Logger(AuthenticationClientModule.name);
-  const algorithms = o.algorithms ?? SIGNING_ALGORITHMS;
+  // A copy: a later change of the app's list must not change what is accepted.
+  const algorithms = [...(o.algorithms ?? SIGNING_ALGORITHMS)];
   let resolver: KeyResolver;
   if (o.jwksUrl !== undefined) {
     resolver = new RemoteJwks(o.jwksUrl, {
@@ -134,7 +136,7 @@ export class AuthenticationClientModule implements OnModuleInit {
     optionsProvider: Provider,
     imports: NonNullable<AuthClientModuleAsyncOptions['imports']>,
   ): DynamicModule {
-    return {
+    return distinctRegistration({
       module: AuthenticationClientModule,
       // Global, like the Passport strategies it replaces: the guard works in any feature module.
       global: true,
@@ -176,6 +178,6 @@ export class AuthenticationClientModule implements OnModuleInit {
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
       exports: [JwtClientAuthGuard, CLIENT_TOKEN_VERIFIER, CLIENT_GUARD_CONFIG],
-    };
+    });
   }
 }

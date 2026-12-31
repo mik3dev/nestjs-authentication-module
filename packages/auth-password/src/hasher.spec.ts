@@ -294,6 +294,45 @@ describe('options', () => {
     }
   });
 
+  it('a polluted pv or current changes nothing in a hasher without peppers', async () => {
+    const hasher = createPasswordHasher();
+    const before = await hasher.hash(PW);
+    const migrating = createPasswordHasher({
+      peppers: [{ id: 'p1', secret: secret(1) }],
+      allowUnpepperedHashes: true,
+    });
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.pv = 'p1';
+    proto.current = { id: 'evil', secret: secret(3) };
+    try {
+      const h = await hasher.hash(PW);
+      expect(h).not.toContain('pv=');
+      expect(await hasher.verify(before, PW)).toBe(true);
+      expect(hasher.needsRehash(before)).toBe(false);
+      expect(await createPasswordHasher().hash(PW)).not.toContain('pv=');
+      expect(await createPasswordHasher({ peppers: [] }).hash(PW)).not.toContain('pv=');
+      expect(await migrating.verify(before, PW)).toBe(true);
+      expect(migrating.needsRehash(before)).toBe(true);
+    } finally {
+      delete proto.pv;
+      delete proto.current;
+    }
+  });
+
+  it('a hole in peppers is refused even when Object.prototype has that index', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto['0'] = { id: 'evil', secret: secret(3), current: true };
+    let error: unknown;
+    try {
+      createPasswordHasher({ peppers: new Array(1) as never });
+    } catch (e) {
+      error = e;
+    } finally {
+      delete proto['0'];
+    }
+    expect((error as Error | undefined)?.message).toBe('invalid password hasher options');
+  });
+
   it('reads pepper fields as own properties only', () => {
     const inherited = Object.assign(Object.create({ secret: secret(4) }), { id: 'p1' });
     expect(() => createPasswordHasher({ peppers: [inherited] })).toThrow(
@@ -655,6 +694,22 @@ describe('concurrency and errors', () => {
     const hasher = createPasswordHasher();
     await Promise.all(Array.from({ length: expected + 3 }, () => hasher.hash(PW)));
     expect(state.maxInFlight).toBe(expected);
+  });
+
+  it('reads UV_THREADPOOL_SIZE as an own variable of the environment', async () => {
+    const saved = process.env.UV_THREADPOOL_SIZE;
+    const proto = Object.prototype as Record<string, unknown>;
+    vi.spyOn(os, 'availableParallelism').mockReturnValue(16);
+    delete process.env.UV_THREADPOOL_SIZE;
+    proto.UV_THREADPOOL_SIZE = '1024';
+    try {
+      const hasher = createPasswordHasher();
+      await Promise.all(Array.from({ length: 8 }, () => hasher.hash(PW)));
+    } finally {
+      delete proto.UV_THREADPOOL_SIZE;
+      if (saved !== undefined) process.env.UV_THREADPOOL_SIZE = saved;
+    }
+    expect(state.maxInFlight).toBe(3);
   });
 
   it('caps in-flight argon2 calls at maxConcurrency', async () => {

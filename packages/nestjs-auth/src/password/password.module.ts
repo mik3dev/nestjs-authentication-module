@@ -7,7 +7,7 @@ import {
   type Provider,
 } from '@nestjs/common';
 import { ModulesContainer } from '@nestjs/core';
-import { assertSingleRegistration } from '../single-registration';
+import { assertSingleRegistration, distinctRegistration } from '../single-registration';
 import { awaitFactoryResult } from '../factory-result';
 import { findUnknownOption } from '../unknown-options';
 import { buildPasswordService, invalidOptions, type PasswordModuleOptions } from './options';
@@ -84,13 +84,13 @@ export class PasswordModule {
     serviceProvider: Provider,
     imports: NonNullable<PasswordModuleAsyncOptions['imports']>,
   ): DynamicModule {
-    return {
+    return distinctRegistration({
       module: PasswordModule,
       global: true,
       imports,
       // One provider: the options (pepper material) never become a container value.
       providers: [serviceProvider],
       exports: [PasswordService],
-    };
+    });
   }
 }

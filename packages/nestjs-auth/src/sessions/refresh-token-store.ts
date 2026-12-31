@@ -83,7 +83,7 @@ export interface RefreshTokenStore {
   save(record: RefreshTokenRecord): Promise<void>;
   /**
    * What `consume` would answer now, without changing anything, not even the time of last use. It is
-   * how `refreshSession` checks the client before it uses the token up. It must see
+   * how `refreshSession` checks the client and `familyExpiresAt` before it uses the token up. It must see
    * what `consume` sees (the primary, used tokens included): a token that it misses is compared only
    * after `consume`, when another client has already used it up.
    *
@@ -161,15 +161,18 @@ function keptUntil(entry: Entry): number {
  */
 export class MemoryRefreshTokenStore implements RefreshTokenStore {
   private readonly tokens = new Map<string, Entry>();
+  /** familyId -> hashes of its entries in `tokens`, so that revoking a family is not a full scan. */
+  private readonly families = new Map<string, Set<string>>();
   /**
    * familyId -> revoked until (epoch ms). Rule: the tombstone must outlive every token the family
    * can still produce. It covers the latest expiry (and familyExpiresAt) of the records known at
    * revoke time, and save() extends it for each successor that arrives later (sliding expiry).
    * A family revoked with no unconsumed record may have a successor in flight: its tombstone also
    * covers the latest consume of the family plus IN_FLIGHT_GRACE_MS (save() has no clock, so the
-   * consume time is the only one known). Only a family revoked with no known consume at all (direct
-   * store use, no records) is PENDING (Infinity) until its first save narrows it; such a tombstone
-   * for a family that never saves stays until the process ends.
+   * consume time is the only one known). Records that were never consumed have no successor, so their
+   * expiry is enough even when it has passed. Only a family revoked with no entry at all (direct
+   * store use) is PENDING (Infinity) until its first save narrows it; such a tombstone for a family
+   * that never saves stays until the process ends.
    * Limit: a successor saved more than IN_FLIGHT_GRACE_MS after its predecessor's consume, into a
    * revoked family whose tombstone has been pruned, is stored live.
    */
@@ -186,6 +189,8 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   private pruneRuns = 0;
 
   async save(record: RefreshTokenRecord): Promise<void> {
+    // NaN would never compare as expired, so the token would live for ever.
+    if (!Number.isFinite(record.expiresAt)) throw new Error('expiresAt must be a finite number');
     const until = this.revokedFamilies.get(record.familyId);
     if (until !== undefined) {
       // Revoked family (logout racing a refresh): never store a usable successor, and keep the
@@ -200,6 +205,9 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     // Re-saving an existing hash must not reset its consumed state.
     if (this.tokens.has(record.tokenHash)) return;
     this.tokens.set(record.tokenHash, structuredClone(record));
+    const hashes = this.families.get(record.familyId);
+    if (hashes === undefined) this.families.set(record.familyId, new Set([record.tokenHash]));
+    else hashes.add(record.tokenHash);
   }
 
   async find(tokenHash: string, now: number): Promise<ConsumeResult> {
@@ -258,8 +266,10 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
     let until = existing ?? Number.NEGATIVE_INFINITY;
     let hasLive = false;
     let lastConsumeAt: number | undefined;
-    for (const entry of this.tokens.values()) {
-      if (entry.familyId !== familyId) continue;
+    const hashes = this.families.get(familyId);
+    for (const hash of hashes ?? []) {
+      const entry = this.tokens.get(hash);
+      if (entry === undefined) continue;
       if (isMarker(entry)) {
         lastConsumeAt = Math.max(lastConsumeAt ?? entry.consumedAt, entry.consumedAt);
       } else if (entry.expiresAt > this.latestNow) {
@@ -268,14 +278,12 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
       }
       until = Math.max(until, entry.expiresAt, entry.familyExpiresAt ?? 0);
     }
-    // No unconsumed record means a successor may be in flight (consumed, not yet saved): its
-    // expiry is unknown, so cover the in-flight grace after the latest consume (see
-    // revokedFamilies); with no known consume, stay pending until save() narrows it.
+    // No live record means a successor may be in flight (consumed, not yet saved): its expiry is
+    // unknown, so cover the in-flight grace after the latest consume (see revokedFamilies). With no
+    // entry at all, stay pending until save() narrows it; entries that only expired need no more.
     if (existing === undefined && !hasLive) {
-      until =
-        lastConsumeAt === undefined
-          ? Number.POSITIVE_INFINITY
-          : Math.max(until, lastConsumeAt + IN_FLIGHT_GRACE_MS);
+      if (hashes === undefined) until = Number.POSITIVE_INFINITY;
+      else if (lastConsumeAt !== undefined) until = Math.max(until, lastConsumeAt + IN_FLIGHT_GRACE_MS);
     }
     this.revokedFamilies.set(familyId, until);
   }
@@ -297,7 +305,9 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
       if (keptUntil(entry) > now) keptFamilies.add(entry.familyId);
     }
     for (const [hash, entry] of this.tokens) {
-      if (!keptFamilies.has(entry.familyId)) this.tokens.delete(hash);
+      if (keptFamilies.has(entry.familyId)) continue;
+      this.tokens.delete(hash);
+      this.families.delete(entry.familyId);
     }
     // A tombstone outlives the used tokens of its family, or they would be `reused` again.
     for (const [familyId, until] of this.revokedFamilies) {

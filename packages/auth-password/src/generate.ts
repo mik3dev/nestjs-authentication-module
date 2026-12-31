@@ -46,9 +46,10 @@ const fail = (): never => {
 };
 
 function readOptions(options: unknown, allowed: ReadonlySet<PropertyKey>): Record<string, unknown> {
-  if (options === undefined) return {};
-  if (typeof options !== 'object' || options === null || isArray(options, fail)) return fail();
-  return readOwnOptions(options, allowed, fail);
+  // No early `{}`: a polluted Object.prototype.length / alphabet would be read from it.
+  const o = options === undefined ? {} : options;
+  if (typeof o !== 'object' || o === null || isArray(o, fail)) return fail();
+  return readOwnOptions(o, allowed, fail);
 }
 
 function intOption(value: unknown, fallback: number, min: number, max: number): number {
@@ -75,7 +76,8 @@ function pick<T>(items: readonly T[], count: number): T[] {
 function changesInSequence(symbols: readonly string[]): boolean {
   return symbols.some((next) => {
     if (next <= '\x7F') return false;
-    const pairs = symbols.map((s) => s + next).join('');
+    // Array.from (not .map): species / Array.prototype.constructor pollution cannot redirect it.
+    const pairs = Array.from(symbols, (s) => s + next).join('');
     return nfkc(pairs) !== pairs;
   });
 }

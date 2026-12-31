@@ -214,7 +214,8 @@ export class AppModule {}
 ## 6. Breach check (HIBP)
 
 - `breachCheck: {}` sends only the first 5 hex characters of the password's SHA-1 to the Have I Been
-  Pwned range API (k-anonymity, padded, no redirects, 1 MiB cap, 2 s timeout).
+  Pwned range API (k-anonymity, padded, no redirects, 1 MiB cap, 2 s timeout). An empty response is a
+  failure. `timeoutMs` is at most 2147483647.
 - Fail-open by default: an outage lets the password through. Pass `onError` to log it (it receives a
   generic `breach check failed: <reason>`, never the password). `failClosed: true` rejects instead,
   with `breach check failed`.

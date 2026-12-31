@@ -1,7 +1,18 @@
-import type { Logger, Type } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import type { DynamicModule, Logger, Type } from '@nestjs/common';
 import { isCookieExtractor, type TokenExtractor } from './verification/extractors';
 import type { ModulesContainer } from '@nestjs/core';
 import type { SigningAlgorithm } from '@mik3dev/auth-crypto';
+
+/**
+ * With `moduleIdGeneratorAlgorithm: 'deep-hash'` Nest identifies a dynamic module by its contents
+ * (functions by their source), so two registrations that look alike would be merged in silence
+ * before `assertSingleRegistration` could count them. A value of its own keeps them apart; one
+ * object imported twice still has one value.
+ */
+export function distinctRegistration(dynamicModule: DynamicModule): DynamicModule {
+  return Object.assign(dynamicModule, { registrationId: randomUUID() });
+}
 
 /**
  * The modules are global, so a second registration would silently give modules that import

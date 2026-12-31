@@ -13,6 +13,7 @@ Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets 
 | Dev secrets generator (KEK, sealed keys, sealed pepper) | `src/dev-secrets.ts`, `scripts/dev-secrets.ts` |
 | Signup (policy + hash), login (`verifyDummy` for unknown users, `verifyAndRehash`), `issueSession` | `src/auth/auth.service.ts` |
 | Routes: signup, login, refresh, logout, logout-all, throttled | `src/auth/auth.controller.ts` |
+| Full password queue → 503 | `src/password-busy.filter.ts` |
 | Cookie login / logout (HttpOnly access cookie, CSRF) | `src/auth/cookie.controller.ts` |
 | `@CurrentUser` | `src/auth/me.controller.ts` |
 | `@Roles`, `@Scopes`, `@RequireAmr`, `@Public` | `src/demo/demo.controller.ts` |
@@ -43,7 +44,7 @@ Nest 12 app that issues sessions with `AuthenticationModule`, seals its secrets 
 
 ## Walkthrough
 
-Auth-server on :3000, resource-api on :3001 (see the root README). Variables keep tokens out of the commands; `jq` is used to pick fields. Use a real password (the policy is length only, 8+ characters by default).
+Auth-server on :3000, resource-api on :3001 (see the root README). Variables keep tokens out of the commands; `jq` is used to pick fields. Use a real password (the policy is length only, 15+ characters by default).
 
 ```bash
 A=http://localhost:3000; R=http://localhost:3001; J='content-type: application/json'
@@ -111,6 +112,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $A/admin/users/<id>/ban -H "Aut
 - **logout-all does not kill other access tokens**: it revokes every refresh family plus the **presented** access token. Access tokens issued to the user's other sessions stay valid on both apps until their `exp` (at most `ACCESS_TTL_SEC`). After a password change because of a compromise, that window is the attacker's: keep the access TTL short, call `revokeAccessToken` for every access token you can see, or add a per-user "not before" (token version) that `validateUser` compares with `iat`.
 - **Audience**: auth-server's own API (`/admin/*`, `/auth/logout-all`, `/me`) and resource-api accept the same audience (`AUDIENCE=example-api`), on purpose: one login serves both apps and the library issues one audience per issuer. The consequence: a token sent to resource-api (or to any future resource server on that audience) also works on auth-server's admin routes for the same user, so only give that audience to servers you trust as much as the issuer. Separate trust domains need separate audiences (another issuer config, or a token exchange).
 - **CORS**: neither app enables it, which is correct for the curl / same-origin demo. If you add a SPA on `WEB_ORIGIN`, allow exactly that origin with credentials (`app.enableCors({ origin: config.webOrigin, credentials: true })`), never `origin: true` / `*` with credentials: that would let every site read `GET /me` with the cookie (GET is CSRF-exempt).
-- **Ban vs login race**: login re-reads the user after issuing the session; if a ban landed in between, the new session is revoked and the answer is 401.
+- **Ban vs login / refresh**: login and refresh re-read the user after issuing the session; if the user is banned (or gone), the new session and its access token are revoked and the answer is 401. The library knows nothing of bans, so a ban that raced a refresh, or whose `revokeAllSessions` failed, would otherwise keep refreshing. The re-read is tried twice; if both fail, the answer is a 500 and the user has to log in again, since the old refresh token is already used up.
+- **Password queue**: the hasher has a finite `maxQueue`; past it, signup and login answer a constant 503 (the password was not checked) instead of queueing without limit (`src/password-busy.filter.ts`).
 - **KEK in memory**: `EnvelopeModule` zeroes its copy of the KEK, but `config.kek` and `process.env.KEK` live as long as the process. The KEK is as exposed as the process is; production should fetch it from a KMS / secret manager and avoid env vars where it can.
 - **Postgres**: `POSTGRES_PASSWORD` comes from env (no default), `POSTGRES_PORT` is optional, the port is bound to 127.0.0.1.

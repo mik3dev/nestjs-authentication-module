@@ -106,7 +106,7 @@ RFC 7638 thumbprint of the same public key. If the issuer set an explicit `kid`,
   until a fetch works. Blocking the endpoint cannot keep a removed key valid forever.
 - Fetches time out after 5 s, the body is capped at 64 KiB, redirects are refused.
 - Keys without `kid` or `alg`, with `alg` outside `algorithms`, with `use` other than `sig`, with
-  `key_ops` lacking `verify`, with private members, or with a duplicated `kid` are skipped.
+  `key_ops` lacking `verify`, with an RSA public exponent that is even or below 65537, with private members, or with a duplicated `kid` are skipped.
 - A token's header `alg` must be in `algorithms` and equal the key's own `alg`.
 - Every failed fetch (cold start included) logs warn `JWKS refresh failed: <reason>`, at most once per
   30 s. Reasons are fixed strings, listed in troubleshooting.md. During a cold-start failure tokens get 503.
@@ -154,7 +154,7 @@ supported.
 - Access tokens are valid until `exp`. An issuer's `revokeAccessToken` reaches this service only if
   `revocationStore` here reads the same data the issuer writes (a shared Redis or SQL table). With a
   `MemoryTokenRevocationStore` here, issuer revocations are never seen.
-- The check runs on every request after the claims. A throwing store is 503 plus warn
+- The check runs on every request after the claims. A store that throws, or answers anything but a boolean, is 503 plus warn
   `Revocation check failed` (at most once per 30 s).
 - Give the resource server read-only access to the denylist; it never needs to write. The example
   shows a least-privilege Postgres role:

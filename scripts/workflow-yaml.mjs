@@ -165,19 +165,46 @@ export function jobKeys(job, key) {
   return job.filter((l) => re.test(l)).map((l) => l.trim().replace(/\s+#.*$/, '').replace(/^["']?(\w[\w-]*)["']?\s*:/, '$1:'));
 }
 
+/** Column of the line's first key, past any `- ` of a sequence entry. */
+const keyColumn = (l) => l.match(/^\s*(?:-\s+)*/)[0].length;
+
+const indentOf = (l) => l.match(/^\s*/)[0].length;
+const isBlankOrComment = (l) => /^\s*(?:#|$)/.test(l);
+
+/**
+ * The lines of the step that holds lines[at]: from its `- ` line (the dash may stand alone, or carry
+ * another key than `uses:`) up to the next line at that dash's indent or less. Null when the first
+ * line above with a smaller indent than the key is not a dash.
+ */
+function stepAround(lines, at) {
+  const column = keyColumn(lines[at]);
+  let start = at;
+  while (start >= 0 && (isBlankOrComment(lines[start]) || indentOf(lines[start]) >= column)) start -= 1;
+  if (start < 0 || !/^\s*-(?:\s|$)/.test(lines[start])) return null;
+  const dash = indentOf(lines[start]);
+  const end = lines.findIndex((l, i) => i > start && !isBlankOrComment(l) && indentOf(l) <= dash);
+  return lines.slice(start, end === -1 ? undefined : end);
+}
+
+/** True when `persist-credentials: false` is a direct input of the step's `with:`. */
+function dropsCredentials(step, column) {
+  const at = step.findIndex((l) => keyColumn(l) === column && /^(?:-\s+)?["']?with["']?:$/.test(bare(l).trim()));
+  if (at === -1) return false;
+  const rest = step.slice(at + 1).filter((l) => !isBlankOrComment(l));
+  const end = rest.findIndex((l) => indentOf(l) <= column);
+  const inputs = rest.slice(0, end === -1 ? undefined : end);
+  return inputs.some((l) => indentOf(l) === indentOf(inputs[0]) && bare(l).trim() === 'persist-credentials: false');
+}
+
 /** Violations unless every `actions/checkout` step of the job sets `persist-credentials: false`. */
 export function checkoutsWithoutCredentials(name, job) {
   const out = [];
   job.forEach((l, i) => {
-    if (!/uses["']?\s*:\s*["']?actions\/checkout@/.test(bare(l))) return;
-    const dash = l.indexOf('-');
-    const step = [];
-    for (const next of job.slice(i + 1)) {
-      if (next.trim() === '') continue;
-      if (next.match(/^\s*/)[0].length <= dash) break;
-      step.push(bare(next).trim());
+    if (!/uses["']?\s*:\s*["']?actions\/checkout@/i.test(bare(l))) return;
+    const step = stepAround(job, i);
+    if (!step || !dropsCredentials(step, keyColumn(l))) {
+      out.push(`${name} job: checkout must set persist-credentials: false`);
     }
-    if (!step.includes('persist-credentials: false')) out.push(`${name} job: checkout must set persist-credentials: false`);
   });
   return out;
 }

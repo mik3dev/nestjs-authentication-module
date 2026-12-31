@@ -240,7 +240,36 @@ describe('onAuthEvent: what is reported', () => {
     const { refreshToken } = await service.issueSession('u1', { amr: ['pwd'] });
     clock = T0 + 3_600_000 - 500; // the token is live, but less than 1 s of session is left
     await expect(service.refreshSession(refreshToken)).rejects.toThrow('Unauthorized');
+    // The client retries: the token was not used up, so this is no replay.
+    await expect(service.refreshSession(refreshToken)).rejects.toThrow('Unauthorized');
     expect(events.map(e => e.type)).toEqual(['session.issued']);
+  });
+
+  it('still reports a used token, and still ends the session, in the last second of it', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const service = await setup({ sessionMaxAge: '1h' });
+    const { refreshToken } = await service.issueSession('u1', { amr: ['pwd'], clientId: 'app-1' });
+    const app = { clientId: 'app-1' };
+    const second = await service.refreshSession(refreshToken, app);
+    clock = T0 + 3_600_000 - 500;
+    // Another client's token stays a mismatch, whatever is left.
+    await expect(service.refreshSession(second.refreshToken)).rejects.toThrow('Unauthorized');
+    await expect(service.refreshSession(refreshToken, app)).rejects.toThrow('Unauthorized');
+    await service.revokeSession(second.refreshToken, app); // already revoked: no event
+    expect(events.map(e => e.type)).toEqual([
+      'session.issued',
+      'session.refreshed',
+      'refresh.reused',
+    ]);
+  });
+
+  it('a logout in the last second of the session still ends it', async () => {
+    const service = await setup({ sessionMaxAge: '1h' });
+    const options = { amr: ['pwd'], clientId: 'app-1' };
+    const { refreshToken } = await service.issueSession('u1', options);
+    clock = T0 + 3_600_000 - 500;
+    await service.revokeSession(refreshToken, { clientId: 'app-1' });
+    expect(events.map(e => e.type)).toEqual(['session.issued', 'session.revoked']);
   });
 });
 
@@ -266,6 +295,11 @@ describe('onAuthEvent: delivery', () => {
     await service.issueSession('u1', { amr: ['pwd'] });
     await new Promise(setImmediate);
     expect(warn.mock.calls).toEqual([[FAILED], [FAILED]]);
+
+    clock = T0 - 3_600_000; // the clock stepped back: the warning does not wait for it to catch up
+    await service.issueSession('u1', { amr: ['pwd'] });
+    await new Promise(setImmediate);
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 
   it.each(failing)(

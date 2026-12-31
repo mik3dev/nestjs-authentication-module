@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemoryRefreshTokenStore, type RefreshTokenRecord } from './refresh-token-store';
 import { MemoryTokenRevocationStore } from './token-revocation-store';
 
@@ -30,6 +30,9 @@ function tombstoneCount(store: MemoryRefreshTokenStore): number {
 }
 function storedEntries(store: MemoryRefreshTokenStore): Map<string, object> {
   return (store as unknown as { tokens: Map<string, object> }).tokens;
+}
+function familyCount(store: MemoryRefreshTokenStore): number {
+  return (store as unknown as { families: Map<string, unknown> }).families.size;
 }
 function pruneRuns(store: MemoryRefreshTokenStore | MemoryTokenRevocationStore): number {
   return (store as unknown as { pruneRuns: number }).pruneRuns;
@@ -223,6 +226,60 @@ describe('MemoryRefreshTokenStore', () => {
     await store.consume('x', Number.MAX_SAFE_INTEGER);
     expect(tombstoneCount(store)).toBe(1);
   });
+
+  it.each([
+    ['revokeFamily', (store: MemoryRefreshTokenStore) => store.revokeFamily('f1')],
+    ['revokeSubject', (store: MemoryRefreshTokenStore) => store.revokeSubject('u1')],
+  ])('%s of a family that only expired leaves no tombstone for ever', async (_, revoke) => {
+    const store = new MemoryRefreshTokenStore();
+    await store.consume('x', 1000); // the next prune is not due before 1000 + PRUNE_MS
+    await store.save(record({ tokenHash: 'a', expiresAt: 5000, familyExpiresAt: 200_000 }));
+    await store.consume('x', 6000); // 'a' expired without being used, and is still stored
+    expect(storedCount(store)).toBe(1);
+    await revoke(store);
+    await store.consume('x', 199_999); // the tombstone covers the deadline of the family,
+    expect(tombstoneCount(store)).toBe(1);
+    await store.consume('x', 199_999 + PRUNE_MS); // and goes with the next prune after it
+    expect(tombstoneCount(store)).toBe(0);
+    expect(storedCount(store)).toBe(0);
+  });
+
+  it('revokes many sessions of a subject in one pass over the store', async () => {
+    const store = new MemoryRefreshTokenStore();
+    const n = 50;
+    for (let i = 0; i < n; i += 1) {
+      await store.save(record({ tokenHash: `h${i}`, familyId: `f${i}` }));
+    }
+    const scans = vi.spyOn(storedEntries(store), 'values');
+    await store.revokeSubject('u1');
+    expect(tombstoneCount(store)).toBe(n);
+    expect(scans.mock.calls.length).toBeLessThanOrEqual(1);
+    scans.mockClear();
+    await store.revokeFamily('f1');
+    expect(scans).not.toHaveBeenCalled();
+  });
+
+  it('forgets a family with its last token', async () => {
+    const store = new MemoryRefreshTokenStore();
+    await store.save(record({ tokenHash: 'a' }));
+    await store.save(record({ tokenHash: 'b', familyId: 'f2', expiresAt: 900_000 }));
+    expect(familyCount(store)).toBe(2);
+    await store.consume('x', 10_000);
+    expect(storedCount(store)).toBe(1);
+    expect(familyCount(store)).toBe(1);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, undefined])(
+    'save rejects expiresAt %s, which would never expire',
+    async expiresAt => {
+      const store = new MemoryRefreshTokenStore();
+      const bad = record({ expiresAt: expiresAt as number });
+      await expect(store.save(bad)).rejects.toThrow(
+        new Error('expiresAt must be a finite number'),
+      );
+      expect(storedCount(store)).toBe(0);
+    },
+  );
 
   it('re-saving an existing hash keeps its consumed state', async () => {
     const store = new MemoryRefreshTokenStore();

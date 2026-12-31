@@ -1,5 +1,5 @@
 import { ForbiddenException, type CanActivate, type ExecutionContext } from '@nestjs/common';
-import { findUnknownOption, quoteOption } from '../unknown-options';
+import { findUnknownOption, isOptionsObject, quoteOption } from '../unknown-options';
 import { passesCsrf } from '../verification/csrf';
 import { parseOrigins, type CookieExtractor } from '../verification/extractors';
 import { resolveTarget } from './context';
@@ -34,6 +34,7 @@ export class CsrfGuard implements CanActivate {
   private readonly rule: CookieExtractor['cookie'];
 
   constructor(options: CsrfGuardOptions = {}) {
+    if (!isOptionsObject(options)) throw new Error('invalid CSRF options');
     const unknown = findUnknownOption(options, CSRF_OPTIONS);
     if (unknown !== undefined) throw new Error(`unknown CSRF option${quoteOption(unknown)}`);
     this.rule = Object.freeze({ csrf: true, allowedOrigins: parseOrigins(options) });

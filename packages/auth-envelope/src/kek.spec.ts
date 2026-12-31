@@ -150,6 +150,32 @@ describe('parseKeyring', () => {
     rejects(['a']);
   });
 
+  it('rejects a hole even when Object.prototype has that index', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    // Strings only: what a JSON prototype pollution can plant.
+    proto['0'] = aes('evil', { key: b64u(randomBytes(32)), current: true });
+    let error: unknown;
+    try {
+      parseKeyring(new Array(1));
+    } catch (e) {
+      error = e;
+    } finally {
+      delete proto['0'];
+    }
+    expect((error as Error | undefined)?.message).toBe(OPTIONS_MESSAGE);
+  });
+
+  it('maps a Proxy entry that throws only for secretKey to the constant message', () => {
+    const entry = { id: 'a', mode: 'xwing', ...generateKek('xwing'), current: true };
+    const trap = new Proxy(entry, {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === 'secretKey') throw new Error('trap detail');
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    rejects([trap]);
+  });
+
   it('accepts up to 64 KEKs and rejects more', () => {
     const ring = (n: number): Record<string, unknown>[] =>
       Array.from({ length: n }, (_, i) => aes(`k${i}`, i === 0 ? { current: true } : {}));

@@ -28,7 +28,7 @@ const hasher = createPasswordHasher();
 
 const hash = await hasher.hash(password); // $argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>
 await hasher.verify(hash, password); // true | false
-hasher.needsRehash(hash); // true when parameters or pepper are not the current ones
+hasher.needsRehash(hash); // true when the parameters are weaker than yours, or the pepper is not the current one
 await hasher.verifyDummy(password); // always false, same cost as a real verify
 ```
 
@@ -165,15 +165,15 @@ const result = await checkPassword(password, {
 // { ok: false, problems: ['too_short' | 'too_long' | 'contains_forbidden_word' | 'breached'] }
 ```
 
-Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) requires at least 15 characters when the password is the only factor, which is the default, and at least 8 when it is one of several: set `minLength: 8` for those logins. `maxLength` defaults to 64 and must be between 64 and 1024. `DEFAULT_PASSWORD_POLICY` (`{ minLength: 15, maxLength: 64 }`) has both defaults, for messages and hints. Policy options are validated on each `checkPassword` call, not at boot. The breach check runs only when the other checks pass.
+Following NIST SP 800-63B: length is counted in code points after NFKC, there are **no composition rules** (no "one digit, one symbol"), and spaces and all Unicode are allowed. [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) requires at least 15 characters when the password is the only factor, which is the default, and at least 8 when it is one of several: set `minLength: 8` for those logins. `maxLength` defaults to 64 and must be between 64 and 1024. `DEFAULT_PASSWORD_POLICY` (`{ minLength: 15, maxLength: 64 }`) has both defaults, for messages and hints. Policy options are validated on each `checkPassword` call, not at boot. The breach check runs only when the other checks pass. A `breachChecker` of your own has to answer `true` or `false`: with anything else `checkPassword` rejects with `Error('breach check failed')`.
 
 ### HIBP breach check
 
-`hibpBreachChecker` uses the Have I Been Pwned range API with k-anonymity: only the first 5 hex characters of the SHA-1 of the password leave your server, over HTTPS, with `Add-Padding`. The response is size-capped (1 MiB), validated line by line, and redirects are refused.
+`hibpBreachChecker` uses the Have I Been Pwned range API with k-anonymity: only the first 5 hex characters of the SHA-1 of the password leave your server, over HTTPS, with `Add-Padding`. The response is size-capped (1 MiB) and validated line by line, an empty one is a failure, and redirects are refused.
 
 | Option | Default |
 |---|---|
-| `timeoutMs` | 2000 (whole request, body included) |
+| `timeoutMs` | 2000 (whole request, body included; at most 2147483647) |
 | `failClosed` | `false`: any failure counts as "not breached" |
 | `minCount` | 1: breach count that counts as breached |
 | `onError` | none |

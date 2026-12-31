@@ -1,4 +1,4 @@
-import type { ExecutionContext } from '@nestjs/common';
+import { applyDecorators, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { describe, expect, it } from 'vitest';
 import type { JwtPayload } from '../interfaces';
@@ -196,6 +196,100 @@ describe('@Public() cannot be combined with authorization decorators', () => {
         open(): void {}
         @Roles('a')
         closed(): void {}
+      }
+      return C;
+    }).not.toThrow();
+  });
+});
+
+describe('the same authorization decorator twice', () => {
+  const pairs = [
+    ['@Roles()', Roles, 'any one of them is enough'],
+    ['@Scopes()', Scopes, 'all of them are needed'],
+    ['@RequireAmr()', RequireAmr, 'any one of them is enough'],
+  ] as const;
+
+  it.each(pairs)('%s twice on one method or one class throws', (name, decorator, rule) => {
+    const message = `${name} can be applied only once to a method or a class: put every value in one ${name} (${rule})`;
+    expect(() => {
+      class C {
+        @decorator('a')
+        @decorator('b')
+        m(): void {}
+      }
+      return C;
+    }).toThrow(message);
+    expect(() => {
+      @decorator('a')
+      @decorator('b')
+      class C {}
+      return C;
+    }).toThrow(message);
+  });
+
+  it.each(pairs)('%s inside a composed decorator counts too, in either order', (name, decorator) => {
+    const composed = applyDecorators(decorator('a'));
+    expect(() => {
+      class C {
+        @composed
+        @decorator('b')
+        m(): void {}
+      }
+      return C;
+    }).toThrow(`${name} can be applied only once`);
+    expect(() => {
+      class C {
+        @decorator('b')
+        @composed
+        m(): void {}
+      }
+      return C;
+    }).toThrow(`${name} can be applied only once`);
+  });
+
+  it.each(pairs)('%s may override the class, a base class or an overridden method', (_, decorator) => {
+    expect(() => {
+      @decorator('a')
+      class Base {
+        @decorator('b')
+        m(): void {}
+        @decorator('b')
+        other(): void {}
+      }
+      @decorator('c')
+      class Sub extends Base {
+        @decorator('d')
+        override m(): void {}
+      }
+      return Sub;
+    }).not.toThrow();
+  });
+
+  it.each(pairs)('%s below a wrapper that inherits its metadata throws', (name, decorator) => {
+    const wrap: MethodDecorator = (_target, _key, descriptor) => {
+      const original = descriptor.value as unknown as () => void;
+      const wrapper = () => original();
+      Object.setPrototypeOf(wrapper, original);
+      return { ...descriptor, value: wrapper as never };
+    };
+    expect(() => {
+      class C {
+        @decorator('a')
+        @wrap
+        @decorator('b')
+        m(): void {}
+      }
+      return C;
+    }).toThrow(`${name} can be applied only once`);
+  });
+
+  it('different kinds still combine', () => {
+    expect(() => {
+      class C {
+        @Roles('a')
+        @Scopes('b')
+        @RequireAmr('c')
+        m(): void {}
       }
       return C;
     }).not.toThrow();

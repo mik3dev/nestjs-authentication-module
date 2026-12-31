@@ -372,6 +372,15 @@ describe('rotation', () => {
       ],
     });
     expect(env.needsRewrap(await writer.seal('x', CONTEXT))).toBe(false); // seal-only kid
+    // Nor does a polluted prototype make a seal-only KEK look like one that opens.
+    const sealed = await writer.seal('x', CONTEXT);
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.decap = 'x';
+    try {
+      expect(env.needsRewrap(sealed)).toBe(false);
+    } finally {
+      delete proto.decap;
+    }
     expect(env.needsRewrap(await xwingOld.seal('x', CONTEXT))).toBe(false); // xwing value, aes-kw entry
     const secretRing = createEnvelope({
       keks: [kek('aes-kw', 'new', true), { id: 'p', mode: 'xwing', secretKey: pair.secretKey }],

@@ -1,5 +1,5 @@
 import type { Logger } from '@nestjs/common';
-import { KEY_RESOLUTION_LOG_INTERVAL_MS } from '../verification/token-verifier';
+import { loggedRecently } from '../verification/token-verifier';
 
 /** Fields of every event about one session. */
 interface SessionEvent {
@@ -91,7 +91,7 @@ export function authEventEmitter(
       await listener(event);
     } catch {
       const now = clock();
-      if (now - lastWarnAt < KEY_RESOLUTION_LOG_INTERVAL_MS) return;
+      if (loggedRecently(lastWarnAt, now)) return;
       lastWarnAt = now;
       logger.warn('Auth event listener failed');
     }

@@ -1,4 +1,4 @@
-import { findUnknownOption, quoteOption } from '../unknown-options';
+import { findUnknownOption, isOptionsObject, quoteOption } from '../unknown-options';
 
 /** Pulls the raw token out of a request; `undefined` when there is none. */
 export type TokenExtractor = (request: unknown) => string | undefined;
@@ -64,8 +64,11 @@ export interface CookieExtractor extends TokenExtractor {
 
 /** Checks and freezes the own `allowedOrigins` of the options; a missing list is empty. */
 export function parseOrigins(options: { allowedOrigins?: string[] }): readonly string[] {
-  const origins = own(options, 'allowedOrigins') as string[] | undefined;
-  return Object.freeze((origins ?? []).map(normalizeOrigin));
+  const origins = own(options, 'allowedOrigins');
+  if (origins === undefined) return Object.freeze([]);
+  if (!Array.isArray(origins)) throw new Error('invalid allowed origin');
+  // `Array.from` turns the holes of a sparse list into `undefined`, which is refused; `map` skips them.
+  return Object.freeze(Array.from(origins as string[], normalizeOrigin));
 }
 
 function normalizeOrigin(origin: string): string {
@@ -77,7 +80,9 @@ function normalizeOrigin(origin: string): string {
   }
   if (
     (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-    parsed.origin !== origin
+    parsed.origin !== origin ||
+    // `https://*.example.com` is a valid URL, but it would never match: origins are compared exactly.
+    origin.includes('*')
   ) {
     throw new Error('invalid allowed origin');
   }
@@ -90,6 +95,7 @@ function normalizeOrigin(origin: string): string {
  */
 export function fromCookie(name: string, options: CookieExtractorOptions = {}): TokenExtractor {
   if (typeof name !== 'string' || !COOKIE_NAME.test(name)) throw new Error('invalid cookie name');
+  if (!isOptionsObject(options)) throw new Error('invalid cookie options');
   const unknown = findUnknownOption(options, COOKIE_OPTIONS);
   if (unknown !== undefined) throw new Error(`unknown cookie option${quoteOption(unknown)}`);
   const allowedOrigins = parseOrigins(options);

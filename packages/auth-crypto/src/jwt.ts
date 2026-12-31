@@ -1,5 +1,5 @@
 import type { KeyObject } from 'node:crypto';
-import { jwtVerify, SignJWT } from 'jose';
+import { errors, jwtVerify, SignJWT } from 'jose';
 import { isSigningAlgorithm, type SigningAlgorithm } from './algorithms';
 import { KeyError, KeysUnavailableError, TokenError } from './errors';
 import type { KeyStore } from './key-store';
@@ -15,7 +15,7 @@ export interface SignOptions {
   issuer: string;
   /** Sets the `aud` claim. */
   audience: string;
-  /** Lifetime of the token; `exp` is set from it. */
+  /** Lifetime of the token; `exp` is set from it. Less than a second, or in the past, is a `KeyError`. */
   expiresIn: ExpiresIn;
   /** JOSE header `typ`; defaults to 'JWT'. */
   typ?: string;
@@ -66,7 +66,10 @@ export interface VerifyOptions {
    * never "any audience".
    */
   audience: string | readonly string[];
-  /** Algorithms a token header may use; there is no default. */
+  /**
+   * Algorithms a token header may use; there is no default. A missing or empty list, or an unknown
+   * algorithm, is a `KeyError`.
+   */
   algorithms: readonly SigningAlgorithm[];
   /** Clock skew tolerated when checking `exp` and `nbf`, in seconds: a number, 0 or more. */
   clockToleranceSec?: number;
@@ -102,9 +105,31 @@ function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
     throw new Error('issuedAt must be a non-negative integer');
   }
   if (!(typeof expiresIn === 'number' && Number.isSafeInteger(expiresIn) && expiresIn > 0)) {
-    throw new Error('expiresIn must be whole seconds when issuedAt is set');
+    throw new KeyError('expiresIn must be whole seconds when issuedAt is set');
   }
   return { iat: issuedAt, exp: issuedAt + expiresIn };
+}
+
+/** Seconds in the units of a jose timespan, by first letter. */
+const UNIT_SECONDS: Record<string, number> = {
+  s: 1,
+  m: 60,
+  h: 3_600,
+  d: 86_400,
+  w: 604_800,
+  y: 31_557_600,
+};
+/** The jose timespans that go forward: no `-` and no `ago`. jose still checks the unit's name. */
+const FORWARD_TIMESPAN = /^\+? ?(\d+(?:\.\d+)?) ?([smhdwy])[a-z]*(?: from now)?$/i;
+
+/** jose signs a token that is already expired for `0`, `'-5m'`, `'5m ago'` or `'0.4s'` (it rounds). */
+function assertLifetime(expiresIn: unknown): void {
+  let seconds = typeof expiresIn === 'number' ? expiresIn : 0;
+  const timespan = typeof expiresIn === 'string' ? FORWARD_TIMESPAN.exec(expiresIn) : null;
+  if (timespan) seconds = Number(timespan[1]) * UNIT_SECONDS[timespan[2].toLowerCase()];
+  if (!Number.isFinite(seconds) || Math.round(seconds) < 1) {
+    throw new KeyError('expiresIn must be a positive number of seconds or timespan');
+  }
 }
 
 /**
@@ -112,7 +137,8 @@ function anchoredTimes(options: SignOptions): { iat: number; exp: number } {
  *
  * `iss`, `aud`, `exp` and `iat` are set from `options` and always win over the same names in
  * `claims`; `jti` does too, but only when `options.jwtId` is set (otherwise a `jti` in `claims`
- * is kept). Throws `KeyError` when the key has no private key or an option is unknown.
+ * is kept). Throws `KeyError` when the key has no private key, when an option is unknown and when
+ * `expiresIn` would give a token that is already expired.
  */
 export async function signJwt(
   key: ManagedKey,
@@ -122,6 +148,7 @@ export async function signJwt(
   assertKnownOptions(options, SIGN_OPTIONS);
   if (!key.privateKey) throw new KeyError('key has no private key and cannot sign');
   const anchored = options.issuedAt === undefined ? undefined : anchoredTimes(options);
+  if (anchored === undefined) assertLifetime(options.expiresIn);
   // jose reads a bare number as an absolute epoch time, so seconds-from-now becomes a timespan.
   const expiresIn =
     typeof options.expiresIn === 'number' ? `${options.expiresIn}s` : options.expiresIn;
@@ -226,6 +253,16 @@ function assertTyp(header: { typ?: unknown }, rule: TypRule): void {
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
+/** A copy, so that a later change of the caller's list does not change what is accepted. */
+function checkedTypRule(typ: TypRule): TypRule {
+  const values: unknown = typ?.values;
+  const copy: unknown[] | undefined = Array.isArray(values) ? [...values] : undefined;
+  if (!copy?.every(value => typeof value === 'string')) {
+    throw new KeyError("typ must be a rule with a list of values, or 'any'");
+  }
+  return { values: copy, allowMissing: typ.allowMissing };
+}
+
 /**
  * The options that decide what is accepted, read once and checked. TypeScript refuses these values,
  * but they arrive from JavaScript or behind a cast, often as a setting that is missing, and jose
@@ -235,10 +272,11 @@ const isNonEmptyString = (value: unknown): value is string =>
 function checkedOptions(options: VerifyOptions): {
   issuer: string;
   audience: string[];
+  algorithms: SigningAlgorithm[];
   typ: TypRule | 'any';
   clockTolerance: number;
 } {
-  const { issuer, audience, typ } = options;
+  const { issuer, audience, algorithms, typ } = options;
   const clockTolerance = options.clockToleranceSec ?? 0;
   if (!isNonEmptyString(issuer)) throw new KeyError('issuer must be a non-empty string');
   // Spread before the check: it turns the holes of a sparse list, which `every` skips, into undefined.
@@ -246,25 +284,28 @@ function checkedOptions(options: VerifyOptions): {
   if (audiences.length === 0 || !audiences.every(isNonEmptyString)) {
     throw new KeyError('audience must be a non-empty string or a non-empty list of them');
   }
-  if (typ !== 'any' && !Array.isArray(typ?.values)) {
-    throw new KeyError("typ must be a rule with a list of values, or 'any'");
+  const algs: unknown[] = Array.isArray(algorithms) ? [...algorithms] : [];
+  if (algs.length === 0 || !algs.every(isSigningAlgorithm)) {
+    throw new KeyError('algorithms must be a non-empty list of allowed signing algorithms');
   }
+  const typRule = typ === 'any' ? typ : checkedTypRule(typ);
   if (!Number.isFinite(clockTolerance) || clockTolerance < 0) {
     throw new KeyError('clockToleranceSec must be a non-negative number of seconds');
   }
-  return { issuer, audience: audiences, typ, clockTolerance };
+  return { issuer, audience: audiences, algorithms: algs, typ: typRule, clockTolerance };
 }
 
 /**
  * Verifies a JWT and returns its claims.
  *
  * Checks the header algorithm against `options.algorithms` (the built-in resolvers also bind it to the
- * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`, `aud`, time claims and `typ`. `sub` and `exp` are always
- * required. A token that fails throws
- * `TokenError` with a fixed message and a sanitized cause; claims never travel in errors. When the keys
- * cannot be read, the token is not checked and the error is `KeysUnavailableError`. An unknown
- * option, a missing or empty `issuer` or `audience`, or a missing or invalid `typ`, or an invalid `clockToleranceSec`, is a
- * mistake in the code, not in the token: `KeyError`.
+ * resolved key's own algorithm; a custom `KeyResolver` must do that itself), then the signature, `iss`,
+ * `aud`, time claims and `typ`. A finite `exp` and a non-empty string `sub` are always required. A token that
+ * fails throws `TokenError` with a fixed message and a sanitized cause; claims never travel in errors.
+ * When the keys cannot be read, the token is not checked and the error is `KeysUnavailableError`. An
+ * unknown option, a missing or empty `issuer`, `audience` or `algorithms`, an algorithm outside the
+ * allow-list, a missing or invalid `typ`, or an invalid `clockToleranceSec`, is a mistake in the code,
+ * not in the token: `KeyError`.
  */
 export async function verifyJwt(
   token: string,
@@ -272,12 +313,14 @@ export async function verifyJwt(
   options: VerifyOptions,
 ): Promise<Record<string, unknown>> {
   assertKnownOptions(options, VERIFY_OPTIONS);
-  const { issuer, audience, typ, clockTolerance } = checkedOptions(options);
+  const { issuer, audience, algorithms, typ, clockTolerance } = checkedOptions(options);
   try {
     const { payload, protectedHeader } = await jwtVerify(
       token,
       async header => {
         if (!isSigningAlgorithm(header.alg)) throw new TokenError();
+        // The sender chooses it, and jose does not check its type: a resolver must only see a string.
+        if (header.kid !== undefined && typeof header.kid !== 'string') throw new TokenError();
         try {
           return await resolver({ alg: header.alg, kid: header.kid });
         } catch (error) {
@@ -288,12 +331,21 @@ export async function verifyJwt(
       {
         issuer,
         audience,
-        algorithms: [...options.algorithms],
+        algorithms,
         requiredClaims: ['sub', 'exp'],
         clockTolerance,
       },
     );
     if (typ !== 'any') assertTyp(protectedHeader, typ);
+    // jose takes any number, and JSON reads 1e999 as Infinity: a token that never expires. These
+    // errors carry the claims; the catch drops them.
+    if (!Number.isFinite(payload.exp)) {
+      throw new errors.JWTClaimValidationFailed('invalid "exp" claim', payload, 'exp', 'invalid');
+    }
+    // requiredClaims only looks for the name.
+    if (!isNonEmptyString(payload.sub)) {
+      throw new errors.JWTClaimValidationFailed('invalid "sub" claim', payload, 'sub', 'invalid');
+    }
     return payload as Record<string, unknown>;
   } catch (cause) {
     if (cause instanceof KeysUnavailableError) throw cause;

@@ -6,7 +6,10 @@ export interface AuthTarget {
   /** HTTP request, GraphQL `req`, or the socket.io handshake. */
   request: unknown;
   setUser(user: unknown): void;
-  /** A WebSocket handshake is a GET, so it gets the CSRF origin check whatever its method. */
+  /**
+   * A WebSocket handshake is a GET, and a GraphQL mutation may be sent as one: both get the CSRF
+   * origin check whatever the method.
+   */
   csrfAlwaysCheck: boolean;
   /** Sets `WWW-Authenticate` on the response of a 401. Only plain HTTP has one of its own. */
   challenge?(value: string): void;
@@ -22,7 +25,7 @@ function ownValue(source: unknown, key: string): unknown {
   return isObject(source) && Object.hasOwn(source, key) ? source[key] : undefined;
 }
 
-/** Socket users stored by this library; only these are ever cleared (never an app-set user). */
+/** Connection users stored by this library; only these are ever cleared (never an app-set user). */
 const storedUsers = new WeakSet<object>();
 
 /**
@@ -32,20 +35,51 @@ const storedUsers = new WeakSet<object>();
  */
 const messageUsers = new WeakMap<object, unknown>();
 
-/** True for a GraphQL subscription (resolver `info.operation.operation`, own properties only). */
-function isSubscription(context: ExecutionContext): boolean {
-  const operation = ownValue(context.getArgByIndex(3), 'operation');
-  return ownValue(operation, 'operation') === 'subscription';
+/**
+ * graphql-ws: the user verified for each operation, keyed by `info.variableValues`: graphql-js makes
+ * a new object per execution, and parent and child resolvers share it. Never `info.operation`: a
+ * cached document is shared between users.
+ */
+const operationUsers = new WeakMap<object, unknown>();
+
+/** `query`, `mutation` or `subscription` (resolver `info.operation.operation`, own properties only). */
+function operationType(context: ExecutionContext): unknown {
+  return ownValue(ownValue(context.getArgByIndex(3), 'operation'), 'operation');
 }
 
 /**
- * After a failed message, drops a user this library set on the socket for an earlier one (an
- * app-set user is kept). Never called before verifying, so concurrent messages keep their user.
+ * graphql-ws: `req` is one object for every operation of the connection. It is the upgrade request, or
+ * the graphql-ws context (what Nest passes unless the app maps it), which has no HTTP method.
+ */
+function isConnection(request: Bag): boolean {
+  // Read normally: Fastify exposes `method` as a prototype getter.
+  if (typeof request.method !== 'string') return true;
+  const upgrade = ownValue(request.headers, 'upgrade');
+  return typeof upgrade === 'string' && upgrade.toLowerCase() === 'websocket';
+}
+
+/** Where a WebSocket connection keeps its last verified user: `client.data`, or the graphql-ws `req`. */
+function connectionStore(context: ExecutionContext): unknown {
+  switch (context.getType<string>()) {
+    case 'ws':
+      return ownValue(context.switchToWs().getClient<unknown>(), 'data');
+    case 'graphql': {
+      const request = graphqlRequest(context);
+      return request && isConnection(request) ? request : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * After a failed message or graphql-ws operation, drops a user this library set on the connection
+ * for an earlier one (an app-set user is kept). Never called before verifying, so concurrent
+ * messages keep their user.
  */
 export function forgetSocketUser(context: ExecutionContext): void {
-  if (context.getType<string>() !== 'ws') return;
-  const data = ownValue(context.switchToWs().getClient<unknown>(), 'data');
-  if (isObject(data) && isObject(data.user) && storedUsers.has(data.user)) delete data.user;
+  const store = connectionStore(context);
+  if (isObject(store) && isObject(store.user) && storedUsers.has(store.user)) delete store.user;
 }
 
 function graphqlRequest(context: ExecutionContext): Bag | undefined {
@@ -86,16 +120,23 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
     }
     case 'graphql': {
       // Subscriptions bypass per-request auth (the connection is long-lived): always denied.
-      if (isSubscription(context)) return undefined;
+      const operation = operationType(context);
+      if (operation === 'subscription') return undefined;
       const request = graphqlRequest(context);
       if (!request) return undefined;
+      const shared = isConnection(request);
+      const upgrade = ownValue(request.headers, 'upgrade') !== undefined;
       return {
         kind: 'graphql',
         request,
-        // graphql-ws: `req` is the handshake, and it carries mutations too.
-        csrfAlwaysCheck: ownValue(request.headers, 'upgrade') !== undefined,
+        csrfAlwaysCheck: shared || upgrade || operation === 'mutation',
         setUser: (user) => {
           request.user = user;
+          if (!shared) return;
+          // Connection level: the last verified user, not proof for an operation.
+          if (isObject(user)) storedUsers.add(user);
+          const variables = ownValue(context.getArgByIndex(3), 'variableValues');
+          if (isObject(variables)) operationUsers.set(variables, user);
         },
       };
     }
@@ -123,14 +164,18 @@ export function resolveTarget(context: ExecutionContext): AuthTarget | undefined
 
 /**
  * Reads the verified user: http / graphql `request.user` (own property), ws the user verified for
- * this message's payload. rpc is unsupported.
+ * this message's payload, graphql-ws the one verified for this operation. rpc is unsupported.
  */
 export function readUser(context: ExecutionContext): unknown {
   switch (context.getType<string>()) {
     case 'http':
       return ownValue(context.switchToHttp().getRequest<unknown>(), 'user');
-    case 'graphql':
-      return ownValue(graphqlRequest(context), 'user');
+    case 'graphql': {
+      const request = graphqlRequest(context);
+      if (!request || !isConnection(request)) return ownValue(request, 'user');
+      const variables = ownValue(context.getArgByIndex(3), 'variableValues');
+      return isObject(variables) ? operationUsers.get(variables) : undefined;
+    }
     case 'ws': {
       const payload: unknown = context.switchToWs().getData();
       return isObject(payload) ? messageUsers.get(payload) : undefined;
