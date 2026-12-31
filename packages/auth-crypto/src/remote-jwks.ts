@@ -188,9 +188,9 @@ export class RemoteJwks {
     if (this.fetchedAt === undefined) return;
     const now = this.now();
     // The clock stepped back: count the age from now, or the set would stay fresh for the whole step.
-    // If it returns after maxStaleMs or more, a fresh set looks too old too: it is dropped, and fetched
-    // again within one cooldown.
+    // The cooldown moves with it, so a set that looks too old once the clock returns is fetched at once.
     this.fetchedAt = Math.min(this.fetchedAt, now);
+    this.lastAttemptAt = Math.min(this.lastAttemptAt ?? now, now);
     if (now - this.fetchedAt >= this.maxStaleMs) {
       this.keys = new Map();
       this.fetchedAt = undefined;

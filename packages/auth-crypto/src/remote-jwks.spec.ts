@@ -308,6 +308,16 @@ describe('RemoteJwks', () => {
       expect(fetch).toHaveBeenCalledTimes(1);
     });
 
+    it('fetches at once when the clock returns and the set only looks too old', async () => {
+      const { remote, fetch, advance } = await setup();
+      await remote.resolver(header('k1'));
+      advance(-2 * HOUR);
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+      advance(2 * HOUR + 6_000);
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it('does not keep a stale set alive for the size of the step', async () => {
       const { remote, fetch, advance } = await setup();
       await remote.resolver(header('k1'));
