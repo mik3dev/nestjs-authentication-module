@@ -25,6 +25,8 @@ import { REFRESH_TOKEN_STORE, REVOCATION_STORE } from './storage/tokens.js';
 import { StorageModule } from './storage/storage.module.js';
 import { UsersRepository } from './users/users.repository.js';
 
+const PASSWORD_MAX_QUEUE = 32;
+
 @Module({})
 export class AppModule {
   /** `pool` (from `createPool`, when `config.databaseUrl` is set) selects the Postgres stores. */
@@ -63,6 +65,8 @@ export class AppModule {
           useFactory: async (envelope: Envelope) => ({
             hasher: {
               passes: 3,
+              // Past this many waiters a request is a 503, not an ever-growing queue.
+              maxQueue: PASSWORD_MAX_QUEUE,
               peppers: [
                 {
                   id: config.sealedPepper.id,

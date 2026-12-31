@@ -45,16 +45,34 @@ export class AuthService {
       roles: user.roles,
       ...(user.scopes.length > 0 && { scope: user.scopes }),
     });
-    // A ban can land between the check above and the issue: re-read, and take the session back.
-    const current = await this.users.findById(user.id);
+    // A ban can land between the check above and the issue.
+    return this.unlessBanned(user.id, session);
+  }
+
+  /**
+   * The library knows nothing of bans: a ban can race a refresh, or its `revokeAllSessions` can
+   * have failed, and the refresh token still works.
+   */
+  async refresh(refreshToken: string): Promise<Session> {
+    const session = await this.auth.refreshSession(refreshToken);
+    // Our own token, signed a moment ago: read without verifying.
+    const payload = Buffer.from(session.accessToken.split('.')[1]!, 'base64url').toString();
+    const { sub } = JSON.parse(payload) as { sub: string };
+    // The library's 401 body for a failed refresh, so a ban looks like any other one.
+    return this.unlessBanned(sub, session, new UnauthorizedException('Unauthorized'));
+  }
+
+  /** Re-reads the user after issuing: missing or banned, the new session is taken back (401). */
+  private async unlessBanned(userId: string, session: Session, refusal = new UnauthorizedException()): Promise<Session> {
+    const current = await this.users.findById(userId);
     if (current && !current.banned) return session;
     // Try both even if the first fails; a store error wins over the 401 (the session may be live).
     const revoked = await Promise.allSettled([
       this.auth.revokeSession(session.refreshToken),
-      this.auth.revokeAccessToken({ sub: user.id, jti: session.jti, exp: session.exp }),
+      this.auth.revokeAccessToken({ sub: userId, jti: session.jti, exp: session.exp }),
     ]);
     const failed = revoked.find((r): r is PromiseRejectedResult => r.status === 'rejected');
     if (failed) throw failed.reason;
-    throw new UnauthorizedException();
+    throw refusal;
   }
 }

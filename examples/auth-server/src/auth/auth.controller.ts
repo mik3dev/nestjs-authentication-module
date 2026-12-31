@@ -40,7 +40,7 @@ export class AuthController {
   @HttpCode(200)
   @Post('refresh')
   refresh(@Body() body: RefreshDto): Promise<Session> {
-    return this.auth.refreshSession(body.refreshToken);
+    return this.service.refresh(body.refreshToken);
   }
 
   @HttpCode(204)

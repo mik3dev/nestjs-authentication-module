@@ -149,6 +149,13 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       expect(await store.consume(used.tokenHash, now)).toEqual({ status: 'invalid' });
     });
 
+    it('refuses to save a token with a non-finite expiresAt', async () => {
+      const store = await make();
+      for (const expiresAt of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(store.save(record({ expiresAt }))).rejects.toThrow('expiresAt must be a finite number');
+      }
+    });
+
     it('does not burn a token on a non-finite clock', async () => {
       const store = await make();
       const rec = record();
