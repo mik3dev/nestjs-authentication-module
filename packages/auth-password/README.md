@@ -1,5 +1,7 @@
 # @mik3dev/auth-password
 
+> **Status: alpha.** The API will change before 1.0.
+
 Framework-agnostic password hashing with the native `crypto.argon2` (argon2id), a NIST-style password policy, a HIBP breach checker and unbiased generators. Zero runtime dependencies. It does not depend on NestJS or on `@mik3dev/nestjs-auth`.
 
 - argon2id (RFC 9106) with a self-describing PHC string, per-hash parameters and `needsRehash`
