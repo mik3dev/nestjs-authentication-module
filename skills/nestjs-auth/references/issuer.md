@@ -237,7 +237,7 @@ export class TokenService {
   guard. The store only ever sees their SHA-256 hex.
 - Single use and sliding: each `refreshSession` burns the token and returns a successor that lives
   `refreshTokenExpiresIn`, capped by `sessionMaxAge`. A refresh with less than 1 s left to the session
-  deadline is 401.
+  deadline is 401, and the token is not used up.
 - Reuse detection is strict: presenting an already-used token, however old, revokes the whole family and logs warn
   `Refresh token reuse detected`. Two concurrent refreshes with one token therefore log the user out.
   Make clients serialize refreshes (one in flight, others wait for its result).
@@ -313,7 +313,7 @@ export const authModule = AuthenticationModule.register({
    `exp` + 300 s (the maximum `clockToleranceSec`). With a `validateUser` that returns its own object,
    that object becomes `request.user`: return `{ ...payload, ... }` so `jti` and `exp` survive.
 
-Every guard then checks the store by `jti` after the token's claims. If the store throws, the request
+Every guard then checks the store by `jti` after the token's claims. If the store throws or answers anything but a boolean, the request
 is 503 and warn `Revocation check failed` is logged (at most once per 30 s per verifier).
 `revokeAccessToken` does not touch refresh tokens: call `revokeSession` too.
 
@@ -355,11 +355,13 @@ issuer logs a boot warning when `refreshTokenStore` is defaulted. There is no de
 ## 5. JWKS endpoint
 
 - `GET /.well-known/jwks.json` is registered by the module (controller `JwksController`), is
-  `@Public()` and answers `Cache-Control: public, max-age=300` (`no-store` when it fails).
+  `@Public()` and answers `Cache-Control: public, max-age=300` (`no-store` when it fails, also when the store returns no keys).
 - It publishes the `next`, `active` and `retiring` public keys, recomputed on each request, so a
   rotation shows at once. A key-store error is logged as `Error generating JWKS: ...` and answered 500.
 - `app.setGlobalPrefix()` applies to it like any controller: point the resource servers' `jwksUrl` at
-  the prefixed path or exclude the route from the prefix.
+  the prefixed path or exclude the route from the prefix. API versioning does not move the route.
+- If your app serves `/.well-known/jwks.json` itself, in any version, set `jwksRoute: false`. If an
+  interceptor sets its own `Cache-Control` for this route, set it after `next.handle()`.
 - `jwksRoute: false` removes the route (a CDN or gateway serves the JWKS, or the app owns the path).
   Resource servers with a `jwksUrl` still need the keys: serve them from a `@Public()` controller with
   `toPublicJwks(await keyStore.getVerificationKeys())` (exported by `@mik3dev/nestjs-auth`), read on

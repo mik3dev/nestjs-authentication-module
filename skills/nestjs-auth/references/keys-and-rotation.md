@@ -8,7 +8,7 @@ Covers signing algorithms, `keys` / `StaticKeyStore` / `MemoryKeyStore` / a cust
 |---|---|---|
 | `Ed25519` | Ed25519 | Default. Use it unless an interop need says otherwise |
 | `ES256`, `ES384` | EC P-256, P-384 | The curve must match the algorithm |
-| `RS256`, `PS256` | RSA | < 2048 bits refused; 2048-3071 bits warns at boot; use 3072+. An RSA key without `alg` is `RS256` |
+| `RS256`, `PS256` | RSA | < 2048 bits, or a public exponent that is even or < 65537, refused; 2048-3071 bits warns at boot; use 3072+. An RSA key without `alg` is `RS256`; a JWK with its own `"alg": "PS256"` and no `alg` option is refused. Do not switch the alg of a key that already signs (same `kid`, clients have it cached): use a new key, published as `next` first |
 | `ML-DSA-65` | ML-DSA-65 (FIPS 204) | Opt-in post-quantum; Node >= 24.7.0 with OpenSSL >= 3.5 on the issuer and every verifier (section 6) |
 
 There is no `HS*`, `none` or `EdDSA` (use `Ed25519`). Do not add a shared-secret path. A key is only

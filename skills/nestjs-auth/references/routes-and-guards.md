@@ -21,7 +21,7 @@ Pipeline, in order (the same for the global and the per-route guards):
 5. CSRF: only when the token came from a `fromCookie` extractor passed directly (section 6).
 6. `validateUser`, if configured (section 4).
 7. Authorization decorators, read from the verified payload (section 3).
-8. Store the user: `request.user` (http, GraphQL `req.user`) or per message on socket.io.
+8. Store the user: `request.user` (http, GraphQL `req.user`) per message on socket.io, per operation on `graphql-ws`.
 
 Failures: `401 Unauthorized` (no token, bad token, `validateUser` said no) or `403 Forbidden`
 (authenticated but roles / scopes / `amr` / CSRF fail). The response never says which check failed;
@@ -132,6 +132,7 @@ export class HealthController {
 
 - Different decorators on one route combine with AND. Method level overrides class level of the same
   kind. A missing or malformed claim fails (403). A decorator without values throws at class load.
+- The same decorator twice on one method or class throws at class load: put every value in one.
 - They read the verified token, never the object `validateUser` returns: `validateUser` cannot widen
   access. Claims are frozen at login (issuer.md).
 - `@Public()` with `@Roles`, `@Scopes`, `@RequireAmr`, `@UseClientAuth()` or `@UseIssuerAuth()`
@@ -266,7 +267,8 @@ CSRF check for a cookie-borne token:
 - `GET`, `HEAD`, `OPTIONS` pass (every present `method` / `originalMethod` must be safe). Any other
   method passes only with `Sec-Fetch-Site: same-origin`, or an `Origin` exactly equal to an
   `allowedOrigins` entry. Everything else is 403 (`Origin: null`, cross-site, both headers missing).
-- socket.io and `graphql-ws` handshakes with a cookie token are always checked, whatever the method.
+- socket.io and `graphql-ws` handshakes, and GraphQL mutations, with a cookie token are always
+  checked, whatever the method.
 - `allowedOrigins` entries are exact canonical origins (`https://app.example.com`: no path, trailing
   slash, wildcard or default port; http / https only). Anything else throws `invalid allowed origin`
   when `fromCookie` is called. A bad cookie name throws `invalid cookie name`.
@@ -296,7 +298,10 @@ cookie: use the header.
 
 - Configure the GraphQL module with `context: ({ req }) => ({ req })`. Without `req` the guard answers
   401.
-- The user is stored on `req.user`; `@CurrentUser()` works in resolvers.
+- The user is stored on `req.user`; `@CurrentUser()` works in resolvers. On `graphql-ws` `req` is
+  shared by the whole connection: use `@CurrentUser()`, which is per operation; `req.user` is only the
+  last verified user. `@CurrentUser()` does not return a user your app sets on `req` itself (connect
+  hook or context function): read `req.user` from the GraphQL context.
 - Subscriptions are always denied (401) unless the resolver is `@Public()`.
 
 ## 8. socket.io gateways: Nest 11 vs 12
