@@ -5,6 +5,8 @@
 
 Security-first JWT authentication for [NestJS](https://nestjs.com) 11 and 12: an issuer module that signs short-lived access tokens and rotates opaque refresh tokens, a resource-server module that validates them (locally or through a remote JWKS), and native guards and decorators, with framework-agnostic packages for password hashing and envelope encryption. No Passport, no `@nestjs/jwt`, one runtime crypto dependency (`jose`).
 
+Status: **alpha** (`1.0.0-alpha.N`, published to npm as `latest` until there is a stable version). The API can still change between alphas; see [Versioning](#versioning) for what `1.0.0` will guarantee.
+
 ## Packages
 
 | Package | Purpose | Node |
@@ -163,15 +165,16 @@ npx skills add mik3dev/nestjs-authentication-module
 # only Claude Code
 npx skills add mik3dev/nestjs-authentication-module -a claude-code
 
-# pin to a release tag or to a full commit SHA
-npx skills add mik3dev/nestjs-authentication-module@v1.0.0
+# pin to a release tag (v1.0.0-alpha.3 or later; earlier tags have no
+# skill) or to a full commit SHA
+npx skills add mik3dev/nestjs-authentication-module@v1.0.0-alpha.3
 ```
 
 For public repos the skills CLI sends install telemetry (source repo, skill names, agents) to skills.sh. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to turn it off.
 
 ## Versioning
 
-The four packages are released together with the same version. They follow [semver](https://semver.org): a breaking change to anything in the first list needs a new major version.
+The four packages are released together with the same version. From `1.0.0` on they follow [semver](https://semver.org): a breaking change to anything in the first list needs a new major version.
 
 **Stable:**
 
@@ -199,7 +202,7 @@ A security fix may, in any version, reject input that was accepted before or rai
 
 ## Migrating from `nestjs-authentication-module`
 
-The old `nestjs-authentication-module` package is unmaintained and insecure (pre-revamp), and deprecated on npm. `@mik3dev/nestjs-auth` is a rewrite with no API compatibility, so do not port code call by call. Start from the quick start above, then move your user lookup and password checks to the new modules.
+The old `nestjs-authentication-module` package is unmaintained and insecure (pre-revamp), and will be marked deprecated on npm. `@mik3dev/nestjs-auth` is a rewrite with no API compatibility, so do not port code call by call. Start from the quick start above, then move your user lookup and password checks to the new modules.
 
 ## Development
 
