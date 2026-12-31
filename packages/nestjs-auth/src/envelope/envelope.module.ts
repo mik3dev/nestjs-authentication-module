@@ -10,7 +10,7 @@ import {
 import { ModulesContainer } from '@nestjs/core';
 import { createEnvelope, type Envelope, type EnvelopeOptions } from '@mik3dev/auth-envelope';
 import { awaitFactoryResult } from '../factory-result';
-import { assertSingleRegistration } from '../single-registration';
+import { assertSingleRegistration, distinctRegistration } from '../single-registration';
 import { findUnknownOption } from '../unknown-options';
 import { zeroSecretFields } from '../zero-secrets';
 import { ENVELOPE } from './tokens';
@@ -96,13 +96,13 @@ export class EnvelopeModule {
     envelopeProvider: Provider,
     imports: NonNullable<EnvelopeModuleAsyncOptions['imports']>,
   ): DynamicModule {
-    return {
+    return distinctRegistration({
       module: EnvelopeModule,
       global: true,
       imports,
       // One provider: the options (KEK material) never become a container value.
       providers: [envelopeProvider],
       exports: [ENVELOPE],
-    };
+    });
   }
 }

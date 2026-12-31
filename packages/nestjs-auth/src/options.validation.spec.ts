@@ -170,6 +170,8 @@ describe('assertAuthClientModuleOptions', () => {
     ['EdDSA', ['Ed25519', 'EdDSA']],
     ['none', ['none']],
     ['not an array', 'RS256'],
+    // eslint-disable-next-line no-sparse-arrays
+    ['a hole', ['Ed25519', , 'ES256']],
   ])(
     'client: algorithms must be a non-empty subset of SIGNING_ALGORITHMS (%s)',
     (_, algorithms) => {

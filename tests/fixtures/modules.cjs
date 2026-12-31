@@ -245,6 +245,21 @@ function registerModuleEdgeCases({ test }, { nest, envelope, password, rawEnvelo
     }
   });
 
+  test('deep-hash module ids do not hide a second registration', async () => {
+    const make = () => password.PasswordModule.registerAsync({ useFactory: () => ({ hasher: FAST }) });
+    class Feature {}
+    nest.common.Module({ imports: [make()] })(Feature);
+    class Root {}
+    nest.common.Module({ imports: [make(), Feature] })(Root);
+    const app = await nest.core.NestFactory.create(Root, {
+      logger: false,
+      abortOnError: false,
+      moduleIdGeneratorAlgorithm: 'deep-hash',
+    }).catch(error => error);
+    if (!(app instanceof Error)) await app.close();
+    assert.match(String(app.message), /^PasswordModule is registered more than once/);
+  });
+
   test('registerAsync zeroes the factory result when boot fails', async () => {
     const key = kekBytes();
     await assert.rejects(

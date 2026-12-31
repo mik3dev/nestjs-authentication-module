@@ -36,6 +36,7 @@ import type { TokenRevocationStore } from './sessions/token-revocation-store';
 import {
   assertSingleGlobalGuard,
   assertSingleRegistration,
+  distinctRegistration,
   warnCookieWithoutOrigins,
   warnMlDsaCookie,
 } from './single-registration';
@@ -185,7 +186,7 @@ export class AuthenticationModule implements OnModuleInit {
     imports: NonNullable<AuthModuleAsyncOptions['imports']>,
     jwksRoute = true,
   ): DynamicModule {
-    return {
+    return distinctRegistration({
       module: AuthenticationModule,
       // Global, like the Passport strategies it replaces: guards work in any feature module.
       global: true,
@@ -256,6 +257,6 @@ export class AuthenticationModule implements OnModuleInit {
       ],
       // The verifier token is exported so the guard resolves in every module's controllers.
       exports: [AuthenticationService, JwtAuthGuard, ACCESS_TOKEN_VERIFIER, ISSUER_GUARD_CONFIG],
-    };
+    });
   }
 }

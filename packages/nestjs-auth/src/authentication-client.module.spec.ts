@@ -12,7 +12,7 @@ import {
 import request from 'supertest';
 import { Public } from './decorators';
 import { fromCookie } from './verification/extractors';
-import { KeyError } from '@mik3dev/auth-crypto';
+import { KeyError, type SigningAlgorithm } from '@mik3dev/auth-crypto';
 import { AuthenticationClientModule } from './authentication-client.module';
 import { JwtClientAuthGuard } from './guards';
 import { clientOptions, rsaPair, testPair } from './__fixtures__/keys';
@@ -99,6 +99,18 @@ describe('AuthenticationClientModule', () => {
     expect(warn.mock.calls.map(args => String(args[0]))).toEqual([
       expect.stringMatching(/RSA modulus is 2048 bits/),
     ]);
+  });
+
+  it('a later change of the algorithms list does not widen what is accepted', async () => {
+    const algorithms: SigningAlgorithm[] = ['ES256'];
+    const module = await compile(
+      AuthenticationClientModule.register({ ...clientOptions, algorithms }),
+    );
+    algorithms.push('Ed25519');
+    const token = await signRaw(claims());
+    await expect(
+      module.get(JwtClientAuthGuard).canActivate(context(bearer(token))),
+    ).rejects.toThrow('Unauthorized');
   });
 
   it('an unreachable JWKS fails closed (503) without logging the token', async () => {

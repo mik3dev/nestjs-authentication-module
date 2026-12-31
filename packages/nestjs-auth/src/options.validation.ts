@@ -290,7 +290,7 @@ function requireAlgorithms(algorithms: unknown, fail: Fail): void {
   if (
     !Array.isArray(algorithms) ||
     algorithms.length === 0 ||
-    !algorithms.every(a => allowed.includes(a))
+    !Array.from(algorithms).every(a => allowed.includes(a)) // from: every() skips holes
   ) {
     fail(`algorithms must be a non-empty subset of ${SIGNING_ALGORITHMS.join(', ')}`);
   }
