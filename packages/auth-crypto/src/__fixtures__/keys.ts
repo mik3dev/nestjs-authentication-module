@@ -37,6 +37,14 @@ export function mlDsaPem(): PemPair {
   });
 }
 
+/** A public RSA JWK with a real modulus and the given exponent (such a key has no private key here). */
+export function rsaPublicJwk(exponent: number): Record<string, unknown> {
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const hex = exponent.toString(16);
+  const e = Buffer.from(hex.padStart(hex.length + (hex.length % 2), '0'), 'hex');
+  return { ...publicKey.export({ format: 'jwk' }), e: e.toString('base64url') };
+}
+
 export function toJwkJson(key: KeyObject): string {
   return JSON.stringify(key.export({ format: 'jwk' }));
 }

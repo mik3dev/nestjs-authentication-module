@@ -1,8 +1,21 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { calculateJwkThumbprint } from 'jose';
 import { describe, expect, it } from 'vitest';
-import { ecPem, ed25519Pem, mlDsaPem, mlDsaSeedPem, rsaPem, toJwkJson } from './__fixtures__/keys';
-import { DEFAULT_ALGORITHM, inferAlgorithm, SIGNING_ALGORITHMS } from './algorithms';
+import {
+  ecPem,
+  ed25519Pem,
+  mlDsaPem,
+  mlDsaSeedPem,
+  rsaPem,
+  rsaPublicJwk,
+  toJwkJson,
+} from './__fixtures__/keys';
+import {
+  DEFAULT_ALGORITHM,
+  inferAlgorithm,
+  SIGNING_ALGORITHMS,
+  type SigningAlgorithm,
+} from './algorithms';
 import { KeyError } from './errors';
 import { importKey } from './keys';
 import { mlDsaSupported } from './ml-dsa';
@@ -32,6 +45,12 @@ describe('importKey', () => {
     // Key material that ends up as a property name must not reach the message.
     const secret = { ...pair, ['A'.repeat(43)]: '' };
     await expect(importKey(secret)).rejects.toThrow(new KeyError('unknown key field'));
+  });
+
+  it.each([[null], [undefined], [[]], ['pem'], [7]])('rejects an input of %j', async input => {
+    await expect(importKey(input as never)).rejects.toThrow(
+      new KeyError('key fields must be an object'),
+    );
   });
 
   it('accepts a class instance with fields of its own, such as a database row', async () => {
@@ -147,6 +166,21 @@ describe('importKey', () => {
     await expect(importKey(rsaPem(1024))).rejects.toThrow(/at least 2048/);
   });
 
+  it.each([1, 2, 3, 65_535, 65_536])('rejects an RSA public exponent of %i', async exponent => {
+    const publicKey = JSON.stringify(rsaPublicJwk(exponent));
+    await expect(importKey({ publicKey })).rejects.toThrow(
+      new KeyError('RSA public exponent must be odd and at least 65537'),
+    );
+  });
+
+  it('rejects a private RSA key with public exponent 3, and accepts 65537', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 3 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+    await expect(importKey({ privateKey: pem })).rejects.toThrow(/public exponent/);
+    const publicKey = JSON.stringify(rsaPublicJwk(65_537));
+    await expect(importKey({ publicKey })).resolves.toMatchObject({ alg: 'RS256' });
+  });
+
   it('warns for RSA 2048 only', async () => {
     const weak = await importKey(rsa2048);
     expect(weak.warnings).toHaveLength(1);
@@ -241,7 +275,7 @@ describe('importKey', () => {
 });
 
 describe('importKey: private key material in publicKey', () => {
-  const members = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'];
+  const members = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
 
   it('rejects a PKCS#8 PEM passed as publicKey, naming the field only', async () => {
     const { privateKey } = ed25519Pem();
@@ -341,6 +375,90 @@ describe('importKey: private key material in publicKey', () => {
       );
       await expect(importKey({ ...pair, kid: 'x'.repeat(256) })).resolves.toBeDefined();
     });
+  });
+});
+
+describe('importKey: metadata of a JWK', () => {
+  const pair = ed25519Pem();
+  const pub = JSON.parse(toJwkJson(createPublicKey(pair.publicKey))) as object;
+  const priv = JSON.parse(toJwkJson(createPrivateKey(pair.privateKey))) as object;
+  const rsa = JSON.parse(toJwkJson(createPublicKey(rsa3072.publicKey))) as object;
+
+  const fromPublic = (members: object, alg?: SigningAlgorithm) =>
+    importKey({ publicKey: JSON.stringify({ ...pub, ...members }), alg });
+  const fromPrivate = (members: object, alg?: SigningAlgorithm) =>
+    importKey({ privateKey: JSON.stringify({ ...priv, ...members }), alg });
+
+  it.each([['enc'], [''], [null], [['sig']]])('rejects use %j', async use => {
+    await expect(fromPublic({ use })).rejects.toThrow(
+      new KeyError('use of the publicKey JWK must be sig'),
+    );
+    await expect(fromPrivate({ use })).rejects.toThrow(
+      new KeyError('use of the privateKey JWK must be sig'),
+    );
+  });
+
+  it.each([[[]], [['encrypt']], [['deriveKey', 'wrapKey']], ['sign verify'], [null]])(
+    'rejects key_ops %j',
+    async key_ops => {
+      await expect(fromPublic({ key_ops })).rejects.toThrow(
+        new KeyError('key_ops of the publicKey JWK must include verify'),
+      );
+      await expect(fromPrivate({ key_ops })).rejects.toThrow(
+        new KeyError('key_ops of the privateKey JWK must include sign'),
+      );
+    },
+  );
+
+  it('needs verify for a public JWK and sign for a private one', async () => {
+    await expect(fromPublic({ key_ops: ['sign'] })).rejects.toThrow(/key_ops/);
+    await expect(fromPrivate({ key_ops: ['verify'] })).rejects.toThrow(/key_ops/);
+    await expect(fromPublic({ use: 'sig', key_ops: ['verify'] })).resolves.toBeDefined();
+    await expect(fromPrivate({ use: 'sig', key_ops: ['sign'] })).resolves.toBeDefined();
+  });
+
+  it.each([['ES256'], ['RS256'], ['none'], [''], [null], [1]])(
+    'rejects alg %j on an Ed25519 JWK, configured or inferred',
+    async jwkAlg => {
+      await expect(fromPublic({ alg: jwkAlg }, 'Ed25519')).rejects.toThrow(
+        new KeyError('alg of the publicKey JWK does not match alg Ed25519'),
+      );
+      await expect(fromPrivate({ alg: jwkAlg }, 'Ed25519')).rejects.toThrow(
+        new KeyError('alg of the privateKey JWK does not match alg Ed25519'),
+      );
+      await expect(fromPublic({ alg: jwkAlg })).rejects.toThrow(KeyError);
+      await expect(fromPrivate({ alg: jwkAlg })).rejects.toThrow(KeyError);
+    },
+  );
+
+  it.each(['Ed25519', 'EdDSA'])('accepts alg %s on an Ed25519 JWK', async alg => {
+    await expect(fromPublic({ alg })).resolves.toMatchObject({ alg: 'Ed25519' });
+    await expect(fromPrivate({ alg }, 'Ed25519')).resolves.toMatchObject({ alg: 'Ed25519' });
+  });
+
+  it('never uses an RSA JWK with another alg than its own', async () => {
+    const importRsa = (jwkAlg: string, alg?: SigningAlgorithm) =>
+      importKey({ publicKey: JSON.stringify({ ...rsa, alg: jwkAlg }), alg });
+    await expect(importRsa('PS256', 'RS256')).rejects.toThrow(KeyError);
+    // Nobody wrote RS256 here, so the message says where it comes from and what to do.
+    await expect(importRsa('PS256')).rejects.toThrow(
+      new KeyError(
+        'alg of the publicKey JWK is not RS256, the default for this key; set the alg option, or remove alg from the JWK',
+      ),
+    );
+    await expect(importRsa('PS256', 'PS256')).resolves.toMatchObject({ alg: 'PS256' });
+    for (const alg of ['RSA-OAEP-256', 'RS512', 'EdDSA']) {
+      await expect(importRsa(alg)).rejects.toThrow(KeyError);
+    }
+  });
+
+  it('checks both JWKs of a pair, and imports what WebCrypto exports', async () => {
+    const input = (members: object) => ({
+      privateKey: JSON.stringify({ ...priv, alg: 'Ed25519', key_ops: ['sign'], ext: true }),
+      publicKey: JSON.stringify({ ...pub, alg: 'Ed25519', key_ops: ['verify'], ...members }),
+    });
+    await expect(importKey(input({}))).resolves.toBeDefined();
+    await expect(importKey(input({ use: 'enc' }))).rejects.toThrow(/use of the publicKey JWK/);
   });
 });
 

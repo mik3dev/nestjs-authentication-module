@@ -2,7 +2,7 @@
 
 Framework-agnostic JWT key management and signing primitives built on [jose](https://github.com/panva/jose). No Nest dependency. Used by [`@mik3dev/nestjs-auth`](../nestjs-auth).
 
-Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65` (post-quantum, Node >= 24.7). `none`, `HS*` and the polymorphic `EdDSA` are never accepted.
+Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65` (post-quantum, Node >= 24.7). `none`, `HS*` and the polymorphic `EdDSA` are never accepted. The one exception is the `alg` of a JWK given to `importKey`: `EdDSA` on an Ed25519 key is read as `Ed25519`.
 
 ## Keys
 
@@ -23,10 +23,11 @@ const store = await StaticKeyStore.create([
 ```
 
 - `kid` precedence: the `kid` option, then a string `kid` in the JWK JSON, then the thumbprint. An empty, non-string or longer than 256 characters `kid` is a `KeyError`.
-- Unknown fields and options are refused with a `KeyError` that names them (`unknown key field "statuss"`, `unknown option "algo"`): `importKey`, `StaticKeyStore.create`, `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` and `verifyJwt`. An instance of a class of yours is not checked for unknown names.
+- Unknown fields and options are refused with a `KeyError` that names them (`unknown key field "statuss"`, `unknown option "algo"`): `importKey`, `StaticKeyStore.create`, `MemoryKeyStore.generate`, `RemoteJwks`, `signJwt` and `verifyJwt`. An instance of a class of yours is not checked for unknown names. A list, a string or `null` in place of the object is a `KeyError` too.
 - `privateKey` also takes the bytes of a PEM (`Uint8Array`, `Buffer`). They are read in place, with no string copy (a string cannot be zeroed), and are not changed: call `bytes.fill(0)` once `importKey` or `StaticKeyStore.create` has settled. A JWK has to be a string.
 - Key states: `next` (published, does not sign yet), `active` (signs and verifies), `retiring` (verifies only). Removing a key revokes it.
-- RSA keys below 2048 bits are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
+- A JWK is only imported for what it says it is for. It is a `KeyError` when `use` is present and not `sig`, when `key_ops` is present without `sign` (`privateKey`) or `verify` (`publicKey`), and when `alg` is present and not the algorithm of the key here (a `null` counts as present). An RSA key is `RS256` unless the `alg` option says otherwise, so a JWK with `"alg": "PS256"` and no `alg` option is refused. Do not change the algorithm of a key that already signs: its `kid` stays the same, and clients that have it cached refuse the new tokens. Allow the new algorithm in the clients and use a new key, published as `next` first.
+- RSA keys below 2048 bits, or with a public exponent that is even or below 65537, are refused; 2048 to 3071 bits import with a warning (`key.warnings`). EC curves must match the algorithm. Duplicate kids are an error.
 - A store has at least one `active` key and at most one per algorithm. See [Several algorithms](#several-algorithms).
 - `MemoryKeyStore.generate({ alg?, gracePeriodMs, now? })` creates an `active` and a `next` key; `rotate()` promotes `next`, retires the old key for `gracePeriodMs` and publishes a fresh `next`. A `retiring` key never keeps its `privateKey`. Keys live in memory only: lost on restart, not shared across instances.
 
@@ -82,7 +83,7 @@ const claims = await verifyJwt(token, keyStoreResolver(store), {
 });
 ```
 
-`signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative safe integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing; `expiresIn` must then be whole seconds, a positive safe integer, not a timespan string). `verifyJwt` needs a `typ` rule (`{ values, allowMissing? }`), since `typ` is what tells an access token (`at+jwt`) from an ID token (`JWT`) of the same issuer: the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. `typ: 'any'` skips the check. Leaving `typ` out is a `KeyError`.
+`expiresIn` is seconds or a timespan such as `'15m'`. One that gives a token that is already expired (`0`, a negative number, `'-5m'`, `'5m ago'`, `NaN`) is a `KeyError`. `signJwt` also takes `typ` (JOSE header, default `'JWT'`), `jwtId` (sets `jti`) and `issuedAt` (epoch seconds, a non-negative safe integer: sets `iat` and makes `exp` = `issuedAt` + `expiresIn`, so both follow your clock instead of the wall clock at signing; `expiresIn` must then be whole seconds, a positive safe integer, not a timespan string). `verifyJwt` needs a `typ` rule (`{ values, allowMissing? }`), since `typ` is what tells an access token (`at+jwt`) from an ID token (`JWT`) of the same issuer: the header `typ` must match one of `values` (case-insensitive, a leading `application/` is ignored), and a token without `typ` is rejected unless `allowMissing` is true. A mismatch is a `TokenError` with cause `TypMismatch`. `typ: 'any'` skips the check. Leaving `typ` out is a `KeyError`.
 
 ```typescript
 const at = await signJwt(key, { sub: 'u1' }, { issuer, audience, expiresIn: '15m', typ: 'at+jwt', jwtId: crypto.randomUUID() });
@@ -90,7 +91,7 @@ await verifyJwt(at, resolver, { issuer, audience, algorithms: SIGNING_ALGORITHMS
 await verifyJwt(idToken, resolver, { issuer, audience: clientId, algorithms: ['RS256'], typ: { values: ['JWT'], allowMissing: true } });
 ```
 
-`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. An unknown option is a `KeyError`, and so is an `issuer` or `audience` that is missing or empty (a setting that was never defined would otherwise accept a token from any issuer or for any API), a `typ` that is missing or not a rule, and a `clockToleranceSec` that is not a number of 0 or more (the string `'1y'` would otherwise accept a token that expired months ago). `audience` can be a list, for a route that serves several APIs: one match is enough. Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the keys cannot be read, the token is not checked and the error is `KeysUnavailableError`, which is **not** a `TokenError`: the token may be good, so answer 503 and not 401, and never accept it. Its cause name is `KeyResolutionError` (a key store that throws or returns no keys, or a resolver that throws) or `JwksUnavailable` (a `RemoteJwks` with no usable cached set). In a `KeyResolver` of your own, throw `TokenError` when no key matches; any other error counts as keys that could not be read. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
+`verifyJwt` checks the header algorithm against the allow-list and against the resolved key's own algorithm before verifying the signature. `exp` and `sub` are always required: `exp` must be a finite number and `sub` a non-empty string. An unknown option is a `KeyError`, and so is an `issuer` or `audience` that is missing or empty (a setting that was never defined would otherwise accept a token from any issuer or for any API), an `algorithms` list that is missing, empty or has an unknown algorithm, a `typ` that is missing or not a rule (its `values` must be strings), and a `clockToleranceSec` that is not a number of 0 or more (the string `'1y'` would otherwise accept a token that expired months ago). `audience` can be a list, for a route that serves several APIs: one match is enough. Other failures throw `TokenError` with a fixed message and a sanitized cause: claims and token contents never travel in errors. When the keys cannot be read, the token is not checked and the error is `KeysUnavailableError`, which is **not** a `TokenError`: the token may be good, so answer 503 and not 401, and never accept it. Its cause name is `KeyResolutionError` (a key store that throws or returns no keys, or a resolver that throws) or `JwksUnavailable` (a `RemoteJwks` with no usable cached set). A `KeyResolver` of your own only gets a `kid` that is a string or absent; a token with any other `kid` is a `TokenError`. In it, throw `TokenError` when no key matches; any other error counts as keys that could not be read. `KeyStore.getVerificationKeys()` is called on every verification, so keep it cheap and cached.
 
 ## Remote JWKS
 
@@ -117,7 +118,7 @@ await verifyJwt(token, jwks.resolver, { issuer, audience, algorithms: ['Ed25519'
 
 Notes:
 
-- The token must carry a `kid`. Keys without `kid`, with `alg` missing or outside `algorithms`, with `use` other than `sig`, with `key_ops` lacking `verify`, with private members, or with a duplicate `kid` are skipped. Some providers (for example Microsoft Entra ID) omit `alg` from their JWKS; use local keys for those.
+- The token must carry a `kid`. Keys without `kid`, with `alg` missing or outside `algorithms`, with `use` other than `sig`, with `key_ops` lacking `verify`, with an RSA public exponent that is even or below 65537, with private members, or with a duplicate `kid` are skipped. Some providers (for example Microsoft Entra ID) omit `alg` from their JWKS; use local keys for those.
 - Redirects are refused. A response with no usable keys is a failure, never an empty success.
 - Rotation interval must exceed the client cache time (10 min cache + any HTTP cache on the endpoint, at least 15 min in total): rotating faster defeats the `next` pre-publication.
 

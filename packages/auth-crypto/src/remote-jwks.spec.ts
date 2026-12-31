@@ -1,7 +1,8 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { ed25519Pem, mlDsaPem, rsaPem } from './__fixtures__/keys';
+import { ed25519Pem, mlDsaPem, rsaPem, rsaPublicJwk } from './__fixtures__/keys';
 import { mlDsaSupported } from './ml-dsa';
+import type { SigningAlgorithm } from './algorithms';
 import { importKey } from './keys';
 import { signJwt, verifyJwt } from './jwt';
 import { KeyError, KeysUnavailableError, TokenError } from './errors';
@@ -270,6 +271,56 @@ describe('RemoteJwks', () => {
     });
   });
 
+  it('an unknown kid is an outage when the set expires while the refresh fails', async () => {
+    const { remote, fetch, advance } = await setup();
+    await remote.resolver(header('k1')); // fetchedAt = 0
+    advance(3_600_000 - 1);
+    fetch.mockImplementationOnce(() => {
+      advance(1); // the request takes the set past maxStaleMs
+      return Promise.reject(new Error('blocked'));
+    });
+    const err = await remote.resolver(header('other')).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeysUnavailableError);
+    expect((err as Error).cause).toEqual({ name: 'JwksUnavailable' });
+  });
+
+  describe('a clock that steps back', () => {
+    const HOUR = 3_600_000;
+
+    it('holds back the next fetch for one cooldown, not for the size of the step', async () => {
+      const { remote, fetch, advance } = await setup();
+      fetch.mockRejectedValueOnce(new Error('down'));
+      await expect(remote.resolver(header('k1'))).rejects.toBeInstanceOf(KeysUnavailableError);
+      advance(-HOUR);
+      await expect(remote.resolver(header('k1'))).rejects.toBeInstanceOf(KeysUnavailableError);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      advance(30_000);
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not lift the cooldown, however often it steps', async () => {
+      const { remote, fetch, advance } = await setup();
+      for (let i = 0; i < 200; i += 1) {
+        await expect(remote.resolver(header('other'))).rejects.toBeInstanceOf(TokenError);
+        advance(-1);
+      }
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not keep a stale set alive for the size of the step', async () => {
+      const { remote, fetch, advance } = await setup();
+      await remote.resolver(header('k1'));
+      fetch.mockRejectedValue(new Error('blocked'));
+      advance(-24 * HOUR);
+      await expect(remote.resolver(header('k1'))).resolves.toBeDefined();
+      advance(HOUR);
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'JwksUnavailable' },
+      });
+    });
+  });
+
   describe('option validation', () => {
     const URL_OK = 'https://issuer.example/jwks';
     const build = (options: RemoteJwksOptions) => () => new RemoteJwks(URL_OK, options);
@@ -303,6 +354,22 @@ describe('RemoteJwks', () => {
       expect(build({ algorithms: ['HS256' as never] })).toThrow(KeyError);
       expect(build({ algorithms: ['ES256', 'none' as never] })).toThrow(KeyError);
       expect(build({ algorithms: 'ES256' as never })).toThrow(KeyError);
+      expect(build({ algorithms: Object.assign([], { 1: 'ES256' }) as never })).toThrow(KeyError);
+    });
+
+    it('keeps the algorithms it validated when the caller changes the list', async () => {
+      const algorithms: SigningAlgorithm[] = ['ES256'];
+      const { remote, fetch } = await setup(undefined, { algorithms });
+      algorithms.push('Ed25519');
+      await expect(remote.resolver(header('k1'))).rejects.toMatchObject({
+        cause: { name: 'AlgorithmNotAllowed' },
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    // A list of algorithms passed as the options would otherwise leave the whole allow-list on.
+    it.each([[['Ed25519']], ['Ed25519'], [null]])('rejects options of %j', options => {
+      expect(build(options as never)).toThrow(new KeyError('options must be an object'));
     });
 
     it('rejects an http: url unless allowInsecureUrl', () => {
@@ -480,6 +547,16 @@ describe('RemoteJwks', () => {
         await expect(remote.resolver(header(kid))).rejects.toBeInstanceOf(TokenError);
     });
 
+    it.each([1, 2, 3])('skips an RSA key with public exponent %i', async exponent => {
+      const weak = { ...rsaPublicJwk(exponent), kid: 'weak', alg: 'RS256' };
+      const good = { ...rsaPublicJwk(65_537), kid: 'good', alg: 'RS256' };
+      const { remote } = await setup([weak, good]);
+      await expect(remote.resolver(header('good', 'RS256'))).resolves.toBeDefined();
+      await expect(remote.resolver(header('weak', 'RS256'))).rejects.toMatchObject({
+        cause: { name: 'UnknownKid' },
+      });
+    });
+
     it('reports "no usable keys" when none survive', async () => {
       const { remote } = await setup([{ kty: 'OKP', kid: 'x', alg: 'HS256' }, 'junk']);
       await expect(remote.resolver(header('x'))).rejects.toMatchObject({
@@ -498,7 +575,7 @@ describe('RemoteJwks', () => {
       );
     });
 
-    it.each(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'])(
+    it.each(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'])(
       'skips a fetched JWK carrying the private member %s',
       async member => {
         const leaked = { ...(await publishedJwk(ed25519Pem(), 'leaky')), [member]: 'AAAA' };

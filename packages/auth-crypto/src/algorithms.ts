@@ -8,6 +8,8 @@ export const DEFAULT_ALGORITHM: SigningAlgorithm = 'Ed25519';
 
 /** Smallest accepted RSA modulus in bits; a smaller RSA key is refused. */
 export const MIN_RSA_MODULUS_LENGTH = 2048;
+/** Smallest accepted RSA public exponent (FIPS 186-5). */
+export const MIN_RSA_PUBLIC_EXPONENT = 65_537n;
 /** RSA modulus in bits below which a key is accepted with a warning (2048-3071 bits). */
 export const RECOMMENDED_RSA_MODULUS_LENGTH = 3072;
 

@@ -7,6 +7,7 @@ import {
   isSigningAlgorithm,
   KEY_STATUSES,
   MIN_RSA_MODULUS_LENGTH,
+  MIN_RSA_PUBLIC_EXPONENT,
   RECOMMENDED_RSA_MODULUS_LENGTH,
   type KeyStatus,
   type SigningAlgorithm,
@@ -32,7 +33,10 @@ export interface KeyInput {
    * A non-empty string of at most 256 characters.
    */
   kid?: string;
-  /** Inferred from the key when omitted. */
+  /**
+   * Inferred from the key when omitted (RS256 for every RSA key). A JWK that has an `alg` of its own
+   * must have this one.
+   */
   alg?: SigningAlgorithm;
   /** Default 'active'. */
   status?: KeyStatus;
@@ -92,27 +96,47 @@ function validateKid(kid: unknown): string {
   return kid;
 }
 
-/** The `kid` member of a JWK JSON string, when it is a string. Never throws. */
-function jwkKid(value: string | Uint8Array | undefined): unknown {
-  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return undefined;
+/** The members of a JWK JSON string; none for a PEM or invalid JSON. Never throws. */
+function jwkMembers(value: string | Uint8Array | undefined): Record<string, unknown> {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return {};
   try {
-    const jwk = JSON.parse(value) as unknown;
-    const kid =
-      typeof jwk === 'object' && jwk !== null ? (jwk as { kid?: unknown }).kid : undefined;
-    return typeof kid === 'string' ? kid : undefined;
+    return JSON.parse(value) as Record<string, unknown>;
   } catch {
-    return undefined;
+    return {}; // reported as invalid by parseKey
   }
 }
 
-/** The `kty` of a JWK JSON string, when it is a string. Never throws. */
-function jwkKty(value: string | Uint8Array | undefined): unknown {
-  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return undefined;
-  try {
-    const jwk = JSON.parse(value) as unknown;
-    return typeof jwk === 'object' && jwk !== null ? (jwk as { kty?: unknown }).kty : undefined;
-  } catch {
-    return undefined;
+/** The `kid` member of a JWK JSON string, when it is a string. */
+function jwkKid(value: string | Uint8Array | undefined): string | undefined {
+  const { kid } = jwkMembers(value);
+  return typeof kid === 'string' ? kid : undefined;
+}
+
+/**
+ * A JWK that says what it is for is only used for that: an encryption key, or a key of another
+ * algorithm, must not become a signing key here. `EdDSA` is the older name of `Ed25519`.
+ */
+function assertJwkMetadata(
+  field: Field,
+  input: KeyInput,
+  alg: SigningAlgorithm,
+): void {
+  const jwk = jwkMembers(input[field]);
+  if (jwk.use !== undefined && jwk.use !== 'sig') {
+    throw new KeyError(`use of the ${field} JWK must be sig`);
+  }
+  const operation = field === 'privateKey' ? 'sign' : 'verify';
+  const { key_ops: keyOps } = jwk;
+  if (keyOps !== undefined && !(Array.isArray(keyOps) && keyOps.includes(operation))) {
+    throw new KeyError(`key_ops of the ${field} JWK must include ${operation}`);
+  }
+  const sameAlg = jwk.alg === alg || (jwk.alg === 'EdDSA' && alg === 'Ed25519');
+  if (jwk.alg !== undefined && !sameAlg) {
+    throw new KeyError(
+      input.alg === undefined
+        ? `alg of the ${field} JWK is not ${alg}, the default for this key; set the alg option, or remove alg from the JWK`
+        : `alg of the ${field} JWK does not match alg ${alg}`,
+    );
   }
 }
 
@@ -120,8 +144,8 @@ function jwkKty(value: string | Uint8Array | undefined): unknown {
 function requiresMlDsa(input: KeyInput): boolean {
   return (
     input.alg === 'ML-DSA-65' ||
-    jwkKty(input.privateKey) === 'AKP' ||
-    jwkKty(input.publicKey) === 'AKP'
+    jwkMembers(input.privateKey).kty === 'AKP' ||
+    jwkMembers(input.publicKey).kty === 'AKP'
   );
 }
 
@@ -228,10 +252,13 @@ function resolveAlg(
   return alg;
 }
 
-function checkRsaSize(publicKey: KeyObject): string[] {
-  const bits = publicKey.asymmetricKeyDetails?.modulusLength ?? 0;
+function checkRsaKey(publicKey: KeyObject): string[] {
+  const { modulusLength: bits = 0, publicExponent = 0n } = publicKey.asymmetricKeyDetails ?? {};
   if (bits < MIN_RSA_MODULUS_LENGTH) {
     throw new KeyError(`RSA modulus is ${bits} bits; at least ${MIN_RSA_MODULUS_LENGTH} required`);
+  }
+  if (publicExponent < MIN_RSA_PUBLIC_EXPONENT || publicExponent % 2n === 0n) {
+    throw new KeyError(`RSA public exponent must be odd and at least ${MIN_RSA_PUBLIC_EXPONENT}`);
   }
   return bits < RECOMMENDED_RSA_MODULUS_LENGTH
     ? [`RSA modulus is ${bits} bits; ${RECOMMENDED_RSA_MODULUS_LENGTH} or more is recommended`]
@@ -251,9 +278,9 @@ const KEY_FIELDS: Record<keyof KeyInput, true> = {
  * Parses and validates a PEM or JWK key and returns it as a `ManagedKey`.
  *
  * The algorithm is inferred from the key unless `alg` is set, and the `kid` defaults to the RFC 7638
- * thumbprint. Throws `KeyError` for an unsupported, mismatched or too weak key and for an unknown
- * field; the message names
- * the field only and never contains key material.
+ * thumbprint. Throws `KeyError` for an unsupported, mismatched or too weak key, for a JWK whose own
+ * `use`, `key_ops` or `alg` says that it is for something else, and for an unknown field; the message
+ * names the field only and never contains key material.
  */
 export async function importKey(input: KeyInput): Promise<ManagedKey> {
   assertKnownOptions(input, KEY_FIELDS, 'key field');
@@ -283,7 +310,9 @@ export async function importKey(input: KeyInput): Promise<ManagedKey> {
 
   const exported = exportPublicJwk(publicKey);
   const alg = resolveAlg(input, publicKey, publicKey.asymmetricKeyDetails?.namedCurve);
-  const warnings = ALGORITHM_SPECS[alg].keyType === 'rsa' ? checkRsaSize(publicKey) : [];
+  const warnings = ALGORITHM_SPECS[alg].keyType === 'rsa' ? checkRsaKey(publicKey) : [];
+  assertJwkMetadata('privateKey', input, alg);
+  assertJwkMetadata('publicKey', input, alg);
 
   const members: Record<string, string> = {};
   for (const m of PUBLIC_MEMBERS) {
