@@ -102,3 +102,36 @@ test('renovate.json disables docker majors (postgres in examples and CI), bumped
   assert.deepEqual(rule.matchUpdateTypes, ['major']);
   assert.equal(rule.enabled, false);
 });
+
+const root = (file) => readFileSync(join(dirname(path), file), 'utf8');
+
+test('renovate.json updates examples and tests, but not node_modules or fixtures', () => {
+  // Replaces the list of config:recommended, which also ignores **/examples/** and **/tests/**.
+  assert.deepEqual(config.ignorePaths, ['**/node_modules/**', '**/__fixtures__/**']);
+});
+
+for (const [major, dirs] of [
+  [11, ['compat-nest11', 'compat-modules-nest11']],
+  [12, ['compat-nest12', 'compat-modules-nest12', 'readme-snippets', 'skill-snippets']],
+]) {
+  test(`renovate.json keeps the Nest ${major} test packages on Nest ${major}`, () => {
+    const rule = rules.find((r) => r.allowedVersions === `<${major + 1}` && r.matchFileNames);
+    assert.ok(rule, `Nest ${major} rule`);
+    assert.deepEqual(rule.matchPackageNames, ['@nestjs/**']);
+    assert.deepEqual(rule.matchFileNames, dirs.map((d) => `tests/${d}/**`));
+    for (const dir of dirs) {
+      const { dependencies, devDependencies } = JSON.parse(root(`tests/${dir}/package.json`));
+      for (const [name, range] of Object.entries({ ...dependencies, ...devDependencies })) {
+        if (/^@nestjs\/(common|core|platform-express|websockets)$/.test(name)) {
+          assert.match(range, new RegExp(`^\\^${major}\\.`), `${dir}: ${name}`);
+        }
+      }
+    }
+  });
+}
+
+test('the examples compose file and CI run the same Postgres digest', () => {
+  const image = (file) => root(file).match(/image: (postgres:\S+@sha256:[0-9a-f]{64})/)?.[1];
+  assert.ok(image('examples/docker-compose.yml'));
+  assert.equal(image('examples/docker-compose.yml'), image('.github/workflows/ci.yml'));
+});

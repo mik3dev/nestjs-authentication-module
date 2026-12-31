@@ -5,6 +5,7 @@
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
   "lockFileMaintenance": { "enabled": false },
+  "ignorePaths": ["**/node_modules/**", "**/__fixtures__/**"],
   "packageRules": [
     {
       "matchDepTypes": ["devDependencies"],
@@ -46,6 +47,23 @@
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["major"],
       "enabled": false
+    },
+    {
+      "description": "These test packages prove the library on Nest 11: never move them to another major.",
+      "matchFileNames": ["tests/compat-nest11/**", "tests/compat-modules-nest11/**"],
+      "matchPackageNames": ["@nestjs/**"],
+      "allowedVersions": "<12"
+    },
+    {
+      "description": "Same for the test packages that stand for Nest 12.",
+      "matchFileNames": [
+        "tests/compat-nest12/**",
+        "tests/compat-modules-nest12/**",
+        "tests/readme-snippets/**",
+        "tests/skill-snippets/**"
+      ],
+      "matchPackageNames": ["@nestjs/**"],
+      "allowedVersions": "<13"
     }
   ]
 }

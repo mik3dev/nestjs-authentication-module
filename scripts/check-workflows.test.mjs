@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBaseline, checkCodeql, checkDocs, checkPublish, checkReleasePr } from './check-workflows.mjs';
+import { checkoutsWithoutCredentials } from './workflow-yaml.mjs';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -705,3 +706,55 @@ test('checkReleasePr reports an npm credential once', () => {
   const v = checkReleasePr(releasePr({ extra: '\n        env:\n          NPM_TOKEN: x' }));
   assert.equal(v.filter((m) => /npm credential/.test(m)).length, 1, v.join('\n'));
 });
+
+const jobOf = (...steps) => ['  build:', '    steps:', ...steps.join('\n').split('\n')];
+const NO_CREDENTIALS = '        with:\n          persist-credentials: false';
+const checkoutViolation = ['build job: checkout must set persist-credentials: false'];
+
+for (const [name, first] of [
+  ['a name', '      - name: Checkout'],
+  ['an id', '      - id: co'],
+  ['a quoted name', '      - "name": Checkout'],
+]) {
+  const step = `${first}\n        uses: actions/checkout@${SHA}`;
+  test(`checkoutsWithoutCredentials reports a step starting with ${name}, despite a later checkout that has it`, () => {
+    assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(step, CO())), checkoutViolation);
+  });
+  test(`checkoutsWithoutCredentials accepts a step starting with ${name} that sets it`, () => {
+    assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(`${step}\n${NO_CREDENTIALS}`)), []);
+  });
+}
+
+test('checkoutsWithoutCredentials accepts the setting written before uses:', () => {
+  const step = `      - name: Checkout\n${NO_CREDENTIALS}\n        uses: actions/checkout@${SHA}`;
+  assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(step)), []);
+});
+
+test('checkoutsWithoutCredentials does not borrow the setting of an earlier step', () => {
+  const step = `      - name: Checkout\n        uses: actions/checkout@${SHA}`;
+  assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(CO(), step)), checkoutViolation);
+});
+
+const LONE_DASH = `      -\n        name: again\n        uses: actions/checkout@${SHA}`;
+test('checkoutsWithoutCredentials reports a step opened by a lone dash after a safe one', () => {
+  assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(CO(), LONE_DASH)), checkoutViolation);
+});
+test('checkoutsWithoutCredentials accepts a step opened by a lone dash that sets it', () => {
+  assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(`${LONE_DASH}\n${NO_CREDENTIALS}`)), []);
+});
+
+test('checkoutsWithoutCredentials is not cut short by a comment at a lower indent', () => {
+  const step = `      - name: Checkout\n  # note\n        uses: actions/checkout@${SHA}\n# note\n${NO_CREDENTIALS}`;
+  assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(step)), []);
+});
+
+for (const [where, lines] of [
+  ['under env:', '        env:\n          persist-credentials: false'],
+  ['in a block scalar', '        env:\n          NOTE: |\n            persist-credentials: false'],
+  ['nested under another input of with:', '        with:\n          sparse-checkout: |\n            persist-credentials: false'],
+]) {
+  test(`checkoutsWithoutCredentials does not accept the setting ${where}`, () => {
+    const step = `      - name: Checkout\n${lines}\n        uses: actions/checkout@${SHA}`;
+    assert.deepEqual(checkoutsWithoutCredentials('build', jobOf(step)), checkoutViolation);
+  });
+}
