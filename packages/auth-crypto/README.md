@@ -2,7 +2,7 @@
 
 Framework-agnostic JWT key management and signing primitives built on [jose](https://github.com/panva/jose). No Nest dependency. Used by [`@mik3dev/nestjs-auth`](../nestjs-auth).
 
-Alpha. Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65` (post-quantum, Node >= 24.7). `none`, `HS*` and the polymorphic `EdDSA` are never accepted. The one exception is the `alg` of a JWK given to `importKey`: `EdDSA` on an Ed25519 key is read as `Ed25519`.
+Algorithms (allow-list): `Ed25519` (default), `ES256`, `ES384`, `PS256`, `RS256`, `ML-DSA-65` (post-quantum, Node >= 24.7). `none`, `HS*` and the polymorphic `EdDSA` are never accepted. The one exception is the `alg` of a JWK given to `importKey`: `EdDSA` on an Ed25519 key is read as `Ed25519`.
 
 ## Keys
 
