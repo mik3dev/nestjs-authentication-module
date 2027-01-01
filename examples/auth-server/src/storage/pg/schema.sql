@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS revoked_jtis (
 --   DELETE FROM revoked_jtis WHERE expires_at <= now_ms;
 --   -- A family goes as a whole, 5 min after its last token has expired: its used tokens are how a
 --   -- replay is noticed while a thief may hold a live one. The 5 min are for a refresh under way: the
---   -- last token was used just before it expired, and the next one is not saved yet:
+--   -- last token was used just before it expired, and the next one is not saved yet (versions before
+--   -- 1.0.1, and later ones when `find` does not answer like `consume`):
 --   DELETE FROM refresh_tokens t
 --    WHERE t.expires_at <= now_ms - 300000
 --      AND NOT EXISTS (SELECT 1 FROM refresh_tokens r

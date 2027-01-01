@@ -43,6 +43,18 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       });
     });
 
+    // A refresh saves the new token before it uses up the old one.
+    it('saving a successor leaves the token before it usable, and using that one leaves the successor', async () => {
+      const store = await make();
+      const old = record();
+      const next = record({ familyId: old.familyId });
+      await store.save(old);
+      await store.save(next);
+      expect(await store.find(old.tokenHash, T0)).toEqual({ status: 'ok', record: old });
+      expect(await store.consume(old.tokenHash, T0)).toEqual({ status: 'ok', record: old });
+      expect(await store.consume(next.tokenHash, T0)).toEqual({ status: 'ok', record: next });
+    });
+
     it('a used token of a session without a client brings back none', async () => {
       const store = await make();
       const base = record();

@@ -425,6 +425,17 @@ describe('the client of a refresh token', () => {
     );
   });
 
+  it('a live token that find misses: another client cannot end the session with revokeSession', async () => {
+    const service = await setup();
+    const mine = await login(service, 'app-1');
+    vi.spyOn(store, 'find').mockResolvedValue({ status: 'invalid' });
+    const revokeFamily = vi.spyOn(store, 'revokeFamily');
+    events.length = 0;
+    await service.revokeSession(mine.refreshToken, { clientId: 'app-2' });
+    expect(revokeFamily).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+
   it('a live token that find misses: its client refreshes, another one gets a 401 but uses it up', async () => {
     const service = await setup();
     const mine = await login(service, 'app-1');
