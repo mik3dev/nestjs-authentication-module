@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-The project is in alpha. Only the latest `1.0.0-alpha.N` release (npm tag `latest`) of the four packages receives security fixes. The four packages are versioned together.
+Only the latest `1.x` release (npm tag `latest`) of the four packages receives security fixes. The four packages are versioned together.
 
 | Version | Supported |
 |---|---|
-| latest `1.0.0-alpha.N` | yes |
-| older alphas | no |
+| latest `1.x` | yes |
+| older `1.x` versions and the `1.0.0` alphas | no: upgrade to the latest |
 | `nestjs-authentication-module` (pre-revamp, legacy package) | no: unmaintained and insecure, use `@mik3dev/nestjs-auth` |
 
 ## Reporting a vulnerability
