@@ -387,12 +387,14 @@ describe('AuthenticationService.refreshSession', () => {
     const store = spyStore(inner);
     const service = await setup({ refreshTokenStore: store });
     const s0 = await service.issueSession('u1', { amr: ['pwd'] });
-    store.consume.mockImplementationOnce(async (hash, now) => {
-      const result = await inner.consume(hash, now);
-      if (result.status !== 'ok') return result;
-      const session = { ...result.record.session, claims: null, scope: null, roles: null };
-      return { ...result, record: { ...result.record, session: session as never } };
-    });
+    for (const method of ['find', 'consume'] as const) {
+      store[method].mockImplementationOnce(async (hash, now) => {
+        const result = await inner[method](hash, now);
+        if (result.status !== 'ok') return result;
+        const session = { ...result.record.session, claims: null, scope: null, roles: null };
+        return { ...result, record: { ...result.record, session: session as never } };
+      });
+    }
     const s1 = await service.refreshSession(s0.refreshToken);
     expect(s1).not.toHaveProperty('scope');
     const claims = await verify(s1.accessToken);
@@ -480,7 +482,7 @@ describe('AuthenticationService.refreshSession', () => {
     };
     const store = spyStore();
     const service = await setup({ refreshTokenStore: store }, flaky);
-    const { refreshToken } = await service.issueSession('u1', { amr: ['pwd'] });
+    const { refreshToken, sessionId } = await service.issueSession('u1', { amr: ['pwd'] });
 
     keysDown = true;
     await expect(service.refreshSession(refreshToken)).rejects.toBe(keyFailure);
@@ -498,10 +500,9 @@ describe('AuthenticationService.refreshSession', () => {
     const saveError = await service.refreshSession(refreshToken).catch((e: unknown) => e);
     expect(saveError).toBe(saveFailure);
     expect(saveError).not.toBeInstanceOf(UnauthorizedException);
-    // Fail closed: the presented token stays consumed.
-    await expect(service.refreshSession(refreshToken)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    expect(store.consume).toHaveBeenCalledTimes(1); // only the one that failed
+    // Neither failure used the token up: the client retries with it.
+    expect((await service.refreshSession(refreshToken)).sessionId).toBe(sessionId);
 
     // A reuse whose revokeFamily fails surfaces the store error, not a 401.
     const fresh = await service.issueSession('u1', { amr: ['pwd'] });
@@ -511,33 +512,93 @@ describe('AuthenticationService.refreshSession', () => {
     await expect(service.refreshSession(fresh.refreshToken)).rejects.toBe(revokeFailure);
   });
 
-  it('logout racing refresh: revokeSession between consume and save leaves the successor unusable', async () => {
-    const inner = new MemoryRefreshTokenStore();
-    const late: { service?: AuthenticationService } = {};
-    let raceWith: string | undefined;
-    const racing: RefreshTokenStore = {
-      save: async record => {
-        if (raceWith !== undefined && late.service !== undefined) {
-          const token = raceWith;
-          raceWith = undefined;
-          await late.service.revokeSession(token); // logout lands after consume, before save
-        }
-        await inner.save(record);
-      },
-      find: (hash, now) => inner.find(hash, now),
-      consume: (hash, now) => inner.consume(hash, now),
-      revokeFamily: familyId => inner.revokeFamily(familyId),
-      revokeSubject: subject => inner.revokeSubject(subject),
-    };
-    const service = await setup({ refreshTokenStore: racing });
-    late.service = service;
-    const first = await service.issueSession('u1', { amr: ['pwd'] });
+  it.each(['before', 'after'] as const)(
+    'logout racing refresh: revokeSession just %s the successor is saved refuses the refresh',
+    async when => {
+      const inner = new MemoryRefreshTokenStore();
+      const store = spyStore(inner);
+      const service = await setup({ refreshTokenStore: store });
+      const first = await service.issueSession('u1', { amr: ['pwd'] });
+      store.save.mockImplementationOnce(async record => {
+        if (when === 'after') await inner.save(record);
+        await service.revokeSession(first.refreshToken);
+        if (when === 'before') await inner.save(record);
+      });
+      await expect(service.refreshSession(first.refreshToken)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      const successor = store.save.mock.lastCall![0];
+      expect(successor.familyId).toBe(first.sessionId);
+      expect(await inner.consume(successor.tokenHash, clock)).toEqual({ status: 'invalid' });
+    },
+  );
 
-    raceWith = first.refreshToken;
+  it('a token that find misses is used up first: a logout before the save kills the successor', async () => {
+    const inner = new MemoryRefreshTokenStore();
+    const store = spyStore(inner);
+    const service = await setup({ refreshTokenStore: store });
+    const first = await service.issueSession('u1', { amr: ['pwd'] });
+    store.find.mockResolvedValueOnce({ status: 'invalid' });
+    store.save.mockImplementationOnce(async record => {
+      await service.revokeSession(first.refreshToken);
+      await inner.save(record);
+    });
     const successor = await service.refreshSession(first.refreshToken);
-    expect(raceWith).toBeUndefined(); // the logout ran inside save
     await expect(service.refreshSession(successor.refreshToken)).rejects.toBeInstanceOf(
       UnauthorizedException,
+    );
+  });
+
+  it.each<[string, (r: RefreshTokenRecord) => RefreshTokenRecord]>([
+    ['leaves out the deadline', r => ({ ...r, familyExpiresAt: undefined })],
+    ['leaves out the audience', r => ({ ...r, session: { ...r.session, audience: undefined } })],
+    ['names another family', r => ({ ...r, familyId: 'other' })],
+  ])('what consume answers wins over a find that %s', async (_name, change) => {
+    const inner = new MemoryRefreshTokenStore();
+    const store = spyStore(inner);
+    const service = await setup({ refreshTokenStore: store, sessionMaxAge: '10m' });
+    const s0 = await service.issueSession('u1', { amr: ['pwd'], audience: 'https://other' });
+    store.find.mockImplementation(async (hash, now) => {
+      const result = await inner.find(hash, now);
+      return result.status === 'ok' ? { status: 'ok', record: change(result.record) } : result;
+    });
+    const s1 = await service.refreshSession(s0.refreshToken);
+    expect(payloadOf(s1.accessToken).aud).toBe('https://other');
+    expect(s1.refreshExpiresIn).toBe(600);
+    expect(s1.sessionId).toBe(s0.sessionId);
+    clock = T0 + 10 * 60 * SEC;
+    await expect(service.refreshSession(s1.refreshToken)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('a successor whose token loses the race is never handed out and dies with the family', async () => {
+    const inner = new MemoryRefreshTokenStore();
+    const store = spyStore(inner);
+    const service = await setup({ refreshTokenStore: store });
+    const { refreshToken, sessionId } = await service.issueSession('u1', { amr: ['pwd'] });
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, () => service.refreshSession(refreshToken)),
+    );
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    for (const r of results) {
+      if (r.status === 'rejected') expect(r.reason).toBeInstanceOf(UnauthorizedException);
+    }
+    for (const [record] of store.save.mock.calls) {
+      expect(record.familyId).toBe(sessionId);
+      expect(await inner.consume(record.tokenHash, clock)).toEqual({ status: 'invalid' });
+    }
+  });
+
+  it('the token is used up only once its successor is saved', async () => {
+    const store = spyStore();
+    const service = await setup({ refreshTokenStore: store });
+    const { refreshToken } = await service.issueSession('u1', { amr: ['pwd'] });
+    await service.refreshSession(refreshToken);
+    expect(store.save).toHaveBeenCalledTimes(2);
+    expect(store.consume).toHaveBeenCalledTimes(1);
+    expect(store.save.mock.invocationCallOrder[1]).toBeLessThan(
+      store.consume.mock.invocationCallOrder[0]!,
     );
   });
 });

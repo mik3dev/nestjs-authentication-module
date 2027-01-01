@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { signJwt, type KeyStore, type ManagedKey } from '@mik3dev/auth-crypto';
 import { MAX_CLOCK_TOLERANCE_SEC } from './options.validation';
@@ -46,6 +47,12 @@ const MIN_FAMILY_REMAINING_MS = 1000;
 /** Written as !(>=) so a NaN deadline from a store fails closed. */
 const isPastDeadline = ({ familyExpiresAt }: RefreshTokenRecord, now: number): boolean =>
   familyExpiresAt !== undefined && !(familyExpiresAt - now >= MIN_FAMILY_REMAINING_MS);
+
+/** Whether two answers of a store for one token lead to the same successor. */
+const isSameSession = (a: RefreshTokenRecord, b: RefreshTokenRecord): boolean =>
+  a.familyId === b.familyId &&
+  a.familyExpiresAt === b.familyExpiresAt &&
+  isDeepStrictEqual(a.session, b.session);
 
 /** Every refresh failure looks the same, so the endpoint is not an oracle. */
 const unauthorized = () => new UnauthorizedException('Unauthorized');
@@ -110,6 +117,9 @@ export class AuthenticationService {
    *
    * A session issued with a `clientId` needs the same one here. A token presented by anyone else is not
    * used up and its session stays alive.
+   *
+   * The new refresh token is stored before the old one is used up. So when a store call fails before
+   * that, the error is the store's and the client can retry with the token it has.
    */
   async refreshSession(refreshToken: unknown, options?: ClientCheckOptions): Promise<Session> {
     const clientId = presentedClient(options);
@@ -117,7 +127,16 @@ export class AuthenticationService {
     // Fetch the key first: a key-store outage must not burn the presented token.
     const key = await this.keyStore.getActiveSigningKey();
     const now = this.clock();
-    const result = await this.consumeAs(clientId, refreshToken, now, true);
+    const hash = hashRefreshToken(refreshToken);
+    const found = await this.answerFor(clientId, 'find', hash, now);
+    // The successor is saved before the token is used up: when either step fails, the client can retry
+    // with the token it has. Until `consume` says `ok` nobody gets the successor.
+    const early =
+      found?.status === 'ok'
+        ? { from: found.record, session: await this.issueSuccessor(key, found.record, now) }
+        : undefined;
+    // Only this answer decides.
+    const result = found && (await this.answerFor(clientId, 'consume', hash, now));
     if (result === undefined) {
       this.logMismatch(now);
       throw unauthorized();
@@ -132,11 +151,13 @@ export class AuthenticationService {
     }
     if (result.status !== 'ok') throw unauthorized();
     const { record } = result;
-    // Stores only keep the family deadline; it is enforced here. Checked again in case the store's
-    // `find` missed the token.
-    if (isPastDeadline(record, now)) throw unauthorized();
+    // Again from this answer when the store's `find` missed the token or told it differently: a `find`
+    // without `familyExpiresAt` or `audience` must not change the session.
+    const issued =
+      early !== undefined && isSameSession(early.from, record)
+        ? early.session
+        : await this.issueSuccessor(key, record, now);
     const { familyId: sessionId, session } = record;
-    const issued = await this.issue(key, session, sessionId, record.familyExpiresAt, now);
     this.emit({ type: 'session.refreshed', at: now, sessionId, subject: session.subject });
     return issued;
   }
@@ -150,10 +171,12 @@ export class AuthenticationService {
     const clientId = presentedClient(options);
     if (!isRefreshTokenShape(refreshToken)) return;
     const now = this.clock();
+    const hash = hashRefreshToken(refreshToken);
     const result =
       options === undefined
-        ? await this.refreshTokens.consume(hashRefreshToken(refreshToken), now)
-        : await this.consumeAs(clientId, refreshToken, now);
+        ? await this.refreshTokens.consume(hash, now)
+        : (await this.answerFor(clientId, 'find', hash, now)) &&
+          (await this.answerFor(clientId, 'consume', hash, now));
     if (result?.status !== 'ok' && result?.status !== 'reused') return;
     const sessionId = result.status === 'ok' ? result.record.familyId : result.familyId;
     await this.refreshTokens.revokeFamily(sessionId);
@@ -186,26 +209,32 @@ export class AuthenticationService {
   }
 
   /**
-   * Consumes a token for the client that presents it. `undefined` when it belongs to another one, which
-   * is found out before the token is used up. So is a session too close to its deadline to refresh
-   * (`invalid`), or a client that retries would look like a replay.
+   * What the store answers for a token, or `undefined` when it belongs to another client than the one
+   * that presents it. Ask `find` first, to know before the token is used up, and `consume` after it:
+   * its answer is compared again in case `find` missed the token.
    */
-  private async consumeAs(
+  private async answerFor(
     clientId: unknown,
-    refreshToken: string,
+    method: 'find' | 'consume',
+    hash: string,
     now: number,
-    refreshing = false,
   ): Promise<ConsumeResult | undefined> {
-    const hash = hashRefreshToken(refreshToken);
-    const found = await this.refreshTokens.find(hash, now);
-    if (isClientMismatch(found, clientId)) return undefined;
-    if (refreshing && found.status === 'ok') {
-      if (isPastDeadline(found.record, now)) return { status: 'invalid' };
-      assertStoredSession(found.record.session);
-    }
-    // Only this answer decides. It is compared again in case the store's `find` missed the token.
-    const result = await this.refreshTokens.consume(hash, now);
+    const result = await this.refreshTokens[method](hash, now);
     return isClientMismatch(result, clientId) ? undefined : result;
+  }
+
+  /**
+   * The next session of a family. Stores only keep the family deadline; it is enforced here, before the
+   * token is used up, or a client that retries would look like a replay.
+   */
+  private async issueSuccessor(
+    key: ManagedKey,
+    record: RefreshTokenRecord,
+    now: number,
+  ): Promise<Session> {
+    if (isPastDeadline(record, now)) throw unauthorized();
+    assertStoredSession(record.session);
+    return this.issue(key, record.session, record.familyId, record.familyExpiresAt, now);
   }
 
   private logMismatch(now: number): void {

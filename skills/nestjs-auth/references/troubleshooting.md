@@ -147,7 +147,7 @@ Shape errors are thrown as `[AuthenticationModule] Invalid options: <message>` o
 
 | Warning | Cause | Fix |
 |---|---|---|
-| `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. Otherwise treat as token theft |
+| `Refresh token reuse detected` | A used refresh token was presented again; its family is revoked | Usually concurrent refreshes: make clients serialize refreshes. On every refresh, or every second one: a store of your own whose `save` or `consume` touches the family's other tokens (issuer.md section 4). Otherwise treat as token theft |
 | `Refresh refused: client mismatch` | `refreshSession` was called with a client that is not the one of the session, or without it. 401; the session stays alive | Pass the `clientId` given to `issueSession`. If it already is, someone presents tokens of another client |
 | `Auth event listener failed` | `onAuthEvent` threw or rejected; the login or refresh was not affected, that event is lost | Catch and log inside the listener to see the error |
 | `Revocation check failed` | `revocationStore.isRevoked` threw, or did not answer `true` or `false`; requests are 503 | Fix the store's availability, and make `isRevoked` return a boolean |

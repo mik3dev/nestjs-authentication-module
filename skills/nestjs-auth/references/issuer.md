@@ -243,8 +243,9 @@ export class TokenService {
   Make clients serialize refreshes (one in flight, others wait for its result).
 - Every token failure (malformed, unknown, expired, reused, revoked, past `sessionMaxAge`, another client)
   is the same 401. Store and key-store errors propagate unchanged (not 401).
-- The signing key is fetched before the token is consumed, so a key-store outage does not burn it. Any
-  failure after the consume burns it: the user must log in again.
+- The signing key is fetched and the new refresh token is saved before the old one is consumed, so a
+  store that fails before that does not burn it: retry with the same token. An answer lost after the
+  consume (a dropped connection) does burn it: the retry is a replay and the user must log in again.
 - Rate-limit `/auth/refresh` and `/auth/login` yourself (for example `@nestjs/throttler`); the library
   does not.
 
@@ -327,7 +328,7 @@ Run its contract tests (`../store.contract.ts`) against yours.
 
 | Method | Contract |
 |---|---|
-| `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }` (`familyId` is the `sessionId` of `onAuthEvent`). A record saved into an already revoked family must consume as `invalid` |
+| `save(record)` | Store `{ tokenHash, familyId, expiresAt, familyExpiresAt?, session }` (`familyId` is the `sessionId` of `onAuthEvent`). A record saved into an already revoked family must consume as `invalid`. One record per token, not per session: a refresh saves the new token before it consumes the old one, so never touch the family's other tokens, here or in `consume` |
 | `find(tokenHash, now)` | What `consume` would answer, changing nothing, not even the time of last use (for a used token whose whole family has expired, the two may differ: `reused` or `invalid`). Return the record with its `familyExpiresAt`; leave it out when there is none, never `null`. Read the primary, not a replica, and include used tokens: the client of a token that `find` misses is compared only after `consume` has used it up |
 | `consume(tokenHash, now)` | **Atomic per `tokenHash`**: of any number of concurrent calls for one hash, exactly one returns `{ status: 'ok', record }`, the others `{ status: 'reused', familyId, subject?, clientId }` (`subject` only feeds `onAuthEvent`; `clientId` is `session.clientId`, `undefined` without one). A used token stays `reused` while any token of its family has not expired, whatever its own expiry. Unknown or revoked-family tokens, and those that expired (`now >= expiresAt`) without being used, return `{ status: 'invalid' }` |
 | `revokeFamily(familyId)` | Revoke every token of the family, consumed ones included, and any saved into it later |

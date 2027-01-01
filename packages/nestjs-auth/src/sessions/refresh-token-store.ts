@@ -79,11 +79,18 @@ export type ConsumeResult =
  * Persistence port for rotating refresh tokens. All times are epoch milliseconds.
  */
 export interface RefreshTokenStore {
-  /** Stores a record. Saving into an already revoked family yields a token that consumes as `invalid`. */
+  /**
+   * Stores a record. Saving into an already revoked family yields a token that consumes as `invalid`.
+   *
+   * Neither this nor `consume` may touch the other tokens of the family: `refreshSession` saves the
+   * new token before it uses up the old one, so for a moment both are valid. A refresh that fails in
+   * between leaves a record whose token nobody has; it expires like any other.
+   */
   save(record: RefreshTokenRecord): Promise<void>;
   /**
    * What `consume` would answer now, without changing anything, not even the time of last use. It is
-   * how `refreshSession` checks the client and `familyExpiresAt` before it uses the token up. It must see
+   * how `refreshSession` checks the client and `familyExpiresAt`, and prepares the next session, before it
+   * uses the token up. It must see
    * what `consume` sees (the primary, used tokens included): a token that it misses is compared only
    * after `consume`, when another client has already used it up.
    *
@@ -91,7 +98,7 @@ export interface RefreshTokenStore {
    */
   find(tokenHash: string, now: number): Promise<ConsumeResult>;
   /**
-   * Marks `tokenHash` consumed and returns it. MUST be atomic per `tokenHash`: of any number of
+   * Marks `tokenHash`, and no other token, consumed and returns it. MUST be atomic per `tokenHash`: of any number of
    * concurrent calls for one hash, exactly one gets `ok` and the others get `reused`.
    * Unknown and revoked-family tokens are `invalid`, and so is a token that expired
    * (`now >= expiresAt`) without being used.
@@ -138,7 +145,10 @@ function toMarker(record: RefreshTokenRecord, consumedAt: number): ConsumedMarke
   return familyExpiresAt === undefined ? base : { ...base, familyExpiresAt };
 }
 
-/** How long after a consume a successor may still be in flight (consumed, not yet saved). */
+/**
+ * How long after a consume a successor may still be in flight (consumed, not yet saved).
+ * `refreshSession` does it in that order only when `find` missed the token or answered differently.
+ */
 const IN_FLIGHT_GRACE_MS = 5 * 60_000;
 
 /** Expired entries are swept at most once per this interval, on consume (save has no clock). */
